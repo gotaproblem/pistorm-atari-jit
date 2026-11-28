@@ -103,6 +103,9 @@ vanish. Each shows in the journal (`journalctl -u pistorm`) as
 | Tab, Esc, F1, the start button, right-click off an icon | start menu |
 | F2, or right-click → *Settings…* | the selected environment's settings |
 | F3, or *Files…* | the file manager |
+| F4, or *New environment…* | a new environment |
+| F5, or *Pi status…* | the Pi's status window |
+| F6, or *HDMI display* | HDMI on / off (the menu shows a tick or a cross; *only* with `hdmi_only`) |
 | wheel of a USB mouse on the Pi | scrolls what is under the pointer: a Files pane or place list, the settings list or a drop-down, the events log (three rows a notch). The ST's own mouse port has no wheel line, so a wheel on an adapter there cannot reach ASTOS; in a launched build a USB wheel gives Up/Down arrow keys, as an Eiffel does |
 | Help (PgUp on a PC keyboard) | screenshot → `~/astos-shot-N.ppm` (640×400) |
 | Help during the start-up splash | safe mode |

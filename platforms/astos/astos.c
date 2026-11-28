@@ -347,13 +347,33 @@ static void save_clock_keys(void)
     sys_date(date_s, sizeof date_s, mdy);
 }
 
+/* the keys for the start menu's items, shown at the right of each */
+static const char *const sys_key[MI_NSYS] = { "F4", "F3", "F5", "F6", "", "", "" };
+
+/* a tick or a cross, 7x7 at x,y (1 px strokes, 2 wide for medium's tall
+ * pixels to read as square) */
+static void mark(int x, int y, int ok, int c)
+{
+    if (ok) {
+        static const int tx[7] = { 0, 1, 2, 3, 4, 5, 6 }, ty[7] = { 4, 5, 6, 5, 3, 1, 0 };
+        for (int i = 0; i < 7; i++) {
+            g_fill(x + tx[i], y + ty[i], 1, 1, c);
+            g_fill(x + tx[i], y + ty[i] + 1, 1, 1, c);
+        }
+    } else
+        for (int i = 0; i < 7; i++) {
+            g_fill(x + i, y + i, 1, 1, c);
+            g_fill(x + 6 - i, y + i, 1, 1, c);
+        }
+}
+
 static void draw_menu(void)
 {
     int y = menu_y(), h = menu_h();
     g_fill(2, y + 1, MENU_W, h, C_TEXT);
     g_fill(0, y, MENU_W, h, C_WHITE);
     g_frame(0, y, MENU_W, h, C_TEXT);
-    g_text(8, y + 3, "ASTOS " ASTOS_VERSION, C_DIM);
+    g_text(8, y + 3, "ASTOS v" ASTOS_VERSION, C_DIM);
     g_hline(4, y + 12, MENU_W - 8, C_DIM);
     for (int r = 0; r < menu_rows(); r++) {
         int ry = menu_row_y(r);
@@ -363,9 +383,14 @@ static void draw_menu(void)
         if (on)
             g_fill(4, ry - 1, MENU_W - 8, ROW_H, C_ACCENT);
         g_textn(12, ry, sys_label[r], (MENU_W - 24) / 8, on ? C_WHITE : C_TEXT);
-        if (r == MI_HDMI)
-            g_text(MENU_W - 12 - 8 * 4, ry, hdmi_only ? "only" : hdmi_on ? " on" : "off",
-                   on ? C_WHITE : C_DIM);
+        if (sys_key[r][0])                               /* its key, right */
+            g_text(MENU_W - 12 - g_text_w(sys_key[r]), ry, sys_key[r], on ? C_WHITE : C_DIM);
+        if (r == MI_HDMI) {                              /* on: tick, off: cross */
+            int mx0 = 12 + g_text_w(sys_label[r]) + 8;
+            mark(mx0, ry, hdmi_on || hdmi_only, on ? C_WHITE : C_TEXT);
+            if (hdmi_only)
+                g_text(mx0 + 12, ry, "only", on ? C_WHITE : C_DIM);
+        }
     }
 }
 
@@ -926,6 +951,15 @@ static int on_key(struct si_event k, int *exit_code)
     case SI_F3:                                         /* the files */
         files_open(cfg_path);
         break;
+    case SI_F4:                                         /* a new environment */
+        ask_name(NULL);
+        break;
+    case SI_F5:                                         /* the Pi's status */
+        stat_open(0);
+        break;
+    case SI_F6:                                         /* HDMI on / off */
+        toggle_hdmi();
+        break;
     case SI_ENTER: case SI_F10:
         if (launch(sel)) { *exit_code = ASTOS_EXIT_LAUNCH; return 1; }
         break;
@@ -1107,7 +1141,7 @@ static void splash(const char *line)
 {
     g_clear(C_DESK);
     int w = 280, h = 40, x = (AW - w) / 2, y = 70;
-    draw_window(x, y, w, h, "ASTOS " ASTOS_VERSION);
+    draw_window(x, y, w, h, "ASTOS v" ASTOS_VERSION);
     g_text(x + 10, y + 16, "Atari ST Operating System", C_TEXT);
     g_textn(x + 10, y + 27, line, 32, C_DIM);
     g_pack(&ss);
