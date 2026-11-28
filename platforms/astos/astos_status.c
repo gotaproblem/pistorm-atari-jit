@@ -334,7 +334,7 @@ void stat_tick(int th)
 #define WW 632
 #define WH 186
 #define RH 10
-#define BTN_W 88
+#define BTN_W 128
 #define FOOT_Y (WY + WH - 18)
 #define NV 13                          /* event rows on screen */
 
@@ -363,11 +363,13 @@ static void frame(const char *title)
     g_text(WX + 6, WY + 2, title, C_WHITE);
 }
 
-static void button(int x, const char *label)
+/* a button with its key at the right inside it */
+static void button_key(int x, const char *label, const char *key)
 {
     g_fill(x, FOOT_Y, BTN_W, 12, C_FACE);
     g_frame(x, FOOT_Y, BTN_W, 12, C_TEXT);
-    g_text(x + (BTN_W - g_text_w(label)) / 2, FOOT_Y + 2, label, C_TEXT);
+    g_text(x + 6, FOOT_Y + 2, label, C_TEXT);
+    g_text(x + BTN_W - 6 - g_text_w(key), FOOT_Y + 2, key, C_DIM);
 }
 
 static void row(int r, const char *label, const char *val, int c)
@@ -520,9 +522,8 @@ static void draw_status(void)
     snprintf(b, sizeof b, "%s%s", ip, wl);
     row(12, "Network", b, C_TEXT);
 
-    button(16, "Events...");
-    button(16 + BTN_W + 8, "Close");
-    g_text(16 + 2 * (BTN_W + 8) + 8, FOOT_Y + 2, "E events   Esc close", C_DIM);
+    button_key(16, "Events...", "Tab");
+    button_key(16 + BTN_W + 8, "Close", "Esc");
 }
 
 static void draw_events(void)
@@ -548,8 +549,8 @@ static void draw_events(void)
         g_text(WX + WW - 20, WY + 16, "^", C_ACCENT);
     if (ev_top + NV < nev)
         g_text(WX + WW - 20, WY + 16 + (NV - 1) * RH, "v", C_ACCENT);
-    button(16, "Status...");
-    button(16 + BTN_W + 8, "Close");
+    button_key(16, "Status...", "Tab");
+    button_key(16 + BTN_W + 8, "Close", "Esc");
     char where[80];
     snprintf(where, sizeof where, "kept in %s", LOG_NAME);
     g_text(16 + 2 * (BTN_W + 8) + 8, FOOT_Y + 2, where, C_DIM);
