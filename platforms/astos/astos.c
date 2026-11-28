@@ -868,7 +868,9 @@ static int on_key(struct si_event k, int *exit_code)
     if (stat_is_open()) {
         int key = k.key;
         if (key == SI_CHAR && (k.ch | 0x20) == 'e')
-            key = SI_TAB;                       /* E: status <-> events */
+            key = stat_is_events() ? SI_NONE : SI_TAB;   /* E: the events */
+        else if (key == SI_CHAR && (k.ch | 0x20) == 's')
+            key = stat_is_events() ? SI_TAB : SI_NONE;   /* S: the status */
         stat_key(key);
         return 0;
     }

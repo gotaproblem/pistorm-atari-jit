@@ -117,6 +117,7 @@ void stat_save(void);                /* before ASTOS exits              */
 void stat_open(int events);          /* 0: status, 1: the events list   */
 int  stat_is_open(void);
 void stat_draw(void);
+int  stat_is_events(void);          /* 1: the events log is showing     */
 int  stat_key(int key);              /* SI_* key; 1 = closed            */
 int  stat_click(int x, int y);       /* 1 = closed                      */
 int  stat_wheel(int n);              /* + = up; 1 = redraw              */
