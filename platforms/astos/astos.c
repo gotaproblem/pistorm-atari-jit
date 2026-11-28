@@ -39,6 +39,7 @@
 #include "astos_settings.h"
 #include "astos_files.h"
 #include "astos_view.h"
+#include "astos_net.h"
 #include "native_probe.h"
 #include "gpio/ps_protocol.h"
 #include "gpio/bus_lock.h"
@@ -1340,6 +1341,11 @@ int main(int argc, char **argv)
         }
     }
 
+    /* the network shares, mounted in the background (a build's hostfs
+     * line may point at one) */
+    net_load(cfg_path);
+    if (!no_board)
+        net_mount_all();
     usb_speed = sc_get_int(&cfg, "psctrl", "astos_mouse_speed", 100);
     if (usb_speed < 25) usb_speed = 25;
     if (usb_speed > 400) usb_speed = 400;
@@ -1399,6 +1405,7 @@ int main(int argc, char **argv)
             case 'b': e.key = SI_BACKSPACE; break;
             case 'w': stat_open(1); continue;
             case '[': on_wheel(mx, log_y(my), 1); continue;
+            case '~': usleep(500000); files_tick(); continue;   /* half a second */
             case '@': {                         /* @x,y; the pointer to logical x,y */
                 int px, py, used = 0;
                 if (sscanf(k + 1, "%d,%d;%n", &px, &py, &used) == 2 && used) {
@@ -1441,6 +1448,8 @@ int main(int argc, char **argv)
     for (;;) {
         struct ai_event e = ai_poll(20);
         int redraw = 0, moved = 0;
+        if (files_tick())
+            redraw = 1;
 
         if (e.type == AI_KEY) {
             if (on_key(e.key, &exit_code))

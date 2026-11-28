@@ -32,6 +32,7 @@
 #include "astos_files.h"
 #include "astos_fat.h"
 #include "astos_view.h"
+#include "astos_net.h"
 
 /* names are at most 255 and paths PATH_MAX: the recursive walks check
  * for a path that would not fit and stop there rather than act on a
@@ -58,7 +59,10 @@
 
 /* ---- places --------------------------------------------------------- */
 #define MAX_PLACES 24
-static struct place { char label[40]; char root[PATH_MAX]; } place[MAX_PLACES];
+/* net: an SMB share's index (astos_net), -1 a folder, PLACE_ADD the
+ * "+ Add network share..." line at the end of the list */
+#define PLACE_ADD (-2)
+static struct place { char label[40]; char root[PATH_MAX]; int net; } place[MAX_PLACES];
 static int nplace;
 
 static void add_place(const char *label, const char *root)
@@ -76,6 +80,27 @@ static void add_place(const char *label, const char *root)
             return;                           /* listed already        */
     snprintf(place[nplace].label, sizeof place[nplace].label, "%s", label);
     snprintf(place[nplace].root, sizeof place[nplace].root, "%s", real);
+    place[nplace].net = -1;
+    nplace++;
+}
+
+/* an SMB share: listed whether it is up or not (its mount point may not be
+ * there yet); a hostfs line that points at it is that share */
+static void add_net_place(int i)
+{
+    const struct net_share *ns = net_get(i);
+    if (!ns)
+        return;
+    for (int k = 0; k < nplace; k++)
+        if (!strcmp(place[k].root, ns->mnt)) {
+            place[k].net = i;
+            return;
+        }
+    if (nplace >= MAX_PLACES)
+        return;
+    snprintf(place[nplace].label, sizeof place[nplace].label, "Net: %.30s", ns->name);
+    snprintf(place[nplace].root, sizeof place[nplace].root, "%s", ns->mnt);
+    place[nplace].net = i;
     nplace++;
 }
 
@@ -93,6 +118,8 @@ static void path_key(struct sc_cfg *c, const char *key, char *out, size_t n)
     } else
         snprintf(out, n, "%s", v);
 }
+
+static void net_try(int pl);
 
 static void load_places(const char *cfg_path)
 {
@@ -153,6 +180,21 @@ static void load_places(const char *cfg_path)
     const struct passwd *pw = sc_invoking_user();
     if (pw && pw->pw_dir)
         add_place("Pi home", pw->pw_dir);
+    net_load(cfg_path);
+    for (int i = 0; i < net_count(); i++)
+        add_net_place(i);
+    if (nplace < MAX_PLACES) {                    /* the way to add one */
+        snprintf(place[nplace].label, sizeof place[nplace].label, "+ Add network share...");
+        place[nplace].root[0] = '\0';
+        place[nplace].net = PLACE_ADD;
+        nplace++;
+    }
+}
+
+/* a share that is not mounted (yet): nothing to list or write to */
+static int net_down(int pl)
+{
+    return pl >= 0 && pl < nplace && place[pl].net >= 0 && net_state(place[pl].net) != NET_UP;
 }
 
 static char msg[96];
@@ -218,6 +260,13 @@ static int ent_cmp(const void *a, const void *b)
 static void load(struct pane *p)
 {
     p->freeb = -1;
+    if (!p->img && net_down(p->place)) {          /* a share not mounted */
+        if (!p->e)
+            p->e = calloc(MAX_ENT, sizeof *p->e);
+        p->n = p->sel = p->top = 0;
+        p->rel[0] = '\0';
+        return;
+    }
     if (p->img && p->vol >= 0)
         p->freeb = (long long)fat_free(p->img, p->vol);
     else if (!p->img) {
@@ -307,16 +356,41 @@ static void clamp(struct pane *p)
 /* ---- state ----------------------------------------------------------- */
 static int open_;
 static char cfg_path_[600];
-enum { POP_NONE, POP_PLACE, POP_ASK, POP_CONFIRM, POP_CHOICE };
+enum { POP_NONE, POP_PLACE, POP_ASK, POP_CONFIRM, POP_CHOICE, POP_FORM };
 static int pop, pop_pane, pop_sel, pop_top;
 enum { ASK_RENAME, ASK_MKDIR, ASK_IMAGE };
 static int ask_kind;
 static char ask_buf[200], ask_title[48];
-enum { CF_DELETE, CF_COPY, CF_MOVE, CF_DROP, CF_PLAY };
+enum { CF_DELETE, CF_COPY, CF_MOVE, CF_DROP, CF_PLAY, CF_NETRM };
 static int cf_kind;
 static char cf_text[96], cf_text2[64];
+static int cf_net;              /* CF_NETRM: which share            */
 
 int files_is_open(void) { return open_; }
+
+/* the places again (a share added or taken out), each pane kept on its own */
+static void reload_places(void)
+{
+    char was[2][PATH_MAX];
+    for (int i = 0; i < 2; i++)
+        snprintf(was[i], sizeof was[i], "%s", pane[i].place < nplace ? place[pane[i].place].root : "");
+    load_places(cfg_path_);
+    for (int i = 0; i < 2; i++) {
+        int found = -1;
+        for (int k = 0; k < nplace && found < 0; k++)
+            if (was[i][0] && !strcmp(place[k].root, was[i]))
+                found = k;
+        if (found < 0) {
+            if (pane[i].img) { fat_close(pane[i].img); pane[i].img = NULL; }
+            pane[i].rel[0] = '\0';
+            pane[i].sel = pane[i].top = 0;
+            found = 0;
+        }
+        pane[i].place = found;
+        load(&pane[i]);
+        clamp(&pane[i]);
+    }
+}
 
 int files_open(const char *cfg_path)
 {
@@ -336,6 +410,8 @@ int files_open(const char *cfg_path)
         load(&pane[i]);
         clamp(&pane[i]);
     }
+    for (int i = 0; i < 2; i++)
+        net_try(pane[i].place);
     open_ = 1;
     pop = POP_NONE;
     printf("[ASTOS] files: %d place(s)\n", nplace);
@@ -606,6 +682,10 @@ static void reload_both(void)
 
 static int need_volume(const struct pane *p)
 {
+    if (!p->img && net_down(p->place)) {
+        snprintf(msg, sizeof msg, "not connected: Enter tries again");
+        return 1;
+    }
     if (p->img && p->vol < 0) {
         snprintf(msg, sizeof msg, "open a volume first");
         return 1;
@@ -962,9 +1042,16 @@ static void parent(struct pane *p)
     open_entry(p);                              /* ".." is entry 0 */
 }
 
+static void net_form(void);
+static void net_try(int pl);
+
 static void set_place(int pn, int pl)
 {
     struct pane *p = &pane[pn];
+    if (pl >= 0 && pl < nplace && place[pl].net == PLACE_ADD) {
+        net_form();
+        return;
+    }
     if (p->img) {
         fat_close(p->img);
         p->img = NULL;
@@ -972,9 +1059,10 @@ static void set_place(int pn, int pl)
     p->place = pl;
     p->rel[0] = '\0';
     p->sel = p->top = 0;
+    msg[0] = '\0';
+    net_try(pl);
     load(p);
     clamp(p);
-    msg[0] = '\0';
 }
 
 /* ---- drawing ---------------------------------------------------------- */
@@ -1070,7 +1158,21 @@ static void draw_pane(int i)
         if (drop_pane == i && drop_k == k)               /* the folder to drop in */
             g_frame(x + 2, y, PW - 4, RH, C_ACCENT);
     }
-    if (!p->n)
+    if (!p->img && net_down(p->place)) {          /* a share, not up */
+        int ni = place[p->place].net, st = net_state(ni);
+        g_textn(x + 14, LIST_Y + 1, st == NET_CONNECTING ? "connecting..." : "not connected",
+                (PW - 20) / 8, C_ACCENT);
+        g_textn(x + 14, LIST_Y + 11, net_get(ni)->unc, (PW - 20) / 8, C_DIM);
+        if (st == NET_FAILED) {
+            const char *e = net_error(ni);
+            int cpl = (PW - 20) / 8;
+            g_textn(x + 14, LIST_Y + 31, e, cpl, C_TEXT);
+            if ((int)strlen(e) > cpl)
+                g_textn(x + 14, LIST_Y + 41, e + cpl, cpl, C_TEXT);
+        }
+        if (st != NET_CONNECTING)
+            g_text(x + 14, LIST_Y + 61, "Enter: try again", C_DIM);
+    } else if (!p->n)
         g_text(x + 14, LIST_Y + 1, "(empty)", C_DIM);
     if (p->top > 0)
         g_text(x + PW - 10, LIST_Y - 10, "^", C_ACCENT);
@@ -1127,14 +1229,15 @@ static void draw_pop(void)
         dlg_button(x + w - 96, y + h - 16, 88, "Cancel");
     } else {
         g_text(x + 6, y + 2, cf_kind == CF_DELETE ? "Delete" : cf_kind == CF_COPY ? "Copy" :
-               cf_kind == CF_MOVE ? "Move" : cf_kind == CF_PLAY ? "Play" : "Drop", C_WHITE);
+               cf_kind == CF_MOVE ? "Move" : cf_kind == CF_PLAY ? "Play" :
+               cf_kind == CF_NETRM ? "Network share" : "Drop", C_WHITE);
         g_textn(x + 10, y + 16, cf_text, (w - 20) / 8, C_TEXT);
         if (cf_text2[0])
             g_textn(x + 10, y + 27, cf_text2, (w - 20) / 8, C_ACCENT);
         if (cf_kind == CF_DROP)
             dlg_button(x + w - 300, y + h - 16, 96, "Copy");
         dlg_button(x + w - 200, y + h - 16, 96, cf_kind == CF_DROP ? "Move" :
-                   cf_kind == CF_PLAY ? "Play" :
+                   cf_kind == CF_PLAY ? "Play" : cf_kind == CF_NETRM ? "Remove" :
                    cf_kind != CF_DELETE ? "OK" : pane[act].img ? "Delete" : "To trash");
         dlg_button(x + w - 96, y + h - 16, 88, "Cancel");
     }
@@ -1547,6 +1650,173 @@ static int ch_hover(int x, int y)
     return 0;
 }
 
+/* ---- adding a network share: a form of four fields ---------------------- */
+#define NF 4
+static const char *const f_label[NF] = { "Server/share", "User", "Password", "Name" };
+static char f_val[NF][120];
+static int f_at, f_name_typed;
+
+static void net_form(void)
+{
+    for (int i = 0; i < NF; i++)
+        f_val[i][0] = '\0';
+    f_at = 0;
+    f_name_typed = 0;
+    pop = POP_FORM;
+}
+
+static void form_rect(int *w, int *h, int *x, int *y)
+{
+    *w = 440;
+    *h = 14 + NF * 14 + 34;
+    *x = (AW - *w) / 2;
+    *y = 30;
+}
+
+/* the name from the share part until one is typed */
+static void form_auto_name(void)
+{
+    if (f_name_typed)
+        return;
+    const char *s = f_val[0];
+    while (*s == '/' || *s == '\\') s++;
+    const char *sl = strpbrk(s, "/\\");
+    char n[24];
+    int k = 0;
+    for (const char *p = sl ? sl + 1 : ""; *p && k < 20; p++)
+        if (isalnum((unsigned char)*p) || *p == '-' || *p == '_')
+            n[k++] = *p;
+    n[k] = '\0';
+    snprintf(f_val[3], sizeof f_val[3], "%s", n);
+}
+
+static void form_ok(void)
+{
+    char why[96];
+    if (!f_val[0][0]) { snprintf(msg, sizeof msg, "give the share as server/share"); return; }
+    form_auto_name();
+    if (net_add(cfg_path_, f_val[3], f_val[0], f_val[1], f_val[2], why, sizeof why) != 0) {
+        snprintf(msg, sizeof msg, "%.90s", why);
+        memset(f_val[2], 0, sizeof f_val[2]);
+        return;
+    }
+    memset(f_val[2], 0, sizeof f_val[2]);         /* not kept in ASTOS */
+    pop = POP_NONE;
+    char name[24];
+    snprintf(name, sizeof name, "%s", f_val[3]);
+    load_places(cfg_path_);
+    for (int i = 0; i < nplace; i++)
+        if (place[i].net >= 0 && !strcmp(net_get(place[i].net)->name, name))
+            set_place(act, i);
+    snprintf(msg, sizeof msg, "connecting to %.60s", f_val[0]);
+}
+
+static void draw_form(void)
+{
+    int w, h, x, y;
+    form_rect(&w, &h, &x, &y);
+    g_fill(x + 2, y + 1, w, h, C_TEXT);
+    g_fill(x, y, w, h, C_WHITE);
+    g_fill(x, y, w, 11, C_ACCENT);
+    g_frame(x, y, w, h, C_TEXT);
+    g_text(x + 6, y + 2, "Add a network share (SMB)", C_WHITE);
+    for (int i = 0; i < NF; i++) {
+        int fy = y + 15 + i * 14, fx = x + 120, fw = w - 130;
+        g_text(x + 8, fy + 1, f_label[i], C_TEXT);
+        g_fill(fx, fy, fw, 11, C_WHITE);
+        g_frame(fx, fy, fw, 11, i == f_at ? C_ACCENT : C_DIM);
+        char v[130];
+        if (i == 2) {                                  /* the password: stars */
+            size_t n = strlen(f_val[2]);
+            memset(v, '*', n < 120 ? n : 120);
+            v[n < 120 ? n : 120] = '\0';
+        } else
+            snprintf(v, sizeof v, "%s", f_val[i]);
+        if (i == f_at)
+            strcat(v, "_");
+        int len = (int)strlen(v), maxc = (fw - 8) / 8;
+        g_textn(fx + 4, fy + 2, len > maxc ? v + len - maxc : v, maxc, C_TEXT);
+    }
+    g_text(x + 8, y + h - 27, "User empty: as a guest.  e.g. mac-mini/atari", C_DIM);
+    dlg_button(x + w - 200, y + h - 16, 96, "Add");
+    dlg_button(x + w - 96, y + h - 16, 88, "Cancel");
+}
+
+static int form_key(struct si_event k)
+{
+    char *v = f_val[f_at];
+    size_t n = strlen(v);
+    switch (k.key) {
+    case SI_CHAR: case SI_SPACE:
+        if (n + 1 < sizeof f_val[0]) { v[n] = k.ch ? k.ch : ' '; v[n + 1] = '\0'; }
+        if (f_at == 3) f_name_typed = 1;
+        break;
+    case SI_BACKSPACE: if (n) v[n - 1] = '\0'; if (f_at == 3) f_name_typed = 1; break;
+    case SI_UP: if (f_at > 0) f_at--; break;
+    case SI_DOWN: case SI_TAB:
+        if (f_at == 0) form_auto_name();
+        f_at = (f_at + 1) % NF;
+        break;
+    case SI_ENTER:
+        if (f_at == 0) form_auto_name();
+        if (f_at < NF - 1) f_at++;
+        else form_ok();
+        break;
+    case SI_ESC:
+        memset(f_val[2], 0, sizeof f_val[2]);
+        pop = POP_NONE;
+        break;
+    default: break;
+    }
+    return 0;
+}
+
+static int form_click(int x, int y)
+{
+    int w, h, fx, fy;
+    form_rect(&w, &h, &fx, &fy);
+    if (inside(x, y, fx + w - 200, fy + h - 16, 96, 12)) { form_ok(); return 0; }
+    if (inside(x, y, fx + w - 96, fy + h - 16, 88, 12)) {
+        memset(f_val[2], 0, sizeof f_val[2]);
+        pop = POP_NONE;
+        return 0;
+    }
+    for (int i = 0; i < NF; i++)
+        if (inside(x, y, fx + 120, fy + 15 + i * 14, w - 130, 11)) {
+            if (f_at == 0 && i != 0) form_auto_name();
+            f_at = i;
+        }
+    return 0;
+}
+
+/* a share chosen in the place list that is down: try it */
+static void net_try(int pl)
+{
+    if (pl >= 0 && pl < nplace && place[pl].net >= 0 && net_state(place[pl].net) != NET_UP &&
+        net_state(place[pl].net) != NET_CONNECTING) {
+        net_mount(place[pl].net);
+        snprintf(msg, sizeof msg, "connecting to %.60s", net_get(place[pl].net)->unc);
+    }
+}
+
+/* a mount ended: the panes on shares again */
+int files_tick(void)
+{
+    if (!net_changed() || !open_)
+        return 0;
+    for (int i = 0; i < 2; i++)
+        if (!pane[i].img && pane[i].place < nplace && place[pane[i].place].net >= 0) {
+            int ni = place[pane[i].place].net;
+            if (net_state(ni) == NET_UP)
+                snprintf(msg, sizeof msg, "%.30s connected", net_get(ni)->name);
+            else if (net_state(ni) == NET_FAILED)
+                snprintf(msg, sizeof msg, "%.24s: %.60s", net_get(ni)->name, net_error(ni));
+            load(&pane[i]);
+            clamp(&pane[i]);
+        }
+    return 1;
+}
+
 void files_draw(void)
 {
     g_fill(WX + 2, WY + 1, WW, WH, C_TEXT);
@@ -1561,6 +1831,8 @@ void files_draw(void)
         button(btn_x(i), btn[i]);
     if (pop == POP_CHOICE)
         draw_choice();
+    else if (pop == POP_FORM)
+        draw_form();
     else if (pop)
         draw_pop();
     if (view_is_open() && !view_is_picture())
@@ -1591,6 +1863,8 @@ int files_key(struct si_event k)
     }
     if (pop == POP_CHOICE)
         return ch_key(k);
+    if (pop == POP_FORM)
+        return form_key(k);
     if (pop == POP_ASK) {
         size_t n = strlen(ask_buf);
         switch (k.key) {
@@ -1618,7 +1892,15 @@ int files_key(struct si_event k)
     if (pop == POP_CONFIRM) {
         if (k.key == SI_ENTER) {
             pop = POP_NONE;
-            if (cf_kind == CF_PLAY) do_play();
+            if (cf_kind == CF_NETRM) {
+                char why[96];
+                if (net_remove(cfg_path_, cf_net, why, sizeof why) != 0)
+                    snprintf(msg, sizeof msg, "%.90s", why);
+                else {
+                    snprintf(msg, sizeof msg, "share removed");
+                    reload_places();
+                }
+            } else if (cf_kind == CF_PLAY) do_play();
             else if (cf_kind == CF_DELETE) do_delete();
             else do_copy_move(cf_kind == CF_MOVE);
         } else if (k.key == SI_ESC)
@@ -1629,8 +1911,18 @@ int files_key(struct si_event k)
         switch (k.key) {
         case SI_UP:   if (pop_sel > 0) pop_sel--; break;
         case SI_DOWN: if (pop_sel < nplace - 1) pop_sel++; break;
-        case SI_ENTER: case SI_SPACE: set_place(pop_pane, pop_sel); pop = POP_NONE; break;
+        case SI_ENTER: case SI_SPACE: pop = POP_NONE; set_place(pop_pane, pop_sel); break;
         case SI_ESC: pop = POP_NONE; break;
+        case SI_DELETE: case SI_F8:                      /* a share: take it out */
+            if (pop_sel < nplace && place[pop_sel].net >= 0) {
+                cf_kind = CF_NETRM;
+                cf_net = place[pop_sel].net;
+                snprintf(cf_text, sizeof cf_text, "Remove the share %.30s?",
+                         net_get(cf_net)->name);
+                snprintf(cf_text2, sizeof cf_text2, "Unmounts it; the server keeps its files.");
+                pop = POP_CONFIRM;
+            }
+            break;
         default: break;
         }
         if (pop_sel < pop_top) pop_top = pop_sel;
@@ -1644,7 +1936,10 @@ int files_key(struct si_event k)
     case SI_TAB:   act = !act; msg[0] = '\0'; break;
     case SI_LEFT:  act = 0; break;
     case SI_RIGHT: act = 1; break;
-    case SI_ENTER: open_entry(p); break;
+    case SI_ENTER:
+        if (!p->img && net_down(p->place)) net_try(p->place);
+        else open_entry(p);
+        break;
     case SI_BACKSPACE: parent(p); break;
     case SI_SPACE:                                  /* mark, then down */
         if (p->n && strcmp(p->e[p->sel].name, ".."))
@@ -1703,15 +1998,17 @@ int files_click(int x, int y)
     }
     if (pop == POP_CHOICE)
         return ch_click(x, y);
+    if (pop == POP_FORM)
+        return form_click(x, y);
     if (pop == POP_PLACE) {
         int px = PX(pop_pane), py = PLACE_Y + 12;
         int vis = nplace < POP_MAX ? nplace : POP_MAX;
+        pop = POP_NONE;
         if (inside(x, y, px, py + 2, PW, vis * RH)) {
             int k = pop_top + (y - py - 2) / RH;
             if (k >= 0 && k < nplace)
                 set_place(pop_pane, k);
         }
-        pop = POP_NONE;
         return 0;
     }
     if (pop == POP_ASK || pop == POP_CONFIRM) {
