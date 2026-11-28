@@ -913,7 +913,14 @@ static int on_key(struct si_event k, int *exit_code)
         case SI_ESC: case SI_F1: case SI_TAB: menu_open = 0; break;
         case SI_ENTER: case SI_SPACE:
             return menu_activate(menu_sel, exit_code);
-        default: break;
+        default:
+            /* an item's own key (F3 F4 F5 F6 F10) works with the menu open */
+            for (int r = 0; r < menu_rows(); r++) {
+                static const int fk[MI_NSYS] = { SI_F4, SI_F3, SI_F5, SI_F6, 0, 0, SI_F10 };
+                if (fk[r] && (int)k.key == fk[r])
+                    return menu_activate(r, exit_code);
+            }
+            break;
         }
         return 0;
     }
