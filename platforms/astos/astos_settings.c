@@ -357,7 +357,7 @@ void set_draw(void)
 
     /* the footer */
     g_hline(WX + 4, FOOT_Y - 3, WW - 8, C_FACE);
-    button(16, FOOT_Y, "(S)ave", spm_dirty());
+    button(16, FOOT_Y, spm_dirty() ? "(S)ave*" : "(S)ave", spm_dirty());
     button(16 + BTN_W + 8, FOOT_Y, "(ESC)Close", 0);
     if (spm_dirty())
         g_text(16 + 2 * (BTN_W + 8) + 4, FOOT_Y + 2, "unsaved changes", C_ACCENT);
