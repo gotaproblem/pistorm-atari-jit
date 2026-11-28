@@ -33,7 +33,7 @@
 #define VAL_W   264
 #define TAIL_X  484
 #define FOOT_Y  (WY + WH - 18)
-#define BTN_W   80
+#define BTN_W   96
 #define POP_MAX 10                      /* items on screen in a list    */
 
 static int open_, sel, top;
@@ -357,8 +357,8 @@ void set_draw(void)
 
     /* the footer */
     g_hline(WX + 4, FOOT_Y - 3, WW - 8, C_FACE);
-    button(16, FOOT_Y, "Save", spm_dirty());
-    button(16 + BTN_W + 8, FOOT_Y, "Close", 0);
+    button(16, FOOT_Y, "(S)ave", spm_dirty());
+    button(16 + BTN_W + 8, FOOT_Y, "(ESC)Close", 0);
     if (spm_dirty())
         g_text(16 + 2 * (BTN_W + 8) + 4, FOOT_Y + 2, "unsaved changes", C_ACCENT);
     g_textn(420, FOOT_Y + 2, "Enter change  Space on/off", 26, C_DIM);
@@ -421,6 +421,7 @@ int set_key(struct si_event k)
     case SI_ENTER: open_value(sel); break;
     case SI_SPACE: if (row_usable(sel)) spm_toggle(sel); else spm_activate(sel); clamp(); break;
     case SI_F10:   spm_save(); break;
+    case SI_CHAR:  if ((k.ch | 0x20) == 's') spm_save(); break;
     case SI_ESC:   return try_close();
     default: break;
     }
