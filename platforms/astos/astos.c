@@ -348,24 +348,7 @@ static void save_clock_keys(void)
 }
 
 /* the keys for the start menu's items, shown at the right of each */
-static const char *const sys_key[MI_NSYS] = { "F4", "F3", "F5", "F6", "", "", "" };
-
-/* a tick or a cross, 7x7 at x,y (1 px strokes, 2 wide for medium's tall
- * pixels to read as square) */
-static void mark(int x, int y, int ok, int c)
-{
-    if (ok) {
-        static const int tx[7] = { 0, 1, 2, 3, 4, 5, 6 }, ty[7] = { 4, 5, 6, 5, 3, 1, 0 };
-        for (int i = 0; i < 7; i++) {
-            g_fill(x + tx[i], y + ty[i], 1, 1, c);
-            g_fill(x + tx[i], y + ty[i] + 1, 1, 1, c);
-        }
-    } else
-        for (int i = 0; i < 7; i++) {
-            g_fill(x + i, y + i, 1, 1, c);
-            g_fill(x + 6 - i, y + i, 1, 1, c);
-        }
-}
+static const char *const sys_key[MI_NSYS] = { "F4", "F3", "F5", "F6", "", "", "F10" };
 
 static void draw_menu(void)
 {
@@ -385,12 +368,9 @@ static void draw_menu(void)
         g_textn(12, ry, sys_label[r], (MENU_W - 24) / 8, on ? C_WHITE : C_TEXT);
         if (sys_key[r][0])                               /* its key, right */
             g_text(MENU_W - 12 - g_text_w(sys_key[r]), ry, sys_key[r], on ? C_WHITE : C_DIM);
-        if (r == MI_HDMI) {                              /* on: tick, off: cross */
-            int mx0 = 12 + g_text_w(sys_label[r]) + 8;
-            mark(mx0, ry, hdmi_on || hdmi_only, on ? C_WHITE : C_TEXT);
-            if (hdmi_only)
-                g_text(mx0 + 12, ry, "only", on ? C_WHITE : C_DIM);
-        }
+        if (r == MI_HDMI)                                /* on / off / only */
+            g_text(12 + g_text_w(sys_label[r]) + 8, ry,
+                   hdmi_only ? "only" : hdmi_on ? "on" : "off", on ? C_WHITE : C_DIM);
     }
 }
 
@@ -960,7 +940,12 @@ static int on_key(struct si_event k, int *exit_code)
     case SI_F6:                                         /* HDMI on / off */
         toggle_hdmi();
         break;
-    case SI_ENTER: case SI_F10:
+    case SI_F10:                                        /* shut down, asked */
+        dlg = DLG_SHUTDOWN; dlg_sel = 1;
+        snprintf(dlg_text[0], sizeof dlg_text[0], "Shut the Pi down?");
+        snprintf(dlg_text[1], sizeof dlg_text[1], "Switch the Atari off when it is down.");
+        break;
+    case SI_ENTER:
         if (launch(sel)) { *exit_code = ASTOS_EXIT_LAUNCH; return 1; }
         break;
     case SI_CHAR:                                       /* jump by letter */
