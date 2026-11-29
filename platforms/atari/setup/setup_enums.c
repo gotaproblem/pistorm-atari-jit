@@ -477,6 +477,10 @@ static const struct { const char *machine, *key, *value; } mwants[] = {
      * from another machine is switched back on */
     { "ste",    "dma_sound",  "enabled" },
     { "falcon", "dma_sound",  "enabled" },
+    /* and the LMC1992 volume/tone shadow with it: an `lmc 0` left by the
+     * ST rule (no DMA sound, no LMC) is switched back on */
+    { "ste",    "lmc",        "1" },
+    { "falcon", "lmc",        "1" },
     { "ste",    "blitter",    "enabled" },
     { "megast", "blitter",    "enabled" },
     { "falcon", "blitter",    "enabled" },

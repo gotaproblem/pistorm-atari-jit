@@ -318,6 +318,8 @@ be changed until the engine is changed back.
 on any other machine choosing the machine - or opening such an environment
 - writes `dma_sound disabled` and `lmc 0` (lmc is on when its line is
 absent, so it is written out). Both rows stay greyed *STE/Falcon only*.
+Choosing STE or Falcon turns both back on (`dma_sound enabled`, `lmc 1`),
+so moving an environment from ST to STE does not leave it without them.
 
 *New environment…* asks for a name and opens the new, empty environment's
 settings; *Duplicate…* copies one under a new name; *Delete…* asks first.
