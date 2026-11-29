@@ -10,7 +10,7 @@ STL runs on the Pi with the 68k halted, like the setup page did. It runs no
 GEM or TOS programs itself: those only ever run inside a launched build.
 
 Branch `astos` (off `hybrid-stbox`, so `engine metal` builds work). This is
-**phase 0** of the design (`astos-design.md`, rev 5.2): boot into STL,
+**phase 0** of the design (`stl-design.md` in the Project, rev 5.3): boot into STL,
 launch full screen, come back. Phase 1 is the Pi status monitor, phase 2 the
 file manager, then HDMI and windows.
 
