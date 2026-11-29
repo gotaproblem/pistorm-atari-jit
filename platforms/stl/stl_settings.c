@@ -501,6 +501,13 @@ int set_release(int x, int y)
     press_opened = 0;
     if (pop != POP_CAT && pop != POP_VALUE)
         return 0;
+    /* released on the box it was pressed on: a click - the list stays
+     * open. A long list can be drawn over its own box (no room above or
+     * below), and the release there took the item under the pointer, so
+     * the list flashed up and closed with a value picked */
+    if (pop == POP_CAT ? inside(x, y, CAT_X, CAT_Y, CAT_W, 10)
+                       : inside(x, y, VAL_X, row_y(pop_row), VAL_W, 10))
+        return 0;
     int px, py, pw, ph;
     pop_rect(&px, &py, &pw, &ph);
     if (!inside(x, y, px, py + 2, pw, ph - 4))
