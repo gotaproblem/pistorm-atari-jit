@@ -457,6 +457,20 @@ int set_click(int x, int y)
     if (inside(x, y, 16 + BTN_W + 8, FOOT_Y, BTN_W, 12)) return try_close();
     asked_close = 0;
     int n = nrows();
+    /* the scroll marks first: they sit at the end of the first and last
+     * rows on screen, so the row test below would take their clicks */
+    if (inside(x, y, WX + WW - 24, LIST_Y, 16, 10) && top > 0) {
+        top--;
+        if (sel >= top + NVIS) sel = top + NVIS - 1;
+        return 0;
+    }
+    if (inside(x, y, WX + WW - 24, LIST_Y + (NVIS - 1) * ROW_H, 16, 10) && top + NVIS < n) {
+        top++;
+        if (sel < top) sel = top;
+        return 0;
+    }
+    /* a row: only its value box opens the list of options; the name
+     * just puts the cursor on the row */
     for (int i = top; i < n && i < top + NVIS; i++) {
         int ry = row_y(i);
         if (y >= ry && y < ry + ROW_H) {
@@ -464,19 +478,14 @@ int set_click(int x, int y)
             spm_row(i, &r);
             if (r.kind == SPM_LABEL)
                 return 0;
-            sel = i;
-            if (x >= VAL_X) {            /* the value: open its list */
+            if (inside(x, y, VAL_X, ry, VAL_W, 10)) {
+                sel = i;
                 open_value(i);
                 press_opened = pop == POP_CAT || pop == POP_VALUE;
-            }
+            } else if (x < VAL_X)
+                sel = i;
             return 0;
         }
-    }
-    /* the scroll marks */
-    if (inside(x, y, WX + WW - 24, LIST_Y, 16, 10) && top > 0) { top--; if (sel >= top + NVIS) sel = top + NVIS - 1; }
-    if (inside(x, y, WX + WW - 24, LIST_Y + (NVIS - 1) * ROW_H, 16, 10) && top + NVIS < n) {
-        top++;
-        if (sel < top) sel = top;
     }
     return 0;
 }
