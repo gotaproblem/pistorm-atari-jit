@@ -247,7 +247,7 @@ static void draw_machine(void)
             if (hw.acsi & (1u << id))
                 snprintf(l[4] + strlen(l[4]), sizeof l[4] - strlen(l[4]), " %d", id);
     }
-    draw_window(x, y, PANEL_W, h, "This machine");
+    draw_window(x, y, PANEL_W, h, "My Machine");
     for (int i = 0; i < 6; i++)
         g_textn(x + 8, y + 15 + i * ROW_H, l[i], (PANEL_W - 16) / 8, C_TEXT);
 }

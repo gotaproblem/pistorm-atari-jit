@@ -1,5 +1,5 @@
 /*
- * astos_hw.c - what the real machine is, for the "This machine" panel.
+ * astos_hw.c - what the real machine is, for the "My Machine" panel.
  *
  * Asked over the bus with the 68k halted, once when ASTOS starts:
  *   - np_probe (native_probe.c): ST-RAM banks, which chips answer (STE

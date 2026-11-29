@@ -46,7 +46,7 @@ on a mono one, from the monitor sense line. Both use the same layout:
   *68000 8 MHz, real chips*), *Blitter* (real chip / emulated / none, or the
   machine's default), *IDE* and *ACSI* (off, or on with the first image and
   how many more), *Screen*.
-- **This machine:** the real hardware, asked over the bus when ASTOS
+- **My Machine:** the real hardware, asked over the bus when ASTOS
   starts (68k halted, nothing emulated): the machine (ST / STE / Mega ST /
   Mega STE) and its TOS, ST-RAM per bank, the blitter (real chip or none),
   the monitor and frame rate, IDE (the IDE status register answers or not),
