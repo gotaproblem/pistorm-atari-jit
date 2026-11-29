@@ -10,6 +10,9 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <strings.h>
+#include <zlib.h>
 #include "astos.h"
 #include "psfont8x8.h"
 
@@ -269,17 +272,33 @@ void g_compose(struct ss_screen *ss, int mx, int my, int show_ptr)
 }
 
 /* the screen as it is on the monitor, 640x400 (medium rows doubled) */
+/* a PNG chunk: length, type, data, CRC */
+static void png_chunk(FILE *f, const char *type, const uint8_t *d, uint32_t n)
+{
+    uint8_t b[4] = { (uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n };
+    fwrite(b, 1, 4, f);
+    fwrite(type, 1, 4, f);
+    if (n)
+        fwrite(d, 1, n, f);
+    uLong crc = crc32(0L, Z_NULL, 0);
+    crc = crc32(crc, (const Bytef *)type, 4);
+    if (n)
+        crc = crc32(crc, d, n);
+    uint8_t c[4] = { (uint8_t)(crc >> 24), (uint8_t)(crc >> 16), (uint8_t)(crc >> 8), (uint8_t)crc };
+    fwrite(c, 1, 4, f);
+}
+
+/* the screen as the ST monitor shows it, 640x400: a .png (4-colour
+ * palette, zlib) or, for any other name, a .ppm */
 int g_screenshot(const struct ss_screen *ss, const char *path)
 {
-    FILE *f = fopen(path, "wb");
-    if (!f)
-        return -1;
     uint32_t rgb[4];
     g_palette_rgb(rgb);
     if (live_rgb && !mono)
         memcpy(rgb, live_rgb, sizeof rgb);
-    fprintf(f, "P6\n640 400\n255\n");
+    static uint8_t idx[400][641];                    /* filter byte + pixels */
     for (int yo = 0; yo < 400; yo++) {
+        idx[yo][0] = 0;
         for (int x = 0; x < 640; x++) {
             int c;
             if (mono) {
@@ -293,10 +312,45 @@ int g_screenshot(const struct ss_screen *ss, const char *path)
                     c |= ((wd >> bit) & 1) << pl;
                 }
             }
-            uint8_t px[3] = { (uint8_t)(rgb[c] >> 16), (uint8_t)(rgb[c] >> 8),
-                              (uint8_t)rgb[c] };
-            fwrite(px, 1, 3, f);
+            idx[yo][1 + x] = (uint8_t)c;
         }
     }
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return -1;
+    size_t pl = strlen(path);
+    if (pl > 4 && !strcasecmp(path + pl - 4, ".png")) {
+        static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+        fwrite(sig, 1, 8, f);
+        uint8_t ihdr[13] = { 0, 0, 640 >> 8, 640 & 255, 0, 0, 400 >> 8, 400 & 255,
+                             8, 3, 0, 0, 0 };            /* 8-bit, palette */
+        png_chunk(f, "IHDR", ihdr, 13);
+        uint8_t plte[12];
+        for (int i = 0; i < 4; i++) {
+            plte[i * 3] = (uint8_t)(rgb[i] >> 16);
+            plte[i * 3 + 1] = (uint8_t)(rgb[i] >> 8);
+            plte[i * 3 + 2] = (uint8_t)rgb[i];
+        }
+        png_chunk(f, "PLTE", plte, 12);
+        uLongf zn = compressBound(sizeof idx);
+        uint8_t *z = malloc(zn);
+        if (!z || compress2(z, &zn, &idx[0][0], sizeof idx, 9) != Z_OK) {
+            free(z);
+            fclose(f);
+            remove(path);
+            return -1;
+        }
+        png_chunk(f, "IDAT", z, (uint32_t)zn);
+        free(z);
+        png_chunk(f, "IEND", NULL, 0);
+        return fclose(f);
+    }
+    fprintf(f, "P6\n640 400\n255\n");
+    for (int yo = 0; yo < 400; yo++)
+        for (int x = 0; x < 640; x++) {
+            uint32_t c = rgb[idx[yo][1 + x]];
+            uint8_t px[3] = { (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c };
+            fwrite(px, 1, 3, f);
+        }
     return fclose(f);
 }

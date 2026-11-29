@@ -509,13 +509,13 @@ ASTOS_SRC = $(ASTOS_COMMON) platforms/astos/astos_hw.c platforms/atari/setup/set
             platforms/atari/setup/native_probe.c gpio/ps_protocol.c gpio/bus_lock.c
 ASTOS_HDR = platforms/astos/astos.h platforms/astos/astos_input.h platforms/astos/astos_settings.h platforms/astos/astos_files.h platforms/astos/astos_fat.h platforms/astos/astos_view.h platforms/astos/astos_net.h
 astos: $(ASTOS_SRC) $(ASTOS_HDR)
-	$(CC) $(ASTOS_SRC) -o $@ $(CFLAGS) -Iplatforms/atari/setup -Iplatforms/astos -ldrm
+	$(CC) $(ASTOS_SRC) -o $@ $(CFLAGS) -Iplatforms/atari/setup -Iplatforms/astos -ldrm -lz
 
 # The same desktop on any Linux, no board: draws to a .ppm for checking the
 # layout (./astos-host --config configs/psctrl.cfg.default --shot out.ppm).
 astos-host: $(ASTOS_COMMON) platforms/astos/astos_host_stub.c $(ASTOS_HDR)
 	$(CC) $(ASTOS_COMMON) platforms/astos/astos_host_stub.c -o $@ -O2 -Wall -Wextra -pthread \
-	      -I. -Igpio -Iplatforms/atari/setup -Iplatforms/astos
+	      -I. -Igpio -Iplatforms/atari/setup -Iplatforms/astos -lz
 
 # GCC 14 ICEs in the second scheduling pass (sched-deps.cc add_dependence_1)
 # on ps_acia_kbd_rescue() with the cortex-a53 pipeline model, i.e. only on

@@ -801,7 +801,7 @@ static void screenshot(void)
     const struct passwd *pw = sc_invoking_user();
     const char *home = pw && pw->pw_dir ? pw->pw_dir : ".";
     for (int n = 1; n < 1000; n++) {
-        snprintf(path, sizeof path, "%s/astos-shot-%d.ppm", home, n);
+        snprintf(path, sizeof path, "%s/astos-shot-%d.png", home, n);
         if (access(path, F_OK) != 0)
             break;
     }

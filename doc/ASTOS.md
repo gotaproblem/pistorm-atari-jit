@@ -108,7 +108,7 @@ vanish. Each shows in the journal (`journalctl -u pistorm`) as
 | F6, or *HDMI display* | HDMI on / off (the menu shows on, off, or *only* with `hdmi_only`) |
 | F10, or *Shut down…* | shut the Pi down, after a confirm |
 | wheel of a USB mouse on the Pi | scrolls what is under the pointer: a Files pane or place list, the settings list or a drop-down, the events log (three rows a notch). The ST's own mouse port has no wheel line, so a wheel on an adapter there cannot reach ASTOS; in a launched build a USB wheel gives Up/Down arrow keys, as an Eiffel does |
-| Help (PgUp on a PC keyboard) | screenshot → `~/astos-shot-N.ppm` (640×400) |
+| Help (PgUp on a PC keyboard) | screenshot → `~/astos-shot-N.png` (640×400, the colours on screen) |
 | Help during the start-up splash | safe mode |
 
 Inside a launched build, everything is as it was: Ctrl+Alt+Undo (Ctrl+Alt+End
@@ -349,7 +349,7 @@ no HDMI mirror. Everything else works.
     make astos-host
     ./astos-host --config configs/psctrl.cfg.default --shot out.ppm [--mono] [--keys KEYS]
 
-draws the desktop into `out.ppm` (as the ST monitor shows it, 640×400) after
+draws the desktop into `out.ppm` (or `out.png`: a name ending .png gets a PNG) (as the ST monitor shows it, 640×400) after
 the keys: `r l u d` arrows, `e` Enter, `m` start menu, `x` Esc, `s` the shut
 down dialog, `f` Files, `t` Tab, space, `b` Backspace, `P` place list,
 `C` Copy, `N` New folder, `R` Rename, `D` Delete, `'text'` typed,
