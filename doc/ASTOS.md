@@ -106,6 +106,7 @@ vanish. Each shows in the journal (`journalctl -u pistorm`) as
 | F4, or *New environment…* | a new environment |
 | F5, or *Pi status…* | the Pi's status window |
 | F6, or *HDMI display* | HDMI on / off (the menu shows on, off, or *only* with `hdmi_only`) |
+| F7, or *ASTOS settings…* | ASTOS's own settings: what starts at power-on and after how long, the build floppies play on, the USB/Bluetooth mouse speed |
 | F10, or *Shut down…* | shut the Pi down, after a confirm |
 | wheel of a USB mouse on the Pi | scrolls what is under the pointer: a Files pane or place list, the settings list or a drop-down, the events log (three rows a notch). The ST's own mouse port has no wheel line, so a wheel on an adapter there cannot reach ASTOS; in a launched build a USB wheel gives Up/Down arrow keys, as an Eiffel does |
 | Help (F12 or PgUp on a PC keyboard) | screen dump → `../screendumps/screendumpN.png` beside the emulator, numbered on from its own (`$PISTORM_SCREENDUMP_DIR` if set); 640×400, the colours on screen |
@@ -319,7 +320,7 @@ branches. The page's `countdown` and `boot` are not used by ASTOS.
 | key | |
 |---|---|
 | `astos_last` | the build launched last; ASTOS starts with it selected. Written by ASTOS |
-| `astos_autolaunch` + `astos_countdown` | launch this build after N seconds, unless a key is pressed or the mouse clicked. No keys: no auto-launch |
+| `astos_autolaunch` + `astos_countdown` | launch this build (or `last`: the build used last) after N seconds, unless a key is pressed or the mouse clicked. No keys: no auto-launch. Set from *ASTOS settings…* (F7) |
 | `hdmi` | `on`: show the ASTOS desktop on HDMI as well. Default off; the start menu's *HDMI display* sets it |
 | `hdmi_only` | ASTOS on HDMI, whatever `hdmi` says (also when the last environment has it) |
 | `clock`, `date` | as for the page; clicking the taskbar's clock / date switches them |
@@ -366,6 +367,7 @@ nothing installed beyond gcc.
 | `platforms/astos/astos_env.c` | builds from psctrl.cfg, details, the launch file |
 | `platforms/astos/astos_settings.c` | the settings window: category and value drop-down lists over the page's editor model |
 | `platforms/astos/astos_view.c` | the viewer: text, hex, Degas/NEO pictures on the whole screen |
+| `platforms/astos/astos_prefs.c` | the *ASTOS settings* window: start-up build and countdown, floppy build, mouse speed |
 | `platforms/astos/astos_fat.c` | FAT12/16/32 inside disk images: AHDI/ICD/XGM/MBR partitions, word-swapped images, long names |
 | `platforms/astos/astos_files.c` | the file manager: places, two panes, copy / move / rename / new folder / delete to `.trash` |
 | `platforms/astos/astos_sys.c` | Pi temperature, clock |

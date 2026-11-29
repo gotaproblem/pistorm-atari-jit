@@ -40,6 +40,7 @@
 #include "astos_files.h"
 #include "astos_view.h"
 #include "astos_net.h"
+#include "astos_prefs.h"
 #include "native_probe.h"
 #include "gpio/ps_protocol.h"
 #include "gpio/bus_lock.h"
@@ -135,9 +136,11 @@ static void cell_rect(int i, int *x, int *y)
 
 /* start menu rows: New environment..., a separator, then Restart /
  * Console / Shut down */
-enum { MI_NEW = 0, MI_FILES, MI_STATUS, MI_HDMI, MI_RESTART, MI_CONSOLE, MI_SHUTDOWN, MI_NSYS };
+enum { MI_NEW = 0, MI_FILES, MI_STATUS, MI_HDMI, MI_PREFS, MI_RESTART, MI_CONSOLE, MI_SHUTDOWN,
+       MI_NSYS };
 static const char *const sys_label[MI_NSYS] = {
-    "New environment...", "Files...", "Pi status...", "HDMI display", "Restart ASTOS",
+    "New environment...", "Files...", "Pi status...", "HDMI display", "ASTOS settings...",
+    "Restart ASTOS",
     "Exit to console", "Shut down...",
 };
 static int menu_rows(void) { return MI_NSYS; }
@@ -349,7 +352,7 @@ static void save_clock_keys(void)
 }
 
 /* the keys for the start menu's items, shown at the right of each */
-static const char *const sys_key[MI_NSYS] = { "F4", "F3", "F5", "F6", "", "", "F10" };
+static const char *const sys_key[MI_NSYS] = { "F4", "F3", "F5", "F6", "F7", "", "", "F10" };
 
 static void draw_menu(void)
 {
@@ -552,6 +555,8 @@ static void render(void)
     draw_machine();
     draw_toast();
     draw_event_toast();
+    if (prefs_is_open())
+        prefs_draw();
     draw_taskbar();
     if (menu_open)
         draw_menu();
@@ -682,6 +687,15 @@ static int files_played(int *exit_code)
     return 1;
 }
 
+/* ASTOS settings closed: what applies now (the mouse speed) from the file */
+static void prefs_closed(void)
+{
+    reload_envs(nenv ? envs[sel].sec : "");
+    usb_speed = sc_get_int(&cfg, "psctrl", "astos_mouse_speed", 100);
+    if (usb_speed < 25) usb_speed = 25;
+    if (usb_speed > 400) usb_speed = 400;
+}
+
 static void settings_closed(void)
 {
     char keep[SC_SEC_LEN];
@@ -782,6 +796,7 @@ static int menu_activate(int r, int *exit_code)
     switch (r) {
     case MI_NEW:      ask_name(NULL); return 0;
     case MI_HDMI:     toggle_hdmi(); return 0;
+    case MI_PREFS:    prefs_open(cfg_path, envs, nenv); return 0;
     case MI_FILES:    files_open(cfg_path); return 0;
     case MI_STATUS:   stat_open(0); return 0;
     case MI_RESTART:  *exit_code = ASTOS_EXIT_RESTART; return 1;
@@ -907,6 +922,11 @@ static int on_key(struct si_event k, int *exit_code)
             settings_closed();
         return 0;
     }
+    if (prefs_is_open()) {
+        if (prefs_key(k))
+            prefs_closed();
+        return 0;
+    }
     if (ctx_open) {
         switch (k.key) {
         case SI_UP:   ctx_sel = (ctx_sel + CX_N - 1) % CX_N; break;
@@ -941,7 +961,7 @@ static int on_key(struct si_event k, int *exit_code)
         default:
             /* an item's own key (F3 F4 F5 F6 F10) works with the menu open */
             for (int r = 0; r < menu_rows(); r++) {
-                static const int fk[MI_NSYS] = { SI_F4, SI_F3, SI_F5, SI_F6, 0, 0, SI_F10 };
+                static const int fk[MI_NSYS] = { SI_F4, SI_F3, SI_F5, SI_F6, SI_F7, 0, 0, SI_F10 };
                 if (fk[r] && (int)k.key == fk[r])
                     return menu_activate(r, exit_code);
             }
@@ -971,6 +991,9 @@ static int on_key(struct si_event k, int *exit_code)
         break;
     case SI_F6:                                         /* HDMI on / off */
         toggle_hdmi();
+        break;
+    case SI_F7:                                         /* ASTOS's own settings */
+        prefs_open(cfg_path, envs, nenv);
         break;
     case SI_F10:                                        /* shut down, asked */
         dlg = DLG_SHUTDOWN; dlg_sel = 1;
@@ -1031,6 +1054,11 @@ static int on_click(int x, int y, int *exit_code)
     if (set_is_open()) {
         if (set_click(x, y))
             settings_closed();
+        return 0;
+    }
+    if (prefs_is_open()) {
+        if (prefs_click(x, y))
+            prefs_closed();
         return 0;
     }
     if (ctx_open) {
@@ -1110,6 +1138,8 @@ static int on_wheel(int x, int y, int n)
         return set_wheel(x, y, n);
     if (stat_is_open())
         return stat_wheel(n);
+    if (prefs_is_open())
+        return prefs_wheel(n);
     return 0;
 }
 
@@ -1119,6 +1149,8 @@ static int on_hover(int x, int y)
         return files_hover(x, y);
     if (set_is_open() && !dlg)
         return set_hover(x, y);
+    if (prefs_is_open() && !dlg)
+        return prefs_hover(x, y);
     if (ctx_open && inside(x, y, ctx_x, ctx_y + 2, CTX_W, CX_N * ROW_H)) {
         int r = (y - ctx_y - 2) / ROW_H;
         if (r >= 0 && r < CX_N && r != ctx_sel) { ctx_sel = r; return 1; }
@@ -1376,6 +1408,8 @@ int main(int argc, char **argv)
     if (!safe_mode) {
         const char *al = sc_get(&cfg, "psctrl", "astos_autolaunch");
         int n = sc_get_int(&cfg, "psctrl", "astos_countdown", 0);
+        if (al && !strcasecmp(al, "last"))              /* the build used last */
+            al = sc_get(&cfg, "psctrl", "astos_last");
         for (int i = 0; al && n > 0 && i < nenv; i++)
             if (!strcasecmp(envs[i].sec, al)) {
                 autolaunch = i;
@@ -1425,6 +1459,7 @@ int main(int argc, char **argv)
             case 'I': e.key = SI_F9; break;
             case 'H': e.key = SI_SNAP; break;
             case 'U': e.key = SI_F4; break;
+            case 'Y': e.key = SI_F7; break;
             case 'b': e.key = SI_BACKSPACE; break;
             case 'w': stat_open(1); continue;
             case '[': on_wheel(mx, log_y(my), 1); continue;
@@ -1546,6 +1581,15 @@ int main(int argc, char **argv)
                 if (files_is_open() && !dlg) {       /* right = Esc there */
                     struct si_event esc = { SI_ESC, SI_SRC_ST, 0 };
                     files_key(esc);
+                    buttons_prev = e.buttons;
+                    render();
+                    show();
+                    continue;
+                }
+                if (prefs_is_open() && !dlg) {       /* right = Esc there */
+                    struct si_event esc = { SI_ESC, SI_SRC_ST, 0 };
+                    if (prefs_key(esc))
+                        prefs_closed();
                     buttons_prev = e.buttons;
                     render();
                     show();
