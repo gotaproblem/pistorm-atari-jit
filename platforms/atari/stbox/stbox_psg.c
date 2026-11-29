@@ -28,6 +28,19 @@
 extern stbox_psg_ev stbox_psg_ring[STBOX_PSG_RING];
 extern volatile unsigned stbox_psg_head;
 extern volatile unsigned stbox_psg_tail;
+extern volatile unsigned stbox_psg_drops;
+
+/* DIAGNOSTICS (env, read at start):
+ *   PISTORM_STBOX_PSG_TAP=path   the rendered output, S16LE mono 250 kHz
+ *   PISTORM_STBOX_PSG_LOG=path   every applied write (tick, reg, value,
+ *     how late it was applied in us) and once a second a summary line:
+ *     writes pushed, applied, lost to a full ring, ring fill, callbacks,
+ *     frames rendered, render clock minus "now" in ms, the latest write
+ *     applied in ms, the clock source */
+static FILE *g_tap, *g_log;
+static unsigned g_l_cb, g_l_app, g_l_head0, g_l_drop0;
+static uint64_t g_l_frames, g_l_next;
+static double   g_l_late_max;
 
 static PSG *g_psg;
 static SDL_AudioStream *g_stream;
@@ -120,6 +133,12 @@ static void SDLCALL stbox_psg_feed(void *ud, SDL_AudioStream *stream,
                    <= g_render_t) {
             stbox_psg_ev *e = &stbox_psg_ring[t_idx & (STBOX_PSG_RING - 1)];
             PSG_writeReg(g_psg, e->reg, e->val);
+            if (g_log) {
+                const double late = (double)(int64_t)(g_render_t - ticks_to_ns(e->ticks)) / 1000.0;
+                if (late > g_l_late_max) g_l_late_max = late;
+                g_l_app++;
+                fprintf(g_log, "W %llu %u %02x %.0f\n", (unsigned long long)e->ticks, e->reg, e->val, late);
+            }
             t_idx++;
         }
         int32_t s = PSG_calc(g_psg);
@@ -127,15 +146,40 @@ static void SDLCALL stbox_psg_feed(void *ud, SDL_AudioStream *stream,
         s -= g_dc_acc >> 12;
         buf[n++] = (int16_t)s;
         if (n == (int)(sizeof(buf) / sizeof(buf[0]))) {
+            if (g_tap) fwrite(buf, sizeof(int16_t), (size_t)n, g_tap);
             SDL_PutAudioStreamData(stream, buf, n * (int)sizeof(int16_t));
             n = 0;
         }
         g_render_t += STEP_NS;
     }
-    if (n)
+    if (n) {
+        if (g_tap) fwrite(buf, sizeof(int16_t), (size_t)n, g_tap);
         SDL_PutAudioStreamData(stream, buf, n * (int)sizeof(int16_t));
+    }
     __atomic_thread_fence(__ATOMIC_RELEASE);
     stbox_psg_tail = t_idx;
+
+    if (g_log) {
+        g_l_cb++;
+        g_l_frames += (uint64_t)((additional + 1) / 2);
+        uint64_t wall;
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(wall));
+        uint64_t frq;
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
+        if (!g_l_next) g_l_next = wall + frq;
+        if (wall >= g_l_next) {
+            const unsigned h = stbox_psg_head, d = stbox_psg_drops;
+            fprintf(g_log, "S pushed %u applied %u dropped %u ring %u callbacks %u frames %llu "
+                           "render-now %.1f ms latest %.1f ms clock %s now %llu\n",
+                    h - g_l_head0, g_l_app, d - g_l_drop0, h - t_idx, g_l_cb,
+                    (unsigned long long)g_l_frames,
+                    ((double)(int64_t)(g_render_t - now)) / 1e6, g_l_late_max / 1000.0,
+                    stbox_psg_clock ? "box" : "arch", (unsigned long long)(stbox_psg_clock ? stbox_psg_clock() : wall));
+            fflush(g_log);
+            g_l_head0 = h; g_l_drop0 = d; g_l_app = 0; g_l_cb = 0; g_l_frames = 0; g_l_late_max = -1e18;
+            g_l_next += frq;
+        }
+    }
 }
 
 int stbox_psg_start(void)
@@ -176,6 +220,17 @@ int stbox_psg_start(void)
         return -1;
     }
     g_render_t = 0;
+    {
+        const char *e = getenv("PISTORM_STBOX_PSG_TAP");
+        if (e && *e) g_tap = fopen(e, "wb");
+        e = getenv("PISTORM_STBOX_PSG_LOG");
+        if (e && *e && (g_log = fopen(e, "w"))) {
+            fprintf(g_log, "PSG start: clock %s %llu Hz, device %s %d ch %d Hz, lag %ld ms\n",
+                    stbox_psg_clock ? "box" : "arch", (unsigned long long)frq,
+                    SDL_GetAudioFormatName(dst.format), dst.channels, dst.freq, (long)pst_ym_lag_ms);
+            g_l_head0 = stbox_psg_head; g_l_drop0 = stbox_psg_drops; g_l_late_max = -1e18;
+        }
+    }
     atomic_store(&g_on, 1);
     STBOX_DBG("[STBOX] PSG -> SDL mixer ready\n");
     return 0;

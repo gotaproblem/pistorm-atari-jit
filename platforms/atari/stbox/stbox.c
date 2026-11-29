@@ -326,6 +326,7 @@ static uint8_t g_psg_reg[16];
 stbox_psg_ev stbox_psg_ring[STBOX_PSG_RING];
 volatile unsigned stbox_psg_head;
 volatile unsigned stbox_psg_tail;
+volatile unsigned stbox_psg_drops;        /* writes lost to a full ring   */
 static uint64_t g_psg_t0;                /* guest time at slice start   */
 static uint64_t g_psg_last;              /* last stamp (monotonic)      */
 static uint64_t g_tpc_fp;                /* arch ticks per cycle, 32.32 */
@@ -352,7 +353,7 @@ uint64_t stbox_old_psg_now;
 static void psg_snoop(uint8_t reg, uint8_t val)
 {
     unsigned h = stbox_psg_head;
-    if (h - stbox_psg_tail >= STBOX_PSG_RING) return;      /* full: drop */
+    if (h - stbox_psg_tail >= STBOX_PSG_RING) { stbox_psg_drops++; return; }  /* full: drop */
     uint64_t t = g_psg_t0;
 #ifdef STBOX_OLD_PSG            /* A/B: the host time of the burst      */
     extern uint64_t stbox_old_psg_now; t = stbox_old_psg_now;
