@@ -184,7 +184,7 @@ void prefs_draw(void)
         g_fill(ax + 2, y + 6, 3, 1, c); g_fill(ax + 3, y + 7, 1, 1, c);
     }
     const char *hint = msg[0] ? msg :
-        row == 0 ? "launched at power-on after the countdown; a key stops it" :
+        row == 0 ? "launched after the countdown; a key or the mouse stops it" :
         row == 1 ? "how long the desktop waits before launching" :
         row == 2 ? "for a double-clicked .st / .msa in Files" :
                    "USB and Bluetooth mice; the ST's own is 1:1";

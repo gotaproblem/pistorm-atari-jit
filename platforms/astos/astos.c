@@ -1535,6 +1535,10 @@ int main(int argc, char **argv)
             if (my < 0) my = 0;
             if (my > phys_h() - 1) my = phys_h() - 1;
             moved = mx != ox || my != oy;
+            if ((e.dx || e.dy) && autolaunch >= 0) {      /* a move stops the countdown */
+                cancel_autolaunch();
+                redraw = 1;
+            }
             if (moved && on_hover(mx, log_y(my)))
                 redraw = 1;
             if (e.wheel && on_wheel(mx, log_y(my), e.wheel))

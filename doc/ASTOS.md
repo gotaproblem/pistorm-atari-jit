@@ -320,7 +320,7 @@ branches. The page's `countdown` and `boot` are not used by ASTOS.
 | key | |
 |---|---|
 | `astos_last` | the build launched last; ASTOS starts with it selected. Written by ASTOS |
-| `astos_autolaunch` + `astos_countdown` | launch this build (or `last`: the build used last) after N seconds, unless a key is pressed or the mouse clicked. No keys: no auto-launch. Set from *ASTOS settings…* (F7) |
+| `astos_autolaunch` + `astos_countdown` | launch this build (or `last`: the build used last) after N seconds, unless a key is pressed or the mouse moved or clicked. No keys: no auto-launch. Set from *ASTOS settings…* (F7) |
 | `hdmi` | `on`: show the ASTOS desktop on HDMI as well. Default off; the start menu's *HDMI display* sets it |
 | `hdmi_only` | ASTOS on HDMI, whatever `hdmi` says (also when the last environment has it) |
 | `clock`, `date` | as for the page; clicking the taskbar's clock / date switches them |
