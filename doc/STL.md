@@ -70,7 +70,7 @@ on a mono one, from the monitor sense line. Both use the same layout:
   throttling included. Every change is printed to the console / journal.
   STL only reads it: the since-boot bits are never cleared.
   `PISTORM_STL_THROTTLED=0x50005` fakes a value, to see how it looks.
-- **Start menu:** *New environment…*, *Files…*, *Pi status…*, *HDMI display* (on / off / only),
+- **Start menu:** *Files…*, *New environment…*, *Pi status…*, *HDMI display* (on / off / only),
   *Restart STL*, *Exit to console*, *Shut down…*. The environments themselves are on the desktop.
 - **Right-click on an icon:** *Launch*, *Settings…*, *Duplicate…*,
   *Delete…*.

@@ -136,10 +136,10 @@ static void cell_rect(int i, int *x, int *y)
 
 /* start menu rows: New environment..., a separator, then Restart /
  * Console / Shut down */
-enum { MI_NEW = 0, MI_FILES, MI_STATUS, MI_HDMI, MI_PREFS, MI_RESTART, MI_CONSOLE, MI_SHUTDOWN,
+enum { MI_FILES = 0, MI_NEW, MI_STATUS, MI_HDMI, MI_PREFS, MI_RESTART, MI_CONSOLE, MI_SHUTDOWN,
        MI_NSYS };
 static const char *const sys_label[MI_NSYS] = {
-    "New environment...", "Files...", "Pi status...", "HDMI display", "STL settings...",
+    "Files...", "New environment...", "Pi status...", "HDMI display", "STL settings...",
     "Restart STL",
     "Exit to console", "Shut down...",
 };
@@ -352,7 +352,7 @@ static void save_clock_keys(void)
 }
 
 /* the keys for the start menu's items, shown at the right of each */
-static const char *const sys_key[MI_NSYS] = { "F4", "F3", "F5", "F6", "F7", "", "", "F10" };
+static const char *const sys_key[MI_NSYS] = { "F3", "F4", "F5", "F6", "F7", "", "", "F10" };
 
 static void draw_menu(void)
 {
@@ -961,7 +961,7 @@ static int on_key(struct si_event k, int *exit_code)
         default:
             /* an item's own key (F3 F4 F5 F6 F10) works with the menu open */
             for (int r = 0; r < menu_rows(); r++) {
-                static const int fk[MI_NSYS] = { SI_F4, SI_F3, SI_F5, SI_F6, SI_F7, 0, 0, SI_F10 };
+                static const int fk[MI_NSYS] = { SI_F3, SI_F4, SI_F5, SI_F6, SI_F7, 0, 0, SI_F10 };
                 if (fk[r] && (int)k.key == fk[r])
                     return menu_activate(r, exit_code);
             }
