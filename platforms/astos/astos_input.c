@@ -441,7 +441,7 @@ static struct ai_event usb_poll(void)
             }
             if (ie.value != 1 && ie.value != 2)
                 continue;
-            if (ie.code == KEY_PAGEUP)        /* PC keyboards: PgUp is Help */
+            if (ie.code == KEY_PAGEUP || ie.code == KEY_F12)   /* PC: PgUp / F12 = Help */
                 return key_ev((struct si_event){ SI_SNAP, SI_SRC_USB, 0 });
             struct si_event k = si_map_evdev(ie.code, shift_usb);
             if (k.key != SI_NONE)

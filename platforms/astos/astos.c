@@ -795,21 +795,43 @@ static int menu_activate(int r, int *exit_code)
     return 0;
 }
 
+/* where the emulator puts its screendumps, numbered on from its own:
+ * $PISTORM_SCREENDUMP_DIR, else <ASTOS's dir>/../screendumps (made if it
+ * is not there), else the current directory - screendumpN.png */
 static void screenshot(void)
 {
-    char path[600];
+    char dir[600], path[700];
+    const char *env = getenv("PISTORM_SCREENDUMP_DIR");
     const struct passwd *pw = sc_invoking_user();
-    const char *home = pw && pw->pw_dir ? pw->pw_dir : ".";
-    for (int n = 1; n < 1000; n++) {
-        snprintf(path, sizeof path, "%s/astos-shot-%d.png", home, n);
+    if (env && *env)
+        snprintf(dir, sizeof dir, "%s", env);
+    else {
+        char exe[512];
+        ssize_t l = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        if (l > 0) {
+            exe[l] = '\0';
+            char *sl = strrchr(exe, '/');
+            if (sl) *sl = '\0';
+            snprintf(dir, sizeof dir, "%s/../screendumps", exe);
+        } else
+            snprintf(dir, sizeof dir, "../screendumps");
+    }
+    struct stat st;
+    if (mkdir(dir, 0755) == 0 && pw)
+        (void)!chown(dir, pw->pw_uid, pw->pw_gid);
+    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode))
+        snprintf(dir, sizeof dir, ".");
+    for (int n = 0; n < 100000; n++) {
+        snprintf(path, sizeof path, "%s/screendump%d.png", dir, n);
         if (access(path, F_OK) != 0)
             break;
     }
     if (g_screenshot(&ss, path) == 0) {
         if (pw)
             (void)!chown(path, pw->pw_uid, pw->pw_gid);
-        printf("[ASTOS] screenshot %s\n", path);
-    }
+        printf("[ASTOS] screendump %s\n", path);
+    } else
+        printf("[ASTOS] screendump failed: %s\n", path);
 }
 
 static void cancel_autolaunch(void) { autolaunch = -1; }
@@ -1401,6 +1423,7 @@ int main(int argc, char **argv)
             case 'R': e.key = SI_F2; break;
             case 'P': e.key = SI_F1; break;
             case 'I': e.key = SI_F9; break;
+            case 'H': e.key = SI_SNAP; break;
             case 'U': e.key = SI_F4; break;
             case 'b': e.key = SI_BACKSPACE; break;
             case 'w': stat_open(1); continue;

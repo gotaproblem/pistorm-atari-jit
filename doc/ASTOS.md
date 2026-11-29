@@ -108,7 +108,7 @@ vanish. Each shows in the journal (`journalctl -u pistorm`) as
 | F6, or *HDMI display* | HDMI on / off (the menu shows on, off, or *only* with `hdmi_only`) |
 | F10, or *Shut down…* | shut the Pi down, after a confirm |
 | wheel of a USB mouse on the Pi | scrolls what is under the pointer: a Files pane or place list, the settings list or a drop-down, the events log (three rows a notch). The ST's own mouse port has no wheel line, so a wheel on an adapter there cannot reach ASTOS; in a launched build a USB wheel gives Up/Down arrow keys, as an Eiffel does |
-| Help (PgUp on a PC keyboard) | screenshot → `~/astos-shot-N.png` (640×400, the colours on screen) |
+| Help (F12 or PgUp on a PC keyboard) | screen dump → `../screendumps/screendumpN.png` beside the emulator, numbered on from its own (`$PISTORM_SCREENDUMP_DIR` if set); 640×400, the colours on screen |
 | Help during the start-up splash | safe mode |
 
 Inside a launched build, everything is as it was: Ctrl+Alt+Undo (Ctrl+Alt+End
