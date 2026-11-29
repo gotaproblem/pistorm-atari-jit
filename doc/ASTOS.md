@@ -182,6 +182,18 @@ with the blue bar is the active one; Copy and Move go from it to the other.
 | F8 / Delete *Delete* | moves into `.trash` at the top of the place (a time stamp is added if the name is there already) |
 | Esc, right-click, *Close* | back to the desktop |
 
+**Zip files open like folders.** Enter or double-click on a `.zip` (found
+by its `PK` start, whatever the name) unpacks it under `/tmp/astos-zip` and
+shows it; the path line reads `/GAMES.ZIP > /`, and `..` (or Backspace) at
+its top goes back out, dropping the unpacked copy. Inside, everything reads
+as normal - view, open a disk image, copy or drag out, and double-click a
+`.st` / `.msa` to play it - but it is read-only: nothing is copied, moved,
+renamed, made or deleted in it. Stored and deflated entries are unpacked
+(up to 512 MB in all); encrypted, ZIP64 and other entries are left out and
+counted. A floppy played from a zip runs from the unpacked copy, so what a
+game writes to it is not kept - copy the disk out first for that. Copies
+left by an earlier ASTOS are cleared when Files first opens.
+
 **Playing a floppy:** double-click a `.st` or `.msa` on the Pi (not one
 inside a disk image) and, after a Play/Cancel confirm, it boots in drive A
 of the build named by `[psctrl] astos_play_env`, else the first build with
@@ -368,6 +380,7 @@ nothing installed beyond gcc.
 | `platforms/astos/astos_settings.c` | the settings window: category and value drop-down lists over the page's editor model |
 | `platforms/astos/astos_view.c` | the viewer: text, hex, Degas/NEO pictures on the whole screen |
 | `platforms/astos/astos_prefs.c` | the *ASTOS settings* window: start-up build and countdown, floppy build, mouse speed |
+| `platforms/astos/astos_zip.c` | unpacking a `.zip` (stored / deflate) for Files |
 | `platforms/astos/astos_fat.c` | FAT12/16/32 inside disk images: AHDI/ICD/XGM/MBR partitions, word-swapped images, long names |
 | `platforms/astos/astos_files.c` | the file manager: places, two panes, copy / move / rename / new folder / delete to `.trash` |
 | `platforms/astos/astos_sys.c` | Pi temperature, clock |

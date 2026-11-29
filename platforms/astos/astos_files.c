@@ -33,6 +33,7 @@
 #include "astos_fat.h"
 #include "astos_view.h"
 #include "astos_net.h"
+#include "astos_zip.h"
 
 /* names are at most 255 and paths PATH_MAX: the recursive walks check
  * for a path that would not fit and stop there rather than act on a
@@ -212,13 +213,17 @@ static struct pane {
     char imgname[256];
     int vol;                    /* -1: the list of its volumes          */
     char irel[PATH_MAX];        /* in the volume, "" or "A/B"           */
+    /* inside a .zip: unpacked into ziproot (read-only here), rel below
+     * it; zip_back is the rel the zip file itself is in */
+    int zip;
+    char zipname[256], zip_back[PATH_MAX], ziproot[PATH_MAX];
     long long freeb;            /* free bytes where it is, -1 unknown   */
 } pane[2];
 static int act;                 /* the active pane                       */
 
 static void full_path(const struct pane *p, const char *name, char *out, size_t n)
 {
-    const char *root = nplace ? place[p->place].root : "/";
+    const char *root = p->zip ? p->ziproot : nplace ? place[p->place].root : "/";
     if (p->rel[0] && name && *name)
         snprintf(out, n, "%s/%s/%s", root, p->rel, name);
     else if (p->rel[0])
@@ -269,7 +274,7 @@ static void load(struct pane *p)
     }
     if (p->img && p->vol >= 0)
         p->freeb = (long long)fat_free(p->img, p->vol);
-    else if (!p->img) {
+    else if (!p->img && !p->zip) {
         char where[PATH_MAX];
         struct statvfs sv;
         full_path(p, NULL, where, sizeof where);
@@ -312,7 +317,7 @@ static void load(struct pane *p)
         if (p->top > p->sel) p->top = p->sel;
         return;
     }
-    if (p->rel[0]) {                          /* the way back up */
+    if (p->rel[0] || p->zip) {                /* the way back up (out of a zip too) */
         snprintf(p->e[0].name, sizeof p->e[0].name, "..");
         p->e[0].dir = 1;
         p->e[0].size = 0;
@@ -338,7 +343,7 @@ static void load(struct pane *p)
         }
         closedir(d);
     }
-    int first = p->rel[0] ? 1 : 0;
+    int first = p->rel[0] || p->zip ? 1 : 0;
     qsort(p->e + first, (size_t)(p->n - first), sizeof *p->e, ent_cmp);
     if (p->sel >= p->n) p->sel = p->n ? p->n - 1 : 0;
     if (p->top > p->sel) p->top = p->sel;
@@ -392,8 +397,15 @@ static void reload_places(void)
     }
 }
 
+static int remove_tree(const char *path);
+
 int files_open(const char *cfg_path)
 {
+    static int cleaned;
+    if (!cleaned) {           /* zips unpacked by an earlier ASTOS: gone */
+        remove_tree("/tmp/astos-zip");
+        cleaned = 1;
+    }
     snprintf(cfg_path_, sizeof cfg_path_, "%s", cfg_path);
     load_places(cfg_path);
     if (!nplace) {
@@ -491,6 +503,7 @@ static int remove_tree(const char *path)
 struct loc {
     struct fat_img *img;        /* NULL: path is a host folder           */
     int vol;
+    int ro;                     /* inside a zip: read only               */
     char path[PATH_MAX];        /* host: absolute; image: "" or "A/B"     */
 };
 
@@ -505,6 +518,7 @@ static int pane_loc(const struct pane *p, struct loc *l)
 {
     l->img = p->img;
     l->vol = p->vol;
+    l->ro = p->zip;
     if (p->img) {
         if (p->vol < 0)
             return -1;
@@ -542,6 +556,10 @@ static int loc_exists(const struct loc *l, const char *name)
 
 static int loc_mkdir(const struct loc *l, const char *name)
 {
+    if (l->ro) {
+        snprintf(op_err, sizeof op_err, "a zip is read-only");
+        return -1;
+    }
     if (l->img) {
         if (fat_mkdir(l->img, l->vol, l->path, name) == 0)
             return 0;
@@ -559,6 +577,10 @@ static int loc_mkdir(const struct loc *l, const char *name)
 
 static int loc_remove(const struct loc *l, const char *name)
 {
+    if (l->ro) {
+        snprintf(op_err, sizeof op_err, "a zip is read-only");
+        return -1;
+    }
     struct loc c;
     if (loc_child(l, name, &c) != 0)
         return -1;
@@ -680,6 +702,15 @@ static void reload_both(void)
     }
 }
 
+static int zip_ro(const struct pane *p)
+{
+    if (p->zip) {
+        snprintf(msg, sizeof msg, "a zip is read-only here: copy out of it");
+        return 1;
+    }
+    return 0;
+}
+
 static int need_volume(const struct pane *p)
 {
     if (!p->img && net_down(p->place)) {
@@ -713,6 +744,14 @@ static void copy_move_to(int move, struct loc dl)
     if (need_volume(s))
         return;
     pane_loc(s, &sl);
+    if (dl.ro) {
+        snprintf(msg, sizeof msg, "a zip is read-only: nothing goes into it");
+        return;
+    }
+    if (move && sl.ro) {
+        snprintf(msg, sizeof msg, "a zip is read-only: Copy out of it instead");
+        return;
+    }
     if (same_loc(&sl, &dl)) {
         snprintf(msg, sizeof msg, "both panes show the same folder");
         return;
@@ -764,7 +803,7 @@ static void do_delete(void)
     struct pane *p = &pane[act];
     static int idx[MAX_ENT];
     int n = targets(p, idx, MAX_ENT), done = 0;
-    if (need_volume(p))
+    if (need_volume(p) || zip_ro(p))
         return;
     if (p->img) {                                   /* no trash in an image */
         struct loc l;
@@ -873,7 +912,7 @@ static void do_ask(void)
 static void ask(int kind)
 {
     struct pane *p = &pane[act];
-    if (need_volume(p))
+    if (need_volume(p) || zip_ro(p))
         return;
     if (kind == ASK_RENAME && (!p->n || !strcmp(p->e[p->sel].name, "..")))
         return;
@@ -889,6 +928,9 @@ static void ask(int kind)
 static void confirm(int kind)
 {
     struct pane *p = &pane[act];
+    if ((kind == CF_DELETE && zip_ro(p)) || (kind != CF_DELETE && zip_ro(&pane[!act])) ||
+        (kind == CF_MOVE && p->zip && zip_ro(p)))
+        return;
     if (need_volume(p) || (kind != CF_DELETE && need_volume(&pane[!act])))
         return;
     static int idx[MAX_ENT];
@@ -940,9 +982,68 @@ static void view_file(struct pane *p, const struct ent *e)
         snprintf(msg, sizeof msg, "%.40s: %.50s", e->name, why);
 }
 
+/* ---- a .zip, unpacked under /tmp/astos-zip and browsed there -------- */
+#define ZIP_TMP "/tmp/astos-zip"
+
+static void enter_zip(struct pane *p, const struct ent *e)
+{
+    static int seq;
+    char zpath[PATH_MAX], dir[PATH_MAX], why[96];
+    full_path(p, e->name, zpath, sizeof zpath);
+    snprintf(dir, sizeof dir, ZIP_TMP "/%d-%d", (int)getpid(), ++seq);
+    mkdir(ZIP_TMP, 0755);
+    int files, skipped;
+    snprintf(msg, sizeof msg, "unpacking %.40s...", e->name);
+    if (zip_extract(zpath, dir, &files, &skipped, why, sizeof why) != 0) {
+        remove_tree(dir);
+        snprintf(msg, sizeof msg, "%.30s: %.60s", e->name, why);
+        return;
+    }
+    p->zip = 1;
+    snprintf(p->zipname, sizeof p->zipname, "%s", e->name);
+    snprintf(p->zip_back, sizeof p->zip_back, "%s", p->rel);
+    snprintf(p->ziproot, sizeof p->ziproot, "%s", dir);
+    p->rel[0] = '\0';
+    p->sel = p->top = 0;
+    if (skipped)
+        snprintf(msg, sizeof msg, "%d file%s; %d left out (encrypted, ZIP64...)", files,
+                 files == 1 ? "" : "s", skipped);
+    else
+        snprintf(msg, sizeof msg, "%d file%s - read-only; Copy takes them out", files,
+                 files == 1 ? "" : "s");
+    printf("[ASTOS] files: zip %s -> %s: %d files, %d left out\n", zpath, dir, files, skipped);
+    load(p);
+    clamp(p);
+}
+
+static void leave_zip(struct pane *p)
+{
+    char was[256];
+    snprintf(was, sizeof was, "%s", p->zipname);
+    struct pane *o = &pane[p == &pane[0]];
+    if (!(o->zip && !strcmp(o->ziproot, p->ziproot)))
+        remove_tree(p->ziproot);                   /* unless the other pane is in it */
+    p->zip = 0;
+    snprintf(p->rel, sizeof p->rel, "%s", p->zip_back);
+    p->sel = p->top = 0;
+    load(p);
+    for (int i = 0; i < p->n; i++)
+        if (!strcmp(p->e[i].name, was))
+            p->sel = i;
+    clamp(p);
+}
+
 /* into an image file, else look at it */
 static void enter_image(struct pane *p, const struct ent *e)
 {
+    if (!p->zip) {                         /* (a zip in a zip: just viewed) */
+        char zp[PATH_MAX];
+        full_path(p, e->name, zp, sizeof zp);
+        if (zip_is(zp)) {
+            enter_zip(p, e);
+            return;
+        }
+    }
     char path[PATH_MAX], why[96];
     full_path(p, e->name, path, sizeof path);
     struct fat_img *im = e->size >= 512 ? fat_open(path, why, sizeof why) : NULL;
@@ -982,6 +1083,10 @@ static void open_entry(struct pane *p)
     struct ent *e = &p->e[p->sel];
     if (!strcmp(e->name, "..")) {
         char was[256] = "";
+        if (!p->img && p->zip && !p->rel[0]) {        /* out of the zip */
+            leave_zip(p);
+            return;
+        }
         if (p->img && !p->irel[0]) {
             if (p->vol >= 0 && fat_nvol(p->img) > 1) {   /* the volume list */
                 int v = p->vol;
@@ -1036,7 +1141,7 @@ static void open_entry(struct pane *p)
 
 static void parent(struct pane *p)
 {
-    if (!p->rel[0] && !p->img)
+    if (!p->rel[0] && !p->img && !p->zip)
         return;
     p->sel = 0;
     open_entry(p);                              /* ".." is entry 0 */
@@ -1052,6 +1157,8 @@ static void set_place(int pn, int pl)
         net_form();
         return;
     }
+    if (p->zip)
+        leave_zip(p);
     if (p->img) {
         fat_close(p->img);
         p->img = NULL;
@@ -1120,6 +1227,9 @@ static void draw_pane(int i)
                  fat_vol_label(p->img, p->vol)[0] : 'A', p->irel);
     else if (p->img)
         snprintf(path, sizeof path, "/%s%s%s >", p->rel, p->rel[0] ? "/" : "", p->imgname);
+    else if (p->zip)
+        snprintf(path, sizeof path, "/%s%s%s > /%s", p->zip_back, p->zip_back[0] ? "/" : "",
+                 p->zipname, p->rel);
     else
         snprintf(path, sizeof path, "/%s", p->rel);
     /* and the free space there, on the right */
@@ -1282,6 +1392,8 @@ static void ch_rect(int *w, int *h, int *x, int *y)
 static void new_image(void)
 {
     struct pane *p = &pane[act];
+    if (zip_ro(p))
+        return;
     if (p->img) {
         snprintf(msg, sizeof msg, "a new image goes in a Pi folder, not in an image");
         return;
@@ -1384,6 +1496,10 @@ static void read_slots(struct sc_cfg *c, const char *sec, const char *key, int n
 static void use_in(void)
 {
     struct pane *p = &pane[act];
+    if (p->zip) {
+        snprintf(msg, sizeof msg, "copy it out of the zip first");
+        return;
+    }
     if (p->img || !p->n || p->e[p->sel].dir) {
         snprintf(msg, sizeof msg, "put the cursor on an image file on the Pi first");
         return;
