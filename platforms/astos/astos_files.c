@@ -201,13 +201,16 @@ static int net_down(int pl)
 static char msg[96];
 
 /* ---- a pane --------------------------------------------------------- */
-#define MAX_ENT 1024
+/* a pane holds up to MAX_ENT entries (its array grows as it fills); a
+ * folder with more says so. An image's folder: up to FAT_MAX. */
+#define MAX_ENT 65536
+#define FAT_MAX 4096
 struct ent { char name[256]; int dir; long long size; int mark; int vix; int is_vol; };
 static struct pane {
     int place;                  /* index into place[]                   */
     char rel[PATH_MAX];         /* below the place's root, "" or "a/b"  */
     struct ent *e;
-    int n, sel, top;
+    int n, sel, top, cap;
     /* inside a disk image: the image file in rel, a volume, a folder */
     struct fat_img *img;
     char imgname[256];
@@ -262,12 +265,27 @@ static int ent_cmp(const void *a, const void *b)
     return strcasecmp(x->name, y->name);
 }
 
+/* room for n entries; 0, or -1 when there is no more memory */
+static int ent_room(struct pane *p, int n)
+{
+    if (n <= p->cap)
+        return 0;
+    int cap = p->cap ? p->cap : 256;
+    while (cap < n) cap *= 2;
+    if (cap > MAX_ENT) cap = MAX_ENT;
+    if (n > cap) return -1;
+    struct ent *e = realloc(p->e, (size_t)cap * sizeof *e);
+    if (!e) return -1;
+    p->e = e;
+    p->cap = cap;
+    return 0;
+}
+
 static void load(struct pane *p)
 {
     p->freeb = -1;
     if (!p->img && net_down(p->place)) {          /* a share not mounted */
-        if (!p->e)
-            p->e = calloc(MAX_ENT, sizeof *p->e);
+        ent_room(p, 1);
         p->n = p->sel = p->top = 0;
         p->rel[0] = '\0';
         return;
@@ -283,10 +301,8 @@ static void load(struct pane *p)
     }
     char dir[PATH_MAX];
     full_path(p, NULL, dir, sizeof dir);
-    if (!p->e)
-        p->e = calloc(MAX_ENT, sizeof *p->e);
     p->n = 0;
-    if (!p->e)
+    if (ent_room(p, FAT_MAX + 64) != 0)          /* an image's folder fits */
         return;
     if (p->img) {                             /* inside an image */
         struct ent *e = &p->e[0];
@@ -302,8 +318,8 @@ static void load(struct pane *p)
                 e->size = (long long)fat_free(p->img, i);      /* shown as free */
             }
         } else {
-            static struct fat_ent fe[MAX_ENT];
-            int n = fat_list(p->img, p->vol, p->irel, fe, MAX_ENT - 1);
+            static struct fat_ent fe[FAT_MAX];
+            int n = fat_list(p->img, p->vol, p->irel, fe, FAT_MAX);
             if (n < 0)
                 snprintf(msg, sizeof msg, "%.90s", fat_error());
             for (int i = 0; i < n; i++) {
@@ -327,9 +343,14 @@ static void load(struct pane *p)
     DIR *d = opendir(dir);
     if (d) {
         struct dirent *de;
-        while ((de = readdir(d)) && p->n < MAX_ENT) {
+        int full = 0;
+        while ((de = readdir(d))) {
             if (de->d_name[0] == '.')
                 continue;
+            if (ent_room(p, p->n + 1) != 0) {
+                full = 1;
+                break;
+            }
             char fp[PATH_MAX];
             struct stat st;
             snprintf(fp, sizeof fp, "%s/%s", dir, de->d_name);
@@ -342,6 +363,8 @@ static void load(struct pane *p)
             e->mark = 0;
         }
         closedir(d);
+        if (full)
+            snprintf(msg, sizeof msg, "only the first %d entries of this folder are listed", p->n);
     }
     int first = p->rel[0] || p->zip ? 1 : 0;
     qsort(p->e + first, (size_t)(p->n - first), sizeof *p->e, ent_cmp);
@@ -1263,7 +1286,17 @@ static void draw_pane(int i)
         size_text(e, sz, sizeof sz);
         int fg = on ? C_WHITE : e->dir ? C_TEXT : C_TEXT;
         g_textn(x + 6, y + 1, e->mark ? "*" : " ", 1, on ? C_WHITE : C_ACCENT);
-        g_textn(x + 14, y + 1, e->name, (PW - 14 - 64) / 8, fg);
+        {   /* too long: the start, a ~, and the end, so names that differ
+             * only at the end ("... Disk 1 of 8).zip") still look different */
+            int maxc = (PW - 14 - 64) / 8, len = (int)strlen(e->name);
+            char nm[64];
+            if (len > maxc) {
+                int tail = maxc / 2 - 1, head = maxc - tail - 1;
+                snprintf(nm, sizeof nm, "%.*s~%s", head, e->name, e->name + len - tail);
+            } else
+                snprintf(nm, sizeof nm, "%s", e->name);
+            g_textn(x + 14, y + 1, nm, maxc, fg);
+        }
         g_text(x + PW - 8 - g_text_w(sz), y + 1, sz, on ? C_WHITE : e->dir ? C_ACCENT : C_DIM);
         if (drop_pane == i && drop_k == k)               /* the folder to drop in */
             g_frame(x + 2, y, PW - 4, RH, C_ACCENT);

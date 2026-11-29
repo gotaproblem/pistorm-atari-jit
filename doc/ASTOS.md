@@ -166,7 +166,7 @@ of things. Each pane shows one **place**, picked from its drop-down list
 - folders listed in `[psctrl] places` (comma separated);
 - *Pi home*: the pistorm user's home.
 
-A pane never goes above its place. Folders come first, in natural order
+A pane lists up to 65536 entries of a folder (it says so if there are more); a name too long for the column shows its start, a `~` and its end. A pane never goes above its place. Folders come first, in natural order
 (FILE2 before FILE10); names starting with `.` are not listed. The pane
 with the blue bar is the active one; Copy and Move go from it to the other.
 
