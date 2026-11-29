@@ -13,6 +13,7 @@
 #include <pwd.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <limits.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -132,17 +133,43 @@ static void rom_text(struct sc_cfg *c, const char *rom, char *out, size_t n)
     static unsigned char buf[65536];
     FILE *f = fopen(path, "rb");
     size_t got = f ? fread(buf, 1, sizeof buf, f) : 0;
-    if (f)
-        fclose(f);
     if (got < 0x30 || (buf[0] != 0x60)) {          /* no bra.s: not a TOS */
+        if (f) fclose(f);
         snprintf(out, n, "%.30s", disk_name(rom));
         return;
     }
+    /* EmuTOS: "ETOS" at $2C, then its extended header "OSXH": size,
+     * major, minor, fix, unofficial, and a pointer to the version string
+     * ("1.4", "1.3.0-git...") */
+    if (!memcmp(buf + 0x2C, "ETOS", 4)) {
+        char ver[24] = "";
+        if (got >= 0x48 && !memcmp(buf + 0x34, "OSXH", 4)) {
+            uint32_t ptr = (uint32_t)buf[0x3C + 4] << 24 | (uint32_t)buf[0x3D + 4] << 16 |
+                           (uint32_t)buf[0x3E + 4] << 8 | buf[0x3F + 4];
+            uint32_t base = (uint32_t)buf[8] << 24 | (uint32_t)buf[9] << 16 |
+                            (uint32_t)buf[10] << 8 | buf[11];
+            long off = ptr >= base ? (long)(ptr - base) : (long)ptr;
+            char s[24] = "";
+            if (f && fseek(f, off, SEEK_SET) == 0 && fread(s, 1, sizeof s - 1, f) > 0 &&
+                isdigit((unsigned char)s[0])) {
+                s[sizeof s - 1] = '\0';
+                snprintf(ver, sizeof ver, " %.16s", s);
+            } else if (buf[0x3E] || buf[0x3D] || buf[0x3C])
+                snprintf(ver, sizeof ver, " %u.%u%s%.0u%s", buf[0x3C], buf[0x3D],
+                         buf[0x3E] ? "." : "", buf[0x3E], buf[0x3F] ? "+" : "");
+        }
+        if (f) fclose(f);
+        snprintf(out, n, "EmuTOS%s", ver);
+        return;
+    }
     for (size_t i = 0; i + 6 <= got; i++)
-        if (!memcmp(buf + i, "EmuTOS", 6)) {
+        if (!memcmp(buf + i, "EmuTOS", 6)) {       /* an older EmuTOS */
+            if (f) fclose(f);
             snprintf(out, n, "EmuTOS");
             return;
         }
+    if (f)
+        fclose(f);
     unsigned v = (unsigned)buf[2] << 8 | buf[3];
     snprintf(out, n, "TOS %X.%02X", v >> 8, v & 0xFF);
 }
