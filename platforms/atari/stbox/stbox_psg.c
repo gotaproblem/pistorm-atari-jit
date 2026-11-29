@@ -53,10 +53,16 @@ static uint64_t ticks_to_ns(uint64_t t)
            (t % g_tick_den) * g_tick_num / g_tick_den;
 }
 
+uint64_t (*stbox_psg_clock)(void);
+uint64_t stbox_psg_clock_hz;
+
 static uint64_t now_ns(void)
 {
     uint64_t t;
-    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    if (stbox_psg_clock)
+        t = stbox_psg_clock();
+    else
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
     return ticks_to_ns(t);
 }
 
@@ -84,6 +90,11 @@ static void SDLCALL stbox_psg_feed(void *ud, SDL_AudioStream *stream,
         g_lag_ns = (uint64_t)ms * 1000000ull;
     }
     uint64_t now = now_ns();
+    /* a clock that went back (METAL: the box's cold reset starts its
+     * cycle count again from 0) - start the render clock over */
+    static uint64_t prev_now;
+    if (now < prev_now) g_render_t = 0;
+    prev_now = now;
     uint64_t target = (now > g_lag_ns) ? now - g_lag_ns : 0;
     if (g_render_t == 0 ||
         (g_render_t > target ? g_render_t - target
@@ -136,8 +147,9 @@ int stbox_psg_start(void)
         fprintf(stderr, "[STBOX] no SDL audio device - box is silent\n");
         return -1;
     }
-    uint64_t frq;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
+    uint64_t frq = stbox_psg_clock_hz;
+    if (!stbox_psg_clock || !frq)
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
     if (!frq) frq = 54000000ull;
     g_tick_num = 1000000000ull;
     g_tick_den = frq;

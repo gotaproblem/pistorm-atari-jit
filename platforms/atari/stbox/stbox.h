@@ -101,6 +101,11 @@ int  stbox_capture_blend_rect(void *dst, int dst_stride, int dst_w, int dst_h,
 typedef struct { uint64_t ticks; uint8_t reg, val; } stbox_psg_ev;
 #define STBOX_PSG_RING 16384   /* sample players: ~10k writes/s, 30 ms lag */
 int  stbox_psg_start(void);               /* bind to the SDL device         */
+/* the clock the ring's ticks are in: NULL = the Pi's arch timer (the
+ * emulator); METAL arms the box on its own cycle count, so it sets
+ * these before stbox_psg_start() */
+extern uint64_t (*stbox_psg_clock)(void);
+extern uint64_t stbox_psg_clock_hz;
 void stbox_psg_stop(void);
 
 /* ------------------------------------------------------------------ */
@@ -195,6 +200,8 @@ extern volatile int stbox_core_armed_flag;
 int  stbox_core_setup(uint8_t *ram, uint32_t ram_size,
                       const uint8_t *rom, uint32_t rom_size);
 void stbox_core_set_machine(int ste);     /* before setup/reset             */
+void stbox_core_set_blitter(int on);      /* after set_machine: Mega ST etc */
+void stbox_core_set_dmasnd(int on);       /* 0: the STE without DMA sound   */
 
 /* ---- STE tier ---------------------------------------------------- */
 /* BLiTTER (stbox_blit.c): a resumable copy of st_blitter.c's engine,

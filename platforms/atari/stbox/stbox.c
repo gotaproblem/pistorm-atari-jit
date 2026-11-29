@@ -262,6 +262,10 @@ static int      g_ste_noblit = -1; /* PISTORM_STBOX_NOBLIT: blitter absent */
 static int      g_ste_nodma  = -1; /* PISTORM_STBOX_NODMA: DMA sound absent */
 static int ste_noblit(void){ if (g_ste_noblit<0){const char*e=getenv("PISTORM_STBOX_NOBLIT"); g_ste_noblit=(e&&*e=='1');} return g_ste_noblit; }
 static int ste_nodma (void){ if (g_ste_nodma <0){const char*e=getenv("PISTORM_STBOX_NODMA"); g_ste_nodma =(e&&*e=='1');} return g_ste_nodma; }
+/* the BLiTTER is its own flag: an STE has one, so has a Mega ST (an ST
+ * with a blitter), and a build can switch it off (stbox_core_set_blitter) */
+static int      g_blit;
+static inline int blit_on(void) { return g_blit && !ste_noblit(); }
 static uint8_t  g_linewidth;       /* $FF820F: words added per line     */
 static uint8_t  g_hscroll;         /* $FF8265: 0-15 pixels              */
 
@@ -299,7 +303,9 @@ volatile unsigned stbox_dma_playing;
 volatile int stbox_dma_lmc_master = 40, stbox_dma_lmc_left = 20,
              stbox_dma_lmc_right = 20;
 
-void stbox_core_set_machine(int ste) { g_ste = ste ? 1 : 0; }
+void stbox_core_set_machine(int ste) { g_ste = ste ? 1 : 0; g_blit = g_ste; }
+void stbox_core_set_blitter(int on)  { g_blit = on ? 1 : 0; }
+void stbox_core_set_dmasnd(int on)   { if (!on) g_ste_nodma = 1; }
 
 /* ------------------------------------------------------------------ */
 /* PSG                                                                */
@@ -1850,9 +1856,9 @@ static int hw_decoded(uint32_t a)
     if (a >= 0xFF8800 && a <= 0xFF88FF) return 1;   /* PSG (mirrors)   */
     if (a >= 0xFFFA00 && a <= 0xFFFA3F) return 1;   /* MFP             */
     if (a >= 0xFFFC00 && a <= 0xFFFC07) return 1;   /* ACIAs           */
+    if (a >= 0xFF8A00 && a <= 0xFF8A3F) return blit_on();         /* BLiTTER */
     if (g_ste) {
         if (a >= 0xFF8900 && a <= 0xFF893F) return !ste_nodma();  /* DMA snd */
-        if (a >= 0xFF8A00 && a <= 0xFF8A3F) return !ste_noblit(); /* BLiTTER */
         if (a >= 0xFF9200 && a <= 0xFF923F) return 1;             /* joypads */
     }
     return 0;
@@ -2005,6 +2011,10 @@ static uint32_t hw_read(uint32_t a, int size)
     }
     if (a == 0xFF8260) return g_res;
 
+    /* BLiTTER: an STE's, or a Mega ST's */
+    if (blit_on() && a >= 0xFF8A00 && a <= 0xFF8A3F)
+        return stbox_blit_reg_read(a, size);
+
     if (g_ste) {
         /* STE shifter */
         if (a == 0xFF820D) return g_vid_base & 0xFE;
@@ -2035,10 +2045,6 @@ static uint32_t hw_read(uint32_t a, int size)
                 default: return 0;
             }
         }
-
-        /* BLiTTER */
-        if (!ste_noblit() && a >= 0xFF8A00 && a <= 0xFF8A3F)
-            return stbox_blit_reg_read(a, size);
 
         /* enhanced joystick ports, host pads merged in (active low).
          * $FF9200: low byte = fire buttons of the selected column (bit 1
@@ -2181,6 +2187,9 @@ static void hw_write(uint32_t a, uint32_t v, int size)
         return;
     }
 
+    /* BLiTTER: an STE's, or a Mega ST's */
+    if (blit_on() && a >= 0xFF8A00 && a <= 0xFF8A3F) { stbox_blit_reg_write(a, v, size); return; }
+
     if (g_ste) {
         /* STE shifter */
         if (a == 0xFF820D) { g_vid_base = (g_vid_base & 0xFFFF00) | (v & 0xFE);
@@ -2253,9 +2262,6 @@ static void hw_write(uint32_t a, uint32_t v, int size)
                 default: return;
             }
         }
-
-        /* BLiTTER */
-        if (!ste_noblit() && a >= 0xFF8A00 && a <= 0xFF8A3F) { stbox_blit_reg_write(a, v, size); return; }
 
         /* joypad column select ($FF9202, low byte of the word) */
         if (a >= 0xFF9200 && a <= 0xFF9203) {
@@ -2351,6 +2357,13 @@ static inline void metal_hw(uint32_t a, uint32_t v, int size)
     if (!stbox_metal_hw) return;
     const uint32_t blk = a & 0xFFFF00;
     if (blk != 0xFF8200 && blk != 0xFF8800) return;
+    /* STE-only Shifter registers have nothing to land on in a real ST
+     * (video base low byte, line width, writable counter, fine scroll):
+     * the box's own picture - the HDMI mirror - has them, the ST's
+     * monitor shows the frame without them. */
+    if (g_ste && ((a >= 0xFF8204 && a <= 0xFF8209) || (a >= 0xFF820C && a <= 0xFF820F) ||
+                  a == 0xFF8264 || a == 0xFF8265))
+        return;
     uint64_t abs = g_total_cyc;
     if (g_in_exec) { int c = m68k_cycles_to_instr_end() - 4; if (c > 0) abs += (uint64_t)c; }
     /* and where that is on the box's beam: line, cycle into it */
@@ -2964,7 +2977,7 @@ void stbox_slice(uint64_t now)
          * duration; shared mode interleaves it with a CPU slice. Either way
          * the host work per pass stays one bounded unit. */
         int ran = 0;
-        if (g_ste && !ste_noblit() && stbox_blit_busy()) {
+        if (blit_on() && stbox_blit_busy()) {
             int acc = stbox_blit_step(SLICE_CYC / 4);
             ran = acc * 4;
             if (stbox_blit_hog() || acc == 0) {
