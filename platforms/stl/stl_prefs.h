@@ -1,10 +1,10 @@
 /*
- * astos_prefs.h - the "ASTOS settings" window (see astos_prefs.c).
+ * stl_prefs.h - the "STL settings" window (see stl_prefs.c).
  */
-#ifndef ASTOS_PREFS_H
-#define ASTOS_PREFS_H
+#ifndef STL_PREFS_H
+#define STL_PREFS_H
 
-#include "astos.h"
+#include "stl.h"
 #include "setup_input.h"
 
 void prefs_open(const char *cfg_path, const struct env *envs, int nenv);

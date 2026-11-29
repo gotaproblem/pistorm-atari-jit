@@ -1,5 +1,5 @@
 /*
- * astos_sys.c - the Pi's figures for the taskbar. Phase 0: temperature
+ * stl_sys.c - the Pi's figures for the taskbar. Phase 0: temperature
  * and the clock. The full status monitor (VideoCore mailbox: voltages,
  * clocks, throttling and under-voltage flags) is phase 1.
  */
@@ -10,7 +10,7 @@
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
-#include "astos.h"
+#include "stl.h"
 
 /* The firmware's throttle word - what `vcgencmd get_throttled` prints -
  * read through the VideoCore mailbox (/dev/vcio, as vcgencmd itself
@@ -18,13 +18,13 @@
  * ARM frequency capped, throttled, soft temperature limit; bits 16-19
  * the same since boot. The request value is 0: a non-zero one is a mask
  * of the since-boot bits to CLEAR, which is not ours to do. -1 when there
- * is no mailbox (not a Pi). PISTORM_ASTOS_THROTTLED=0x... fakes a value,
+ * is no mailbox (not a Pi). PISTORM_STL_THROTTLED=0x... fakes a value,
  * for trying the taskbar out. */
 #define MBOX_PROPERTY _IOWR(100, 0, char *)
 int sys_throttled(void)
 {
     static int fd = -2;
-    const char *fake = getenv("PISTORM_ASTOS_THROTTLED");
+    const char *fake = getenv("PISTORM_STL_THROTTLED");
     if (fake && *fake)
         return (int)strtol(fake, NULL, 0);
     if (fd == -2)

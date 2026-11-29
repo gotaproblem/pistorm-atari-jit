@@ -1,5 +1,5 @@
 /*
- * astos_view.c - see astos_view.h.
+ * stl_view.c - see stl_view.h.
  */
 #include <ctype.h>
 #include <fcntl.h>
@@ -10,8 +10,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "astos.h"
-#include "astos_view.h"
+#include "stl.h"
+#include "stl_view.h"
 
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 
@@ -351,7 +351,7 @@ int view_open(const char *path, const char *ttl, char *why, int why_len)
             free(f);
             mode = V_PIC;
             scr_mono = -1;
-            printf("[ASTOS] view: %s, picture %s resolution\n", ttl,
+            printf("[STL] view: %s, picture %s resolution\n", ttl,
                    pic_res == 0 ? "low" : pic_res == 1 ? "medium" : "high");
             return 0;
         }

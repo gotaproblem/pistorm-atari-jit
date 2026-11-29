@@ -1,12 +1,12 @@
 /*
- * astos_input.h - keys and the pointer for ASTOS, from every source:
+ * stl_input.h - keys and the pointer for STL, from every source:
  * the real ST keyboard and mouse (IKBD through the ACIA, read over the
  * bus with the 68k halted), USB / Bluetooth keyboards and mice, and
  * gamepads (evdev). Key events reuse the setup page's maps
  * (si_map_st / si_map_evdev / si_map_pad in setup_input.c).
  */
-#ifndef ASTOS_INPUT_H
-#define ASTOS_INPUT_H
+#ifndef STL_INPUT_H
+#define STL_INPUT_H
 
 #include "setup_input.h"
 

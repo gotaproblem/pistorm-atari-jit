@@ -1,22 +1,22 @@
 /*
- * astos.c - ASTOS, the Atari ST Operating System front end (phase 0).
+ * stl.c - STL, the ST Launcher (phase 0).
  *
  * Started by run-pistorm.sh in place of the setup page. Halts the 68k,
  * brings the real Shifter up (medium resolution on a colour monitor, high
  * on a mono one), and shows the desktop: an icon for every psctrl.cfg
  * build, a details panel, the taskbar with its start menu, the clock and
  * the Pi's temperature. Launching a build writes its name to
- * /run/astos-launch and exits 44; run-pistorm.sh starts it and brings
- * ASTOS back when it ends.
+ * /run/stl-launch and exits 44; run-pistorm.sh starts it and brings
+ * STL back when it ends.
  *
- *   sudo ./astos [--config FILE] [--safe] [--mono|--colour] [--hdmi]
+ *   sudo ./stl [--config FILE] [--safe] [--mono|--colour] [--hdmi]
  *
- * Exit codes (run-pistorm.sh): 44 launch, 42 start ASTOS again (also
+ * Exit codes (run-pistorm.sh): 44 launch, 42 start STL again (also
  * after the ST's reset button or a power loss), 43 shut the Pi down,
  * 0 leave to the console.
  *
  * Host test (no board, any Linux):
- *   make astos-host && ./astos-host --config configs/psctrl.cfg.default \
+ *   make stl-host && ./stl-host --config configs/psctrl.cfg.default \
  *        --shot out.ppm [--mono] [--keys "rrd"]
  * draws the desktop into out.ppm after the keys (r l u d = arrows,
  * e = Enter, m = start menu, s = shut down dialog, x = Esc) and exits.
@@ -32,15 +32,15 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "astos.h"
-#include "astos_input.h"
+#include "stl.h"
+#include "stl_input.h"
 #include "setup_cfg.h"
 #include "setup_hdmi.h"
-#include "astos_settings.h"
-#include "astos_files.h"
-#include "astos_view.h"
-#include "astos_net.h"
-#include "astos_prefs.h"
+#include "stl_settings.h"
+#include "stl_files.h"
+#include "stl_view.h"
+#include "stl_net.h"
+#include "stl_prefs.h"
 #include "native_probe.h"
 #include "gpio/ps_protocol.h"
 #include "gpio/bus_lock.h"
@@ -69,7 +69,7 @@ static int autolaunch = -1, countdown_s;      /* index, seconds left */
 
 static int mx = 320, my = 100;                 /* pointer, physical px */
 static int mrem_x, mrem_y;
-static int usb_speed = 100;     /* [psctrl] astos_mouse_speed, percent */
+static int usb_speed = 100;     /* [psctrl] stl_mouse_speed, percent */
 static int buttons_prev;
 #define BOUNCE_S 0.06                          /* a press this soon after a */
 static double btn_up_t[2] = { -1.0, -1.0 };    /* release is switch bounce  */
@@ -139,8 +139,8 @@ static void cell_rect(int i, int *x, int *y)
 enum { MI_NEW = 0, MI_FILES, MI_STATUS, MI_HDMI, MI_PREFS, MI_RESTART, MI_CONSOLE, MI_SHUTDOWN,
        MI_NSYS };
 static const char *const sys_label[MI_NSYS] = {
-    "New environment...", "Files...", "Pi status...", "HDMI display", "ASTOS settings...",
-    "Restart ASTOS",
+    "New environment...", "Files...", "Pi status...", "HDMI display", "STL settings...",
+    "Restart STL",
     "Exit to console", "Shut down...",
 };
 static int menu_rows(void) { return MI_NSYS; }
@@ -211,9 +211,9 @@ static void draw_details(void)
                 i == 2 && e->metal ? C_ACCENT : C_TEXT);
 }
 
-static struct astos_hw hw;
+static struct stl_hw hw;
 
-/* The real machine, as the bus answered when ASTOS started: what it is
+/* The real machine, as the bus answered when STL started: what it is
  * and its TOS, ST-RAM, the blitter, IDE and ACSI, the monitor (the CPLD
  * firmware is in the taskbar) */
 static void draw_machine(void)
@@ -265,7 +265,7 @@ static void draw_taskbar(void)
     g_fill(12, BAR_Y + 3, 4, 3, C_WHITE);
     g_fill(6, BAR_Y + 7, 4, 3, C_WHITE);
     g_fill(12, BAR_Y + 7, 4, 3, C_WHITE);
-    g_text(22, BAR_Y + 3, "ASTOS", C_WHITE);
+    g_text(22, BAR_Y + 3, "STL", C_WHITE);
 
     int x = START_W + 10;
     if (safe_mode) {
@@ -346,7 +346,7 @@ static void save_clock_keys(void)
     sc_set(&cfg, "psctrl", "date", mdy ? "mdy" : "dmy");
     sc_set(&cfg, "psctrl", "temp", fahr ? "f" : "c");
     if (!no_board && sc_save(&cfg, cfg_path) != 0)
-        fprintf(stderr, "[ASTOS] could not save %s\n", cfg_path);
+        fprintf(stderr, "[STL] could not save %s\n", cfg_path);
     sys_clock(clock_s, sizeof clock_s, h12);
     sys_date(date_s, sizeof date_s, mdy);
 }
@@ -360,7 +360,7 @@ static void draw_menu(void)
     g_fill(2, y + 1, MENU_W, h, C_TEXT);
     g_fill(0, y, MENU_W, h, C_WHITE);
     g_frame(0, y, MENU_W, h, C_TEXT);
-    g_text(8, y + 3, "ASTOS v" ASTOS_VERSION, C_DIM);
+    g_text(8, y + 3, "STL v" STL_VERSION, C_DIM);
     g_hline(4, y + 12, MENU_W - 8, C_DIM);
     for (int r = 0; r < menu_rows(); r++) {
         int ry = menu_row_y(r);
@@ -435,7 +435,7 @@ static void draw_dialog(void)
     }
     int x = (AW - w) / 2, y = (BAR_Y - h) / 2;
     draw_window(x, y, w, h, dlg == DLG_SHUTDOWN ? "Shut down" :
-                            dlg == DLG_DELETE ? "Delete" : "ASTOS");
+                            dlg == DLG_DELETE ? "Delete" : "STL");
     g_textn(x + 10, y + 16, dlg_text[0], (w - 20) / 8, C_TEXT);
     g_textn(x + 10, y + 26, dlg_text[1], (w - 20) / 8, C_DIM);
     if (dlg == DLG_SHUTDOWN || dlg == DLG_DELETE) {
@@ -471,7 +471,7 @@ static void draw_event_toast(void)
     g_textn(x + 8, y + 14, t, (w - 16) / 8, C_ACCENT);
 }
 
-/* a picture's own four colours while it is on the screen, ASTOS's after */
+/* a picture's own four colours while it is on the screen, STL's after */
 static void picture_palette(const uint16_t *pal)
 {
     static int on;
@@ -523,7 +523,7 @@ static void render(void)
     g_clear(C_DESK);
     if (safe_mode) {
         g_fill(0, 0, AW, 10, C_WHITE);
-        g_text(8, 1, "ASTOS safe mode: no auto-launch, no HDMI.  Restart ASTOS to leave.",
+        g_text(8, 1, "STL safe mode: no auto-launch, no HDMI.  Restart STL to leave.",
                C_TEXT);
     }
     if (stat_is_open()) {
@@ -599,14 +599,14 @@ static int launch(int i)
     render();
     show();
     if (no_board) {
-        printf("[ASTOS] launch [%s] (no board: not starting it)\n", envs[i].sec);
+        printf("[STL] launch [%s] (no board: not starting it)\n", envs[i].sec);
         return 1;
     }
     if (env_launch(&cfg, cfg_path, envs[i].sec) != 0) {
-        message("Could not start it:", "cannot write " ASTOS_LAUNCH_FILE);
+        message("Could not start it:", "cannot write " STL_LAUNCH_FILE);
         return 0;
     }
-    printf("[ASTOS] launching [%s]\n", envs[i].sec);
+    printf("[STL] launching [%s]\n", envs[i].sec);
     stat_event(EV_INFO, "launched [%s]", envs[i].sec);
     return 1;
 }
@@ -616,7 +616,7 @@ static void reload_envs(const char *keep)
     char want[SC_SEC_LEN];
     snprintf(want, sizeof want, "%s", keep ? keep : "");
     if (sc_load(&cfg, cfg_path) != 0)
-        fprintf(stderr, "[ASTOS] cannot re-read %s\n", cfg_path);
+        fprintf(stderr, "[STL] cannot re-read %s\n", cfg_path);
     nenv = env_load(&cfg, envs, MAX_ENV);
     sel = 0;
     for (int i = 0; i < nenv; i++)
@@ -630,21 +630,21 @@ static void hdmi_start(void);
 static void toggle_hdmi(void)
 {
     if (hdmi_only) {
-        message("HDMI stays on: the last environment, or ASTOS,",
+        message("HDMI stays on: the last environment, or STL,",
                 "is set to HDMI only (hdmi_only)");
         return;
     }
     hdmi_on = !hdmi_on;
     sc_set(&cfg, "psctrl", "hdmi", hdmi_on ? "on" : "off");
     if (sc_save(&cfg, cfg_path) != 0)
-        fprintf(stderr, "[ASTOS] could not save %s\n", cfg_path);
+        fprintf(stderr, "[STL] could not save %s\n", cfg_path);
     if (no_board)
         return;
     if (hdmi_on)
         hdmi_start();
     else {
         sh_close();
-        printf("[ASTOS] HDMI off\n");
+        printf("[STL] HDMI off\n");
     }
 }
 
@@ -655,11 +655,11 @@ static void open_settings(int i)
         return;
     if (set_open(cfg_path, envs[i].sec, envs[i].title) != 0)
     {
-        fprintf(stderr, "[ASTOS] cannot read %s\n", cfg_path);
+        fprintf(stderr, "[STL] cannot read %s\n", cfg_path);
         message("Could not read the settings file", "(see the console for its path)");
     }
     else
-        printf("[ASTOS] settings: [%s]\n", envs[i].sec);
+        printf("[STL] settings: [%s]\n", envs[i].sec);
 }
 
 /* Files wrote psctrl.cfg (Use in): the desktop's details from the file */
@@ -680,18 +680,18 @@ static int files_played(int *exit_code)
     show();
     stat_event(EV_INFO, "%s", what);
     if (no_board) {
-        printf("[ASTOS] %s (no board: not starting it)\n", what);
+        printf("[STL] %s (no board: not starting it)\n", what);
         return 0;
     }
-    *exit_code = ASTOS_EXIT_LAUNCH;
+    *exit_code = STL_EXIT_LAUNCH;
     return 1;
 }
 
-/* ASTOS settings closed: what applies now (the mouse speed) from the file */
+/* STL settings closed: what applies now (the mouse speed) from the file */
 static void prefs_closed(void)
 {
     reload_envs(nenv ? envs[sel].sec : "");
-    usb_speed = sc_get_int(&cfg, "psctrl", "astos_mouse_speed", 100);
+    usb_speed = sc_get_int(&cfg, "psctrl", "stl_mouse_speed", 100);
     if (usb_speed < 25) usb_speed = 25;
     if (usb_speed > 400) usb_speed = 400;
 }
@@ -723,7 +723,7 @@ static int name_ok(void)
             return 0;
         }
     }
-    if (!strcmp(name_buf, "psctrl") || !strcmp(name_buf, "astos")) {
+    if (!strcmp(name_buf, "psctrl") || !strcmp(name_buf, "stl")) {
         snprintf(name_err, sizeof name_err, "that name is reserved");
         return 0;
     }
@@ -747,7 +747,7 @@ static void create_env(void)
         snprintf(name_err, sizeof name_err, "could not save %.40s", cfg_path);
         return;
     }
-    printf("[ASTOS] %s [%s]\n", name_from[0] ? "duplicated as" : "new environment", name_buf);
+    printf("[STL] %s [%s]\n", name_from[0] ? "duplicated as" : "new environment", name_buf);
     char made[SC_SEC_LEN];
     snprintf(made, sizeof made, "%s", name_buf);
     dlg = DLG_NONE;
@@ -775,18 +775,18 @@ static void delete_env(void)
         message("Could not delete it", gone);
         return;
     }
-    static const char *const refs[] = { "astos_last", "astos_autolaunch", "boot" };
+    static const char *const refs[] = { "stl_last", "stl_autolaunch", "boot" };
     for (unsigned k = 0; k < sizeof refs / sizeof *refs; k++) {
         const char *v = sc_get(&cfg, "psctrl", refs[k]);
         if (v && !strcasecmp(v, gone))
             sc_set(&cfg, "psctrl", refs[k], NULL);
     }
     if (sc_save(&cfg, cfg_path) != 0) {
-        fprintf(stderr, "[ASTOS] could not save %s: %s\n", cfg_path, sc_save_error(&cfg));
+        fprintf(stderr, "[STL] could not save %s: %s\n", cfg_path, sc_save_error(&cfg));
         message("Could not save the settings file", sc_save_error(&cfg));
         return;
     }
-    printf("[ASTOS] deleted [%s]\n", gone);
+    printf("[STL] deleted [%s]\n", gone);
     reload_envs(NULL);
 }
 
@@ -799,7 +799,7 @@ static int menu_activate(int r, int *exit_code)
     case MI_PREFS:    prefs_open(cfg_path, envs, nenv); return 0;
     case MI_FILES:    files_open(cfg_path); return 0;
     case MI_STATUS:   stat_open(0); return 0;
-    case MI_RESTART:  *exit_code = ASTOS_EXIT_RESTART; return 1;
+    case MI_RESTART:  *exit_code = STL_EXIT_RESTART; return 1;
     case MI_CONSOLE:  *exit_code = 0; return 1;
     case MI_SHUTDOWN:
         dlg = DLG_SHUTDOWN; dlg_sel = 1;
@@ -811,7 +811,7 @@ static int menu_activate(int r, int *exit_code)
 }
 
 /* where the emulator puts its screendumps, numbered on from its own:
- * $PISTORM_SCREENDUMP_DIR, else <ASTOS's dir>/../screendumps (made if it
+ * $PISTORM_SCREENDUMP_DIR, else <STL's dir>/../screendumps (made if it
  * is not there), else the current directory - screendumpN.png */
 static void screenshot(void)
 {
@@ -844,9 +844,9 @@ static void screenshot(void)
     if (g_screenshot(&ss, path) == 0) {
         if (pw)
             (void)!chown(path, pw->pw_uid, pw->pw_gid);
-        printf("[ASTOS] screendump %s\n", path);
+        printf("[STL] screendump %s\n", path);
     } else
-        printf("[ASTOS] screendump failed: %s\n", path);
+        printf("[STL] screendump failed: %s\n", path);
 }
 
 static void cancel_autolaunch(void) { autolaunch = -1; }
@@ -855,7 +855,7 @@ static int ctx_do(int r, int *exit_code)
 {
     switch (r) {
     case CX_LAUNCH:
-        if (launch(sel)) { *exit_code = ASTOS_EXIT_LAUNCH; return 1; }
+        if (launch(sel)) { *exit_code = STL_EXIT_LAUNCH; return 1; }
         return 0;
     case CX_SETTINGS: open_settings(sel); return 0;
     case CX_DUP:      ask_name(envs[sel].sec); return 0;
@@ -864,7 +864,7 @@ static int ctx_do(int r, int *exit_code)
     return 0;
 }
 
-/* one key; returns 1 with *exit_code set when ASTOS should exit */
+/* one key; returns 1 with *exit_code set when STL should exit */
 static int on_key(struct si_event k, int *exit_code)
 {
     cancel_autolaunch();
@@ -944,7 +944,7 @@ static int on_key(struct si_event k, int *exit_code)
         case SI_LEFT: case SI_RIGHT: case SI_TAB: dlg_sel ^= 1; break;
         case SI_ESC: dlg = DLG_NONE; break;
         case SI_ENTER: case SI_SPACE:
-            if (dlg_sel == 0) { *exit_code = ASTOS_EXIT_HALT; return 1; }
+            if (dlg_sel == 0) { *exit_code = STL_EXIT_HALT; return 1; }
             dlg = DLG_NONE;
             break;
         default: break;
@@ -992,7 +992,7 @@ static int on_key(struct si_event k, int *exit_code)
     case SI_F6:                                         /* HDMI on / off */
         toggle_hdmi();
         break;
-    case SI_F7:                                         /* ASTOS's own settings */
+    case SI_F7:                                         /* STL's own settings */
         prefs_open(cfg_path, envs, nenv);
         break;
     case SI_F10:                                        /* shut down, asked */
@@ -1001,7 +1001,7 @@ static int on_key(struct si_event k, int *exit_code)
         snprintf(dlg_text[1], sizeof dlg_text[1], "Switch the Atari off when it is down.");
         break;
     case SI_ENTER:
-        if (launch(sel)) { *exit_code = ASTOS_EXIT_LAUNCH; return 1; }
+        if (launch(sel)) { *exit_code = STL_EXIT_LAUNCH; return 1; }
         break;
     case SI_CHAR:                                       /* jump by letter */
         for (int n = 1; n <= nenv; n++) {
@@ -1029,7 +1029,7 @@ static int on_click(int x, int y, int *exit_code)
         int w = 320, h = 58, dx = (AW - w) / 2, dy = (BAR_Y - h) / 2;
         if (inside(x, y, dx + w - 200, dy + h - 16, 96, 12)) {
             if (dlg == DLG_DELETE) { delete_env(); return 0; }
-            *exit_code = ASTOS_EXIT_HALT;
+            *exit_code = STL_EXIT_HALT;
             return 1;
         }
         if (inside(x, y, dx + w - 96, dy + h - 16, 88, 12))
@@ -1073,7 +1073,7 @@ static int on_click(int x, int y, int *exit_code)
     if (y >= BAR_Y && x >= clock_x - 4) {             /* the clock: 24 <-> 12 h */
         h12 = !h12;
         save_clock_keys();
-        printf("[ASTOS] clock %s hour\n", h12 ? "12" : "24");
+        printf("[STL] clock %s hour\n", h12 ? "12" : "24");
         return 0;
     }
     if (y >= BAR_Y && thr_w && x >= thr_x - 4 && x < thr_x + thr_w) {
@@ -1083,13 +1083,13 @@ static int on_click(int x, int y, int *exit_code)
     if (y >= BAR_Y && x >= temp_x - 4 && x < date_x - 8 && temp_c10 >= 0) {
         fahr = !fahr;                                  /* the temperature: C <-> F */
         save_clock_keys();
-        printf("[ASTOS] temperature in %s\n", fahr ? "Fahrenheit" : "Celsius");
+        printf("[STL] temperature in %s\n", fahr ? "Fahrenheit" : "Celsius");
         return 0;
     }
     if (y >= BAR_Y && x >= date_x - 4 && x < clock_x - 8) {   /* the date */
         mdy = !mdy;
         save_clock_keys();
-        printf("[ASTOS] date %s\n", mdy ? "month/day/year" : "day/month/year");
+        printf("[STL] date %s\n", mdy ? "month/day/year" : "day/month/year");
         return 0;
     }
     if (inside(x, y, 0, BAR_Y, START_W, BAR_H)) {
@@ -1118,7 +1118,7 @@ static int on_click(int x, int y, int *exit_code)
             last_click_t = t;
             if (dbl) {
                 last_click_env = -1;
-                if (launch(i)) { *exit_code = ASTOS_EXIT_LAUNCH; return 1; }
+                if (launch(i)) { *exit_code = STL_EXIT_LAUNCH; return 1; }
             }
             return 0;
         }
@@ -1171,7 +1171,7 @@ static void tick_status(void)
     int th = sys_throttled();
     if (th != throttled && th >= 0) {         /* the journal gets every change */
         int now = th & 0xF;
-        printf("[ASTOS] get_throttled 0x%X", (unsigned)th);
+        printf("[STL] get_throttled 0x%X", (unsigned)th);
         for (int b = 0; b < 4; b++)
             if ((now >> b) & 1)
                 printf(" - %s now", thr_name[b]);
@@ -1190,8 +1190,8 @@ static void splash(const char *line)
 {
     g_clear(C_DESK);
     int w = 280, h = 40, x = (AW - w) / 2, y = 70;
-    draw_window(x, y, w, h, "ASTOS v" ASTOS_VERSION);
-    g_text(x + 10, y + 16, "Atari ST Operating System", C_TEXT);
+    draw_window(x, y, w, h, "STL v" STL_VERSION);
+    g_text(x + 10, y + 16, "ST Launcher", C_TEXT);
     g_textn(x + 10, y + 27, line, 32, C_DIM);
     g_pack(&ss);
     g_compose(&ss, 0, 0, 0);
@@ -1208,7 +1208,7 @@ static int cfg_on(const char *v)
                  !strcasecmp(v, "enabled") || !strcasecmp(v, "enable"));
 }
 
-/* ASTOS on HDMI: the same picture as the ST monitor, scaled */
+/* STL on HDMI: the same picture as the ST monitor, scaled */
 static void hdmi_start(void)
 {
     if (sh_active())
@@ -1217,9 +1217,9 @@ static void hdmi_start(void)
         uint32_t rgb[4];
         g_palette_rgb(rgb);
         sh_set_palette(rgb);
-        printf("[ASTOS] HDMI on%s\n", hdmi_only ? " (hdmi_only)" : "");
+        printf("[STL] HDMI on%s\n", hdmi_only ? " (hdmi_only)" : "");
     } else {
-        printf("[ASTOS] HDMI: no display to open\n");
+        printf("[STL] HDMI: no display to open\n");
         hdmi_on = 0;
     }
 }
@@ -1243,8 +1243,8 @@ static void fw_text(unsigned fw, char *out, size_t n)
 
 static int board_up(void)
 {
-    if (pistorm_bus_lock("astos") != 0) {
-        fprintf(stderr, "[ASTOS] the PiStorm bus is in use - stop the other process first\n");
+    if (pistorm_bus_lock("stl") != 0) {
+        fprintf(stderr, "[STL] the PiStorm bus is in use - stop the other process first\n");
         return -1;
     }
     ps_setup_protocol();
@@ -1261,6 +1261,51 @@ static int board_up(void)
     for (int i = 0; i < 1000 && ps_st_reset_pin() == 1; i++)   /* button held */
         usleep(10000);
     return 0;
+}
+
+/* This was ASTOS until 29 Nov 2026: carry its settings over once.
+ * [psctrl] astos_* keys become stl_*, the events log and the network-share
+ * password folder are renamed, and the old play copy goes. 1 = psctrl.cfg
+ * was changed (read it again). */
+static int from_astos(const char *cfg_path)
+{
+    static const char *const keys[] = { "last", "autolaunch", "countdown", "mouse_speed",
+                                        "play_env" };
+    int changed = 0;
+    for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        char o[32], n[32];
+        snprintf(o, sizeof o, "astos_%s", keys[i]);
+        snprintf(n, sizeof n, "stl_%s", keys[i]);
+        const char *v = sc_get(&cfg, "psctrl", o);
+        if (!v)
+            continue;
+        char keep[256];
+        snprintf(keep, sizeof keep, "%s", v);
+        if (!sc_get(&cfg, "psctrl", n))
+            sc_set(&cfg, "psctrl", n, keep);
+        sc_set(&cfg, "psctrl", o, NULL);
+        changed = 1;
+    }
+    if (changed) {
+        if (sc_save(&cfg, cfg_path) == 0)
+            printf("[STL] psctrl.cfg: astos_* settings are now stl_*\n");
+        else
+            fprintf(stderr, "[STL] could not save %s: %s\n", cfg_path, sc_save_error(&cfg));
+    }
+    char dir[600], a[700], b[700];
+    snprintf(dir, sizeof dir, "%s", cfg_path);
+    char *sl = strrchr(dir, '/');
+    if (sl) *sl = '\0'; else snprintf(dir, sizeof dir, ".");
+    snprintf(a, sizeof a, "%s/astos-events.log", dir);
+    snprintf(b, sizeof b, "%s/stl-events.log", dir);
+    if (access(a, F_OK) == 0 && access(b, F_OK) != 0 && rename(a, b) == 0)
+        printf("[STL] events log carried over from ASTOS\n");
+    snprintf(a, sizeof a, "%s/astos-play.cfg", dir);
+    unlink(a);
+    if (access("/etc/astos", F_OK) == 0 && access("/etc/stl", F_OK) != 0 &&
+        rename("/etc/astos", "/etc/stl") == 0)
+        printf("[STL] network-share passwords carried over from ASTOS\n");
+    return changed;
 }
 
 int main(int argc, char **argv)
@@ -1292,7 +1337,7 @@ int main(int argc, char **argv)
     else {
         int made = 0;
         if (sc_locate(cfg_path, sizeof cfg_path, &made) != 0) {
-            fprintf(stderr, "[ASTOS] no psctrl.cfg and no psctrl.cfg.default\n");
+            fprintf(stderr, "[STL] no psctrl.cfg and no psctrl.cfg.default\n");
             return 1;
         }
     }
@@ -1321,7 +1366,7 @@ int main(int argc, char **argv)
             np_ensure_native_section(cfg_path);
         ss_bringup(&ss, force, 1);
         if (!ss.shifter)
-            printf("[ASTOS] no ST-RAM answered: nothing on the ST monitor\n");
+            printf("[STL] no ST-RAM answered: nothing on the ST monitor\n");
     }
     g_set_mode(ss.mode == SS_MODE_MONO);
     if (ss.shifter) {
@@ -1331,7 +1376,11 @@ int main(int argc, char **argv)
     }
 
     if (sc_load(&cfg, cfg_path) != 0) {
-        fprintf(stderr, "[ASTOS] cannot read %s\n", cfg_path);
+        fprintf(stderr, "[STL] cannot read %s\n", cfg_path);
+        return 1;
+    }
+    if (from_astos(cfg_path) && sc_load(&cfg, cfg_path) != 0) {
+        fprintf(stderr, "[STL] cannot read %s\n", cfg_path);
         return 1;
     }
     {
@@ -1344,12 +1393,12 @@ int main(int argc, char **argv)
     }
     /* HDMI: [psctrl] hdmi (the start menu's switch), hdmi_only there, or
      * the environment launched last being an hdmi_only one - whoever
-     * looks only at HDMI must find ASTOS there when the build ends. No ST
+     * looks only at HDMI must find STL there when the build ends. No ST
      * memory answering at all: HDMI regardless. Safe mode drops only the
      * plain mirror, never an HDMI-only setup. */
     hdmi_only = cfg_on(sc_get(&cfg, "psctrl", "hdmi_only"));
     {
-        const char *last = sc_get(&cfg, "psctrl", "astos_last");
+        const char *last = sc_get(&cfg, "psctrl", "stl_last");
         if (last && cfg_on(sc_get(&cfg, last, "hdmi_only")))
             hdmi_only = 1;
     }
@@ -1367,20 +1416,20 @@ int main(int argc, char **argv)
     stat_init(cfg_path);                    /* the events log, the kernel log */
     nenv = env_load(&cfg, envs, MAX_ENV);
     {
-        const char *last = sc_get(&cfg, "psctrl", "astos_last");
+        const char *last = sc_get(&cfg, "psctrl", "stl_last");
         for (int i = 0; last && i < nenv; i++)
             if (!strcasecmp(envs[i].sec, last))
                 sel = i;
     }
     tick_status();
-    printf("[ASTOS] %s, %d environment(s), %s%s\n",
+    printf("[STL] %s, %d environment(s), %s%s\n",
            g_mono() ? "mono 640x400" : "colour 640x200 (medium)", nenv,
            cfg_path, safe_mode ? ", SAFE MODE" : "");
 
     if (!no_board) {
         splash("Starting...   (Help = safe mode)");
         ai_open(ss.shifter, 1);
-        printf("[ASTOS] input: ST %s, %d keyboard(s), %d mouse/mice, %d pad(s)\n",
+        printf("[STL] input: ST %s, %d keyboard(s), %d mouse/mice, %d pad(s)\n",
                ai_have_st() ? "keyboard+mouse" : "none", ai_keyboards(),
                ai_mice(), ai_pads());
         /* Help (PgUp on a PC keyboard) during the splash: safe mode */
@@ -1389,7 +1438,7 @@ int main(int argc, char **argv)
             struct ai_event e = ai_poll(20);
             if (e.type == AI_KEY && e.key.key == SI_SNAP && !safe_mode) {
                 safe_mode = 1;
-                printf("[ASTOS] Help held: safe mode\n");
+                printf("[STL] Help held: safe mode\n");
                 splash("Safe mode");
             }
         }
@@ -1400,16 +1449,16 @@ int main(int argc, char **argv)
     net_load(cfg_path);
     if (!no_board)
         net_mount_all();
-    usb_speed = sc_get_int(&cfg, "psctrl", "astos_mouse_speed", 100);
+    usb_speed = sc_get_int(&cfg, "psctrl", "stl_mouse_speed", 100);
     if (usb_speed < 25) usb_speed = 25;
     if (usb_speed > 400) usb_speed = 400;
 
-    /* auto-launch: [psctrl] astos_autolaunch <build> + astos_countdown N */
+    /* auto-launch: [psctrl] stl_autolaunch <build> + stl_countdown N */
     if (!safe_mode) {
-        const char *al = sc_get(&cfg, "psctrl", "astos_autolaunch");
-        int n = sc_get_int(&cfg, "psctrl", "astos_countdown", 0);
+        const char *al = sc_get(&cfg, "psctrl", "stl_autolaunch");
+        int n = sc_get_int(&cfg, "psctrl", "stl_countdown", 0);
         if (al && !strcasecmp(al, "last"))              /* the build used last */
-            al = sc_get(&cfg, "psctrl", "astos_last");
+            al = sc_get(&cfg, "psctrl", "stl_last");
         for (int i = 0; al && n > 0 && i < nenv; i++)
             if (!strcasecmp(envs[i].sec, al)) {
                 autolaunch = i;
@@ -1494,7 +1543,7 @@ int main(int argc, char **argv)
             perror(shot);
             return 1;
         }
-        printf("[ASTOS] exit %d\n", exit_code);
+        printf("[STL] exit %d\n", exit_code);
         return 0;
     }
 
@@ -1635,25 +1684,25 @@ int main(int argc, char **argv)
             redraw = 1;
             if (autolaunch >= 0 && --countdown_s <= 0) {
                 sel = autolaunch;
-                if (launch(sel)) { exit_code = ASTOS_EXIT_LAUNCH; break; }
+                if (launch(sel)) { exit_code = STL_EXIT_LAUNCH; break; }
                 autolaunch = -1;
             }
-            /* the ST's reset button: start ASTOS afresh */
+            /* the ST's reset button: start STL afresh */
             if (ps_st_reset_pin() == 1) {
-                printf("[ASTOS] Atari reset - restarting\n");
+                printf("[STL] Atari reset - restarting\n");
                 stat_event(EV_INFO, "the Atari's reset button");
                 for (int i = 0; i < 1000 && ps_st_reset_pin() == 1; i++)
                     usleep(10000);
-                exit_code = ASTOS_EXIT_RESTART;
+                exit_code = STL_EXIT_RESTART;
                 break;
             }
             /* the ST lost power: the relaunch waits for it */
             if (++power_checks >= 2) {
                 power_checks = 0;
                 if (ps_power_poll() == 1) {
-                    printf("[ASTOS] Atari power lost - waiting for it\n");
+                    printf("[STL] Atari power lost - waiting for it\n");
                     stat_event(EV_WARN, "Atari power lost");
-                    exit_code = ASTOS_EXIT_RESTART;
+                    exit_code = STL_EXIT_RESTART;
                     break;
                 }
             }
@@ -1669,9 +1718,9 @@ int main(int argc, char **argv)
     ai_close();
     if (hdmi_on)
         sh_close();
-    if (exit_code != ASTOS_EXIT_LAUNCH && exit_code != ASTOS_EXIT_RESTART)
-        printf("[ASTOS] exit %d\n", exit_code);
-    if (exit_code == 0 || exit_code == ASTOS_EXIT_HALT) {
+    if (exit_code != STL_EXIT_LAUNCH && exit_code != STL_EXIT_RESTART)
+        printf("[STL] exit %d\n", exit_code);
+    if (exit_code == 0 || exit_code == STL_EXIT_HALT) {
         /* Exit to console / Shut down: nothing starts after us, and a reset
          * would point the Shifter at low memory - random patterns for as
          * long as the Atari stays on. Leave a black screen saying what
@@ -1681,11 +1730,11 @@ int main(int argc, char **argv)
         if (ss.shifter) {
             static const uint16_t pal[4] = { 0x0000, 0x0777, 0x0444, 0x0777 };
             const char *l1, *l2;
-            if (exit_code == ASTOS_EXIT_HALT) {
+            if (exit_code == STL_EXIT_HALT) {
                 l1 = "The Pi is shutting down";
                 l2 = "Switch the Atari off when the Pi's activity light stops";
             } else {
-                l1 = "ASTOS has exited to the Linux console";
+                l1 = "STL has exited to the Linux console";
                 l2 = "To start it again:  sudo systemctl restart pistorm";
             }
             int dim = g_mono() ? 1 : 2;
@@ -1697,7 +1746,7 @@ int main(int argc, char **argv)
         }
         return exit_code;
     }
-    /* a build or ASTOS starts next: leave the chips as a fresh reset would,
+    /* a build or STL starts next: leave the chips as a fresh reset would,
      * it initialises everything itself */
     ps_reset_state_machine();
     ps_pulse_reset();

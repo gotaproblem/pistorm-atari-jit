@@ -20,24 +20,24 @@
 #                   genuine failure (bad .cfg, missing ROM, no board), and
 #                   relaunching it for ever would hide the message.
 #
-# ASTOS (platforms/astos/, doc/ASTOS.md). When ./astos is built, it is
+# STL (platforms/stl/, doc/STL.md). When ./stl is built, it is
 # what this script starts, in place of the setup page: the machine boots
-# into the ASTOS desktop, and the emulator only ever runs a build ASTOS
-# picked. ASTOS's own exit codes:
-#   44  launch    - the build named in /run/astos-launch: run
+# into the STL desktop, and the emulator only ever runs a build STL
+# picked. STL's own exit codes:
+#   44  launch    - the build named in /run/stl-launch: run
 #                   ./emulator --no-setup --build <it> (an `engine metal`
 #                   build hands itself to stboxmetal as before). However
 #                   that ends - 42 from Ctrl+Alt+Undo, the ST's reset
-#                   button, power loss, a crash - ASTOS comes back. Only
+#                   button, power loss, a crash - STL comes back. Only
 #                   43 (Ctrl+Alt+Shift+Undo) still shuts Linux down.
-#   42  restart   - start ASTOS again (its Restart, the ST's reset button,
-#                   a power loss: ASTOS waits for the power on its way up).
-#   43  halt      - ASTOS's Shut down: shut Linux down.
-#    0  stop      - ASTOS's Exit to console.
-#   other         - ASTOS failed: try again; after 2 failures in a row
+#   42  restart   - start STL again (its Restart, the ST's reset button,
+#                   a power loss: STL waits for the power on its way up).
+#   43  halt      - STL's Shut down: shut Linux down.
+#    0  stop      - STL's Exit to console.
+#   other         - STL failed: try again; after 2 failures in a row
 #                   start it with --safe (no auto-launch, no HDMI), after
 #                   5 stop and leave the console.
-# PISTORM_ASTOS=0 in front of the script brings the setup page back.
+# PISTORM_STL=0 in front of the script brings the setup page back.
 #
 # Launch through this loop from the console instead of running ./emulator
 # directly. Extra arguments after the script name are forwarded.
@@ -59,61 +59,61 @@ if [ "$(id -u)" -ne 0 ]; then
 	keep=$(env | grep '^PISTORM_[A-Z0-9_]*=' | tr '\n' ' ')
 	exec sudo -- env $keep /bin/sh "$self" "$@"
 fi
-# ---- ASTOS ---------------------------------------------------------------
-if [ -x ./astos ] && [ "${PISTORM_ASTOS:-1}" != "0" ]; then
+# ---- STL ---------------------------------------------------------------
+if [ -x ./stl ] && [ "${PISTORM_STL:-1}" != "0" ]; then
 	cfg=../configs/psctrl.cfg
 	afails=0
 	safe=""
 	while :; do
-		rm -f /run/astos-launch
-		./astos --config "$cfg" $safe
+		rm -f /run/stl-launch
+		./stl --config "$cfg" $safe
 		rc=$?
 		case "$rc" in
 		44)
 			afails=0
 			safe=""
-			build=$(head -n 1 /run/astos-launch 2>/dev/null)
+			build=$(head -n 1 /run/stl-launch 2>/dev/null)
 			if [ -z "$build" ]; then
-				echo "[run-pistorm] ASTOS asked to launch, but named no build"
+				echo "[run-pistorm] STL asked to launch, but named no build"
 				sleep 1
 				continue
 			fi
-			# a second line: another config to launch it from (ASTOS's
-			# astos-play.cfg - a floppy played from Files)
-			lcfg=$(sed -n 2p /run/astos-launch 2>/dev/null)
+			# a second line: another config to launch it from (STL's
+			# stl-play.cfg - a floppy played from Files)
+			lcfg=$(sed -n 2p /run/stl-launch 2>/dev/null)
 			if [ -z "$lcfg" ] || [ ! -f "$lcfg" ]; then
 				lcfg="$cfg"
 			fi
-			echo "[run-pistorm] ASTOS: launching [$build] from $lcfg"
+			echo "[run-pistorm] STL: launching [$build] from $lcfg"
 			./emulator --config "$lcfg" --no-setup --build "$build" "$@"
 			erc=$?
-			# for ASTOS's events log: how the build ended
-			echo "$build $erc" > /run/astos-last-exit 2>/dev/null
+			# for STL's events log: how the build ended
+			echo "$build $erc" > /run/stl-last-exit 2>/dev/null
 			if [ "$erc" -eq 43 ]; then
 				echo "[run-pistorm] Ctrl+Alt+Shift+Undo (43) - shutting Linux down."
 				sync
 				shutdown -h now
 				exit 0
 			fi
-			echo "[run-pistorm] [$build] ended ($erc) - back to ASTOS"
+			echo "[run-pistorm] [$build] ended ($erc) - back to STL"
 			sleep 1
 			;;
 		42)
 			afails=0
 			safe=""
-			echo "[run-pistorm] ASTOS restart (42)"
+			echo "[run-pistorm] STL restart (42)"
 			sleep 1
 			;;
 		43)
-			echo "[run-pistorm] ASTOS: shut down (43) - shutting Linux down."
+			echo "[run-pistorm] STL: shut down (43) - shutting Linux down."
 			sync
 			shutdown -h now
 			exit 0
 			;;
 		0)
-			echo "[run-pistorm] ASTOS: exit to console (0)."
+			echo "[run-pistorm] STL: exit to console (0)."
 			# under pistorm.service (Restart=always) a plain exit would
-			# bring ASTOS straight back: stop the service instead
+			# bring STL straight back: stop the service instead
 			if [ -n "$INVOCATION_ID" ]; then
 				systemctl stop --no-block pistorm.service 2>/dev/null
 			fi
@@ -122,14 +122,14 @@ if [ -x ./astos ] && [ "${PISTORM_ASTOS:-1}" != "0" ]; then
 		*)
 			afails=$((afails + 1))
 			if [ "$afails" -ge 5 ]; then
-				echo "[run-pistorm] ASTOS failed ($rc) 5 times running - stopping."
+				echo "[run-pistorm] STL failed ($rc) 5 times running - stopping."
 				exit 1
 			fi
 			if [ "$afails" -ge 2 ]; then
 				safe="--safe"
-				echo "[run-pistorm] ASTOS failed ($rc) twice running - safe mode"
+				echo "[run-pistorm] STL failed ($rc) twice running - safe mode"
 			else
-				echo "[run-pistorm] ASTOS exited ($rc) - starting it again"
+				echo "[run-pistorm] STL exited ($rc) - starting it again"
 			fi
 			sleep 2
 			;;
@@ -137,10 +137,10 @@ if [ -x ./astos ] && [ "${PISTORM_ASTOS:-1}" != "0" ]; then
 	done
 fi
 
-# ---- the setup page (no ASTOS) ---------------------------------------------
-# the emulator hands a plain start to this script when ./astos exists;
+# ---- the setup page (no STL) ---------------------------------------------
+# the emulator hands a plain start to this script when ./stl exists;
 # here the page is what is wanted, so tell it not to
-export PISTORM_ASTOS=0
+export PISTORM_STL=0
 fails=0
 while :; do
 	started=$(date +%s)

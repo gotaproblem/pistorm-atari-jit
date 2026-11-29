@@ -1,5 +1,5 @@
 /*
- * astos_zip.c - a .zip unpacked into a folder, for the file manager.
+ * stl_zip.c - a .zip unpacked into a folder, for the file manager.
  *
  * Reads the central directory at the end of the file, then each entry:
  * stored (method 0) or deflated (method 8, zlib raw inflate). Encrypted
@@ -18,7 +18,7 @@
 #include <unistd.h>
 #include <zlib.h>
 
-#include "astos_zip.h"
+#include "stl_zip.h"
 
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 

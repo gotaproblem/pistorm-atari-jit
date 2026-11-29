@@ -1,6 +1,6 @@
 /*
- * astos_gfx.c - the logical canvas, its icons, and packing it onto the
- * real Shifter's screen (see astos.h).
+ * stl_gfx.c - the logical canvas, its icons, and packing it onto the
+ * real Shifter's screen (see stl.h).
  *
  * Medium (colour monitor): 640x200, 4 pens. Mono: 640x400, 1 plane; each
  * logical row is drawn twice and the desktop is the classic GEM 50 %
@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <strings.h>
 #include <zlib.h>
-#include "astos.h"
+#include "stl.h"
 #include "psfont8x8.h"
 
 uint8_t g_px[AW * AH];

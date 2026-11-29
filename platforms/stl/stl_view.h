@@ -1,5 +1,5 @@
 /*
- * astos_view.h - looking at a file from ASTOS's file manager.
+ * stl_view.h - looking at a file from STL's file manager.
  *
  * Text (wrapped at the window's width, tabs every 8), hex (16 bytes a line,
  * read from the file as it scrolls, so any size), and ST pictures: Degas
@@ -7,13 +7,13 @@
  *
  * A picture takes the whole screen. A medium-resolution picture on a
  * colour monitor and a high-resolution one on a mono monitor are shown
- * exactly, palette and all. The rest are made to fit what ASTOS's screen
+ * exactly, palette and all. The rest are made to fit what STL's screen
  * is: low resolution is doubled across and its colours brought down to the
  * four the medium screen has; high resolution on colour folds each pair of
  * rows into black, grey and white; colour on mono is dithered.
  */
-#ifndef ASTOS_VIEW_H
-#define ASTOS_VIEW_H
+#ifndef STL_VIEW_H
+#define STL_VIEW_H
 
 #include <stdint.h>
 #include "setup_input.h"

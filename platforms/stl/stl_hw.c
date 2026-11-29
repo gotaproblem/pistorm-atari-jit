@@ -1,7 +1,7 @@
 /*
- * astos_hw.c - what the real machine is, for the "My Machine" panel.
+ * stl_hw.c - what the real machine is, for the "My Machine" panel.
  *
- * Asked over the bus with the 68k halted, once when ASTOS starts:
+ * Asked over the bus with the 68k halted, once when STL starts:
  *   - np_probe (native_probe.c): ST-RAM banks, which chips answer (STE
  *     DMA sound, blitter, Mega STE control), the TOS in ROM - the same
  *     probe that writes the [native] build
@@ -13,13 +13,13 @@
  *     (MFP GPIP bit 5, active low). A target that never acknowledges the
  *     first byte is not there. No data phase, so no DMA transfer.
  * Nothing here is emulated - the emulator's IDE and ACSI images do not
- * exist yet when ASTOS runs.
+ * exist yet when STL runs.
  */
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
-#include "astos.h"
+#include "stl.h"
 #include "native_probe.h"
 #include "gpio/ps_protocol.h"
 
@@ -71,7 +71,7 @@ out:
     return ok;
 }
 
-void hw_probe(struct astos_hw *hw)
+void hw_probe(struct stl_hw *hw)
 {
     memset(hw, 0, sizeof *hw);
     hw->ok = np_probe(&hw->np) == 0;
@@ -97,10 +97,10 @@ void hw_probe(struct astos_hw *hw)
                 hw->acsi |= 1u << id;
     } else {
         hw->acsi_unknown = 1;
-        printf("[ASTOS] ACSI: the HDC interrupt line is held low - not probed\n");
+        printf("[STL] ACSI: the HDC interrupt line is held low - not probed\n");
     }
     fc = old_fc;
     g_buserr = 0;                             /* nothing left latched */
-    printf("[ASTOS] hardware: %s, IDE %s, ACSI targets 0x%02X\n",
+    printf("[STL] hardware: %s, IDE %s, ACSI targets 0x%02X\n",
            hw->np.machine, hw->ide ? "yes" : "no", hw->acsi);
 }

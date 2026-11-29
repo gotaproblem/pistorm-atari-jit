@@ -1,7 +1,7 @@
 /*
- * astos_host_stub.c - lets ASTOS build and draw on any Linux with no
- * PiStorm (make astos-host): the bus, DRM and the [native] probe are
- * stubbed. Only for --no-board --shot runs; never linked into ./astos.
+ * stl_host_stub.c - lets STL build and draw on any Linux with no
+ * PiStorm (make stl-host): the bus, DRM and the [native] probe are
+ * stubbed. Only for --no-board --shot runs; never linked into ./stl.
  */
 #include <stdint.h>
 #include "shifter_setup.h"
@@ -29,8 +29,8 @@ void     pistorm_bus_unlock(void)            { }
 int      np_ensure_native_section(const char *p) { (void)p; return 0; }
 int      np_board_ste(void)                  { return 0; }
 
-#include "astos.h"
-void hw_probe(struct astos_hw *hw)          { (void)hw; }
+#include "stl.h"
+void hw_probe(struct stl_hw *hw)          { (void)hw; }
 
 int  sh_open(void)                           { return -1; }
 int  sh_active(void)                         { return 0; }

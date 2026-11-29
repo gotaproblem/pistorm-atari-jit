@@ -1785,7 +1785,7 @@ static void snap(struct ss_screen *ss, struct state *st)
     printf("[SETUP] screen dump %s\n", path);
 }
 
-/* Where keys come from: si_poll, unless ASTOS supplies its own reader
+/* Where keys come from: si_poll, unless STL supplies its own reader
  * (it owns the ACIA and the USB devices while the page is up). */
 static sp_poll_fn poll_fn = si_poll;
 void sp_set_poll(sp_poll_fn fn) { poll_fn = fn ? fn : si_poll; }
@@ -1808,8 +1808,8 @@ enum sp_result sp_run_edit(struct ss_screen *ss, const char *cfg_path,
 }
 
 /* edit_sec NULL: the whole page, as at boot. "": the builds screen with no
- * countdown (ASTOS's Settings). A name: that build's editor only, and
- * leaving it ends the page (ASTOS's per-environment Settings). */
+ * countdown (STL's Settings). A name: that build's editor only, and
+ * leaving it ends the page (STL's per-environment Settings). */
 static enum sp_result run(struct ss_screen *ss, const char *cfg_path,
                           char *chosen, unsigned long chosen_len,
                           const char *edit_sec)
@@ -2008,7 +2008,7 @@ static enum sp_result run(struct ss_screen *ss, const char *cfg_path,
                     edit_row(&st);
                 break;
             case SI_ESC:
-                if (edit_only) {                 /* back to ASTOS */
+                if (edit_only) {                 /* back to STL */
                     if (st.cfg.dirty && !st.warned) {
                         st.warned = 1;
                         snprintf(st.msg, sizeof st.msg,
@@ -2046,7 +2046,7 @@ boot:
 }
 
 /* ================================================================== */
-/* the editor as a model, for ASTOS's own settings window              */
+/* the editor as a model, for STL's own settings window              */
 /* ================================================================== */
 /*
  * The same state, rows and rules as the page's editor - build_rows,

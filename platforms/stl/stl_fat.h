@@ -1,5 +1,5 @@
 /*
- * astos_fat.h - disk images as folders for ASTOS's file manager.
+ * stl_fat.h - disk images as folders for STL's file manager.
  *
  * Opens an Atari or PC disk image - a floppy (.ST, raw sectors with a BPB
  * in sector 0) or a hard disk with an AHDI / ICD / XGM root sector or a
@@ -17,8 +17,8 @@
  * so their FAT copies can never disagree. Paths inside a volume are
  * "" (the root) or "A/B/C".
  */
-#ifndef ASTOS_FAT_H
-#define ASTOS_FAT_H
+#ifndef STL_FAT_H
+#define STL_FAT_H
 
 #include <stdint.h>
 

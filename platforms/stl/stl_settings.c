@@ -1,9 +1,9 @@
 /*
- * astos_settings.c - ASTOS's settings window for one environment.
+ * stl_settings.c - STL's settings window for one environment.
  *
  * The rows, rules and pickers are the setup page's own (its editor as a
  * model: spm_* in setup_page.c), so a value set here is exactly what the
- * page would have written. Only the presentation is ASTOS's: the page's
+ * page would have written. Only the presentation is STL's: the page's
  * tabs are one drop-down list (the category), and every setting's value is
  * a drop-down list too - a list key its choices, a switch On / Off, a ROM
  * or disk the files in rom_path / disk_path / fdd_path - or, for a typed
@@ -12,8 +12,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "astos.h"
-#include "astos_settings.h"
+#include "stl.h"
+#include "stl_settings.h"
 #include "setup_enums.h"
 #include "setup_page.h"
 

@@ -1,5 +1,5 @@
 /*
- * astos_status.c - the Pi status window and the events log.
+ * stl_status.c - the Pi status window and the events log.
  *
  * Status (once a second while it is open; the throttle word and the
  * kernel log are watched all the time):
@@ -13,15 +13,15 @@
  *   SD       free space on /, SD errors seen in the kernel log
  *   Pi       model (device tree), kernel, uptime, IP, Wi-Fi link
  *
- * Events, kept across reboots in astos-events.log beside psctrl.cfg:
- *   - each throttle condition starting / clearing while ASTOS runs, and
+ * Events, kept across reboots in stl-events.log beside psctrl.cfg:
+ *   - each throttle condition starting / clearing while STL runs, and
  *     one that happened while a build ran (its since-boot bit appeared)
  *   - kernel log lines that matter: SD (mmc) errors, filesystem errors /
  *     read-only remounts, the out-of-memory killer, under-voltage - read
  *     from /dev/kmsg, so what happened during a build is caught next time
- *     ASTOS starts (the last record read is kept in /run)
+ *     STL starts (the last record read is kept in /run)
  *   - how the last environment ended (run-pistorm.sh writes
- *     /run/astos-last-exit), the ST reset button, ST power lost
+ *     /run/stl-last-exit), the ST reset button, ST power lost
  * A warning or error also shows as a toast on the desktop for a while.
  */
 #include <errno.h>
@@ -38,13 +38,13 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "astos.h"
+#include "stl.h"
 #include "setup_input.h"
 
-#define LOG_NAME   "astos-events.log"
-#define KMSG_SEQ   "/run/astos-kmsg-seq"
-#define THR_SEEN   "/run/astos-throttled"
-#define LAST_EXIT  "/run/astos-last-exit"
+#define LOG_NAME   "stl-events.log"
+#define KMSG_SEQ   "/run/stl-kmsg-seq"
+#define THR_SEEN   "/run/stl-throttled"
+#define LAST_EXIT  "/run/stl-last-exit"
 #define MAX_EV     200
 #define TOAST_S    10
 
@@ -84,7 +84,7 @@ static void add(time_t t, int sev, const char *text, int write)
     snprintf(e->text, sizeof e->text, "%s", text);
     if (write) {
         log_line(e);
-        printf("[ASTOS] event: %s\n", text);
+        printf("[STL] event: %s\n", text);
         if (sev >= EV_WARN) {
             snprintf(toast, sizeof toast, "%s", text);
             toast_until = time(NULL) + TOAST_S;
@@ -244,7 +244,7 @@ void stat_init(const char *cfg_path)
         snprintf(log_path, sizeof log_path, "%s", LOG_NAME);
     load_log();
 
-    /* the kernel log since the last record ASTOS looked at */
+    /* the kernel log since the last record STL looked at */
     FILE *f = fopen(KMSG_SEQ, "r");
     if (f) {
         if (fscanf(f, "%llu", &kseq) != 1)
@@ -273,7 +273,7 @@ void stat_init(const char *cfg_path)
         unlink(LAST_EXIT);
     }
 
-    /* since-boot throttle bits that appeared while ASTOS was not running */
+    /* since-boot throttle bits that appeared while STL was not running */
     f = fopen(THR_SEEN, "r");
     if (f) {
         if (fscanf(f, "%i", &thr_was) != 1)

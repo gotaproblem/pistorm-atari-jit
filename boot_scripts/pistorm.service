@@ -7,10 +7,10 @@ Type=simple
 Restart=always
 RestartSec=1
 User=root
-# run-pistorm.sh starts ASTOS (when ./astos is built) and the builds it
-# launches; without ASTOS it runs the setup page loop. An older copy of
-# this file that runs ./emulator directly still ends up in ASTOS: the
-# emulator hands a plain start to run-pistorm.sh when ./astos exists.
+# run-pistorm.sh starts STL (when ./stl is built) and the builds it
+# launches; without STL it runs the setup page loop. An older copy of
+# this file that runs ./emulator directly still ends up in STL: the
+# emulator hands a plain start to run-pistorm.sh when ./stl exists.
 ExecStart=/bin/sh /home/pistorm/pistorm-atari-jit/run-pistorm.sh
 WorkingDirectory=/home/pistorm/pistorm-atari-jit
 

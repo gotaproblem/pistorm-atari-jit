@@ -68,7 +68,7 @@ const char *sp_dump_key(const char *kbd_val);
 enum sp_result sp_run(struct ss_screen *ss, const char *cfg_path,
                       char *chosen, unsigned long chosen_len);
 
-/* For ASTOS. sp_run_edit: one build's editor only (section), or with
+/* For STL. sp_run_edit: one build's editor only (section), or with
  * section "" the builds screen with no countdown; leaving returns
  * SP_QUIT, "Boot now" returns SP_BOOT with the build in `chosen`.
  * sp_set_poll: read keys from fn instead of si_poll (NULL restores). */
@@ -78,7 +78,7 @@ enum sp_result sp_run_edit(struct ss_screen *ss, const char *cfg_path,
                            unsigned long chosen_len);
 void sp_set_poll(sp_poll_fn fn);
 
-/* The editor as a model (ASTOS draws its own settings window over it):
+/* The editor as a model (STL draws its own settings window over it):
  * the page's rows, rules and pickers for one build, without the page.
  * spm_open loads the build; spm_set_tab picks a tab (setup_enums.h
  * SE_TAB_*); rows are read with spm_row. spm_activate is the page's

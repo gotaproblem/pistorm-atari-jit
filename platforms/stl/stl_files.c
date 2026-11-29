@@ -1,5 +1,5 @@
 /*
- * astos_files.c - ASTOS's file manager.
+ * stl_files.c - STL's file manager.
  *
  * Two panes side by side (39 columns each fits medium's 80 and mono
  * alike). Each pane shows one place - a hostfs share, the disk image /
@@ -8,7 +8,7 @@
  * active pane is the one with the accent title; Copy and Move go from it
  * to the other one.
  *
- * Everything runs on the Pi, at SD/USB speed. ASTOS runs as root, so
+ * Everything runs on the Pi, at SD/USB speed. STL runs as root, so
  * what it creates is given to the owner of the folder it lands in (a
  * share stays writable over Samba). Delete moves into a .trash folder at
  * the top of the place; names starting with '.' are not listed.
@@ -28,12 +28,12 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "astos.h"
-#include "astos_files.h"
-#include "astos_fat.h"
-#include "astos_view.h"
-#include "astos_net.h"
-#include "astos_zip.h"
+#include "stl.h"
+#include "stl_files.h"
+#include "stl_fat.h"
+#include "stl_view.h"
+#include "stl_net.h"
+#include "stl_zip.h"
 
 /* names are at most 255 and paths PATH_MAX: the recursive walks check
  * for a path that would not fit and stop there rather than act on a
@@ -60,7 +60,7 @@
 
 /* ---- places --------------------------------------------------------- */
 #define MAX_PLACES 24
-/* net: an SMB share's index (astos_net), -1 a folder, PLACE_ADD the
+/* net: an SMB share's index (stl_net), -1 a folder, PLACE_ADD the
  * "+ Add network share..." line at the end of the list */
 #define PLACE_ADD (-2)
 static struct place { char label[40]; char root[PATH_MAX]; int net; } place[MAX_PLACES];
@@ -106,7 +106,7 @@ static void add_net_place(int i)
 }
 
 /* a [psctrl] path key, ~ = the invoking user's home, relative to the
- * emulator's directory (where ASTOS runs) as the emulator reads it */
+ * emulator's directory (where STL runs) as the emulator reads it */
 static void path_key(struct sc_cfg *c, const char *key, char *out, size_t n)
 {
     const char *v = sc_get(c, "psctrl", key);
@@ -425,8 +425,8 @@ static int remove_tree(const char *path);
 int files_open(const char *cfg_path)
 {
     static int cleaned;
-    if (!cleaned) {           /* zips unpacked by an earlier ASTOS: gone */
-        remove_tree("/tmp/astos-zip");
+    if (!cleaned) {           /* zips unpacked by an earlier STL: gone */
+        remove_tree("/tmp/stl-zip");
         cleaned = 1;
     }
     snprintf(cfg_path_, sizeof cfg_path_, "%s", cfg_path);
@@ -449,13 +449,13 @@ int files_open(const char *cfg_path)
         net_try(pane[i].place);
     open_ = 1;
     pop = POP_NONE;
-    printf("[ASTOS] files: %d place(s)\n", nplace);
+    printf("[STL] files: %d place(s)\n", nplace);
     return 0;
 }
 
 /* ---- the operations -------------------------------------------------- */
 
-/* what ASTOS (root) makes belongs to whoever owns where it is made */
+/* what STL (root) makes belongs to whoever owns where it is made */
 static void own_like_parent(const char *path)
 {
     char parent[PATH_MAX];
@@ -692,7 +692,7 @@ static int loc_copy(const struct loc *s, const char *name, const struct loc *d, 
         return -1;
     }
     /* image to image: by way of a file on the Pi */
-    char tmp[] = "/tmp/astos-copy.XXXXXX";
+    char tmp[] = "/tmp/stl-copy.XXXXXX";
     int fd = mkstemp(tmp);
     if (fd < 0) { snprintf(op_err, sizeof op_err, "%s", strerror(errno)); return -1; }
     close(fd);
@@ -817,7 +817,7 @@ static void copy_move_to(int move, struct loc dl)
     else
         snprintf(msg, sizeof msg, "%s %d item%s", move ? "moved" : "copied", done,
                  done == 1 ? "" : "s");
-    printf("[ASTOS] files: %s\n", msg);
+    printf("[STL] files: %s\n", msg);
     reload_both();
 }
 
@@ -837,7 +837,7 @@ static void do_delete(void)
                 done++;
         snprintf(msg, sizeof msg, "%d item%s deleted%s%.50s", done, done == 1 ? "" : "s",
                  done < n ? ": " : "", done < n ? op_err : "");
-        printf("[ASTOS] files: %s\n", msg);
+        printf("[STL] files: %s\n", msg);
         reload_both();
         return;
     }
@@ -860,7 +860,7 @@ static void do_delete(void)
             done++;
     }
     snprintf(msg, sizeof msg, "%d item%s moved to the trash", done, done == 1 ? "" : "s");
-    printf("[ASTOS] files: %s\n", msg);
+    printf("[STL] files: %s\n", msg);
     reload_both();
 }
 
@@ -989,7 +989,7 @@ static void view_file(struct pane *p, const struct ent *e)
         pane_loc(p, &l);
         if (loc_child(&l, e->name, &c) != 0)
             return;
-        snprintf(path, sizeof path, "/tmp/astos-view.%d", (int)getpid());
+        snprintf(path, sizeof path, "/tmp/stl-view.%d", (int)getpid());
         unlink(path);
         if (fat_get(p->img, p->vol, c.path, path) != 0) {
             snprintf(msg, sizeof msg, "%.90s", fat_error());
@@ -1005,8 +1005,8 @@ static void view_file(struct pane *p, const struct ent *e)
         snprintf(msg, sizeof msg, "%.40s: %.50s", e->name, why);
 }
 
-/* ---- a .zip, unpacked under /tmp/astos-zip and browsed there -------- */
-#define ZIP_TMP "/tmp/astos-zip"
+/* ---- a .zip, unpacked under /tmp/stl-zip and browsed there -------- */
+#define ZIP_TMP "/tmp/stl-zip"
 
 static void enter_zip(struct pane *p, const struct ent *e)
 {
@@ -1034,7 +1034,7 @@ static void enter_zip(struct pane *p, const struct ent *e)
     else
         snprintf(msg, sizeof msg, "%d file%s - read-only; Copy takes them out", files,
                  files == 1 ? "" : "s");
-    printf("[ASTOS] files: zip %s -> %s: %d files, %d left out\n", zpath, dir, files, skipped);
+    printf("[STL] files: zip %s -> %s: %d files, %d left out\n", zpath, dir, files, skipped);
     load(p);
     clamp(p);
 }
@@ -1453,7 +1453,7 @@ static void make_image(void)
     }
     own_like_parent(path);
     snprintf(msg, sizeof msg, "made %.40s - Enter opens it", ask_buf);
-    printf("[ASTOS] files: new image %s (%s)\n", path, fat_image_kind(new_kind));
+    printf("[STL] files: new image %s (%s)\n", path, fat_image_kind(new_kind));
 }
 
 /* ---- Use in an environment ---------------------------------------------- */
@@ -1647,11 +1647,11 @@ static void use_pick_slot(int si)
     char sn[12];
     slot_name(s, sn, sizeof sn);
     snprintf(msg, sizeof msg, "%.30s is now %s of %.24s", use_name, sn, use_env[use_ei].title);
-    printf("[ASTOS] files: [%s] %s %s\n", sec, s->key, val);
+    printf("[STL] files: [%s] %s %s\n", sec, s->key, val);
 }
 
 /* ---- Play a floppy: double-click on a .st or .msa ---------------------- *
- * In [psctrl] astos_play_env if that names a build, else the first build
+ * In [psctrl] stl_play_env if that names a build, else the first build
  * with engine metal (the real ST's own chips), else one picked from the list. */
 static char play_path[PATH_MAX], play_name[256], play_sec[16], play_title[24];
 static int play_pending;
@@ -1677,7 +1677,7 @@ static void play_confirm(int ei)
     snprintf(play_title, sizeof play_title, "%s", use_env[ei].title);
     cf_kind = CF_PLAY;
     snprintf(cf_text, sizeof cf_text, "Play %.24s on %.20s?", play_name, play_title);
-    snprintf(cf_text2, sizeof cf_text2, "Ctrl+Alt+Undo comes back to ASTOS");
+    snprintf(cf_text2, sizeof cf_text2, "Ctrl+Alt+Undo comes back to STL");
     pop = POP_CONFIRM;
 }
 
@@ -1691,7 +1691,7 @@ static void play_ask(struct pane *p, const struct ent *e)
         return;
     }
     use_nenv = env_load(&c, use_env, MAX_ENV);
-    const char *want = sc_get(&c, "psctrl", "astos_play_env");
+    const char *want = sc_get(&c, "psctrl", "stl_play_env");
     for (int i = 0; want && i < use_nenv; i++)
         if (!strcasecmp(use_env[i].sec, want)) { play_confirm(i); return; }
     for (int i = 0; i < use_nenv; i++)
@@ -1849,7 +1849,7 @@ static void form_ok(void)
         memset(f_val[2], 0, sizeof f_val[2]);
         return;
     }
-    memset(f_val[2], 0, sizeof f_val[2]);         /* not kept in ASTOS */
+    memset(f_val[2], 0, sizeof f_val[2]);         /* not kept in STL */
     pop = POP_NONE;
     char name[24];
     snprintf(name, sizeof name, "%s", f_val[3]);

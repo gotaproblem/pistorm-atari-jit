@@ -1,10 +1,10 @@
 /*
- * astos_prefs.c - ASTOS's own settings ([psctrl] astos_* keys):
+ * stl_prefs.c - STL's own settings ([psctrl] stl_* keys):
  *
- *   Start-up     nothing / the last build used / a build   astos_autolaunch
- *   Countdown    seconds before it launches                astos_countdown
- *   Floppies on  the build a double-clicked .st plays on   astos_play_env
- *   Mouse speed  USB / Bluetooth mouse, percent            astos_mouse_speed
+ *   Start-up     nothing / the last build used / a build   stl_autolaunch
+ *   Countdown    seconds before it launches                stl_countdown
+ *   Floppies on  the build a double-clicked .st plays on   stl_play_env
+ *   Mouse speed  USB / Bluetooth mouse, percent            stl_mouse_speed
  *
  * Same shape as an environment's settings window: rows, each a drop-down
  * list (Enter, a click) or stepped with Left/Right; (S)ave, (ESC)Close.
@@ -14,8 +14,8 @@
 #include <string.h>
 #include <strings.h>
 
-#include "astos.h"
-#include "astos_prefs.h"
+#include "stl.h"
+#include "stl_prefs.h"
 #include "setup_cfg.h"
 
 #pragma GCC diagnostic ignored "-Wformat-truncation"
@@ -44,8 +44,8 @@ struct choice { char text[44]; char val[24]; };
 static struct choice ch[NROW][MAXC];
 static int nch[NROW], cur[NROW];
 static const char *const label[NROW] = { "Start-up", "Countdown", "Floppies play on", "Mouse speed" };
-static const char *const key[NROW] = { "astos_autolaunch", "astos_countdown", "astos_play_env",
-                                       "astos_mouse_speed" };
+static const char *const key[NROW] = { "stl_autolaunch", "stl_countdown", "stl_play_env",
+                                       "stl_mouse_speed" };
 static int pop, pop_sel, pop_top;
 static char msg[80];
 
@@ -103,13 +103,13 @@ void prefs_open(const char *cfg_path, const struct env *e, int n)
         snprintf(v, sizeof v, "%d", pc[i]);
         add(3, t, v);
     }
-    const char *al = ok ? sc_get(&c, "psctrl", "astos_autolaunch") : NULL;
-    const char *cd = ok ? sc_get(&c, "psctrl", "astos_countdown") : NULL;
+    const char *al = ok ? sc_get(&c, "psctrl", "stl_autolaunch") : NULL;
+    const char *cd = ok ? sc_get(&c, "psctrl", "stl_countdown") : NULL;
     /* no countdown, or 0: nothing starts */
     pick_current(0, al && cd && atoi(cd) > 0 ? al : "", 0);
     pick_current(1, cd, 1);
-    pick_current(2, ok ? sc_get(&c, "psctrl", "astos_play_env") : NULL, 0);
-    pick_current(3, ok ? sc_get(&c, "psctrl", "astos_mouse_speed") : NULL, 2);
+    pick_current(2, ok ? sc_get(&c, "psctrl", "stl_play_env") : NULL, 0);
+    pick_current(3, ok ? sc_get(&c, "psctrl", "stl_mouse_speed") : NULL, 2);
     row = 0;
     dirty = 0;
     esc_once = 0;
@@ -141,7 +141,7 @@ static int save(void)
     dirty = 0;
     esc_once = 0;
     snprintf(msg, sizeof msg, "saved");
-    printf("[ASTOS] settings saved: start-up %s after %s s, floppies on %s, mouse %s %%\n",
+    printf("[STL] settings saved: start-up %s after %s s, floppies on %s, mouse %s %%\n",
            ch[0][cur[0]].val[0] ? ch[0][cur[0]].val : "-", ch[1][cur[1]].val,
            ch[2][cur[2]].val[0] ? ch[2][cur[2]].val : "metal", ch[3][cur[3]].val);
     return 0;
@@ -170,7 +170,7 @@ void prefs_draw(void)
     g_fill(WX, WY, WW, WH, C_WHITE);
     g_fill(WX, WY, WW, 11, C_ACCENT);
     g_frame(WX, WY, WW, WH, C_TEXT);
-    g_text(WX + 6, WY + 2, "ASTOS settings", C_WHITE);
+    g_text(WX + 6, WY + 2, "STL settings", C_WHITE);
     for (int r = 0; r < NROW; r++) {
         int y = ROW_Y + r * RH, on = r == row;
         int dim = r == 1 && !ch[0][cur[0]].val[0];     /* no start-up: no countdown */

@@ -1,5 +1,5 @@
 /*
- * astos_fat.c - FAT12/16/32 volumes inside disk images (see astos_fat.h).
+ * stl_fat.c - FAT12/16/32 volumes inside disk images (see stl_fat.h).
  *
  * Everything is read and written through io(), which undoes a word-swapped
  * file per volume. The FAT itself is read once into memory, changed there
@@ -21,7 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "astos_fat.h"
+#include "stl_fat.h"
 
 /* names and paths are bounded; a cut-short one fails its lookup */
 #pragma GCC diagnostic ignored "-Wformat-truncation"
@@ -521,10 +521,10 @@ struct fat_img *fat_open(const char *path, char *why, int why_len)
     im->refs = 1;
     im->next = open_list;
     open_list = im;
-    printf("[ASTOS] image %s: %d volume(s)%s%s\n", real, im->nvol, im->mem ? ", MSA" : "",
+    printf("[STL] image %s: %d volume(s)%s%s\n", real, im->nvol, im->mem ? ", MSA" : "",
            im->ro ? ", read-only" : "");
     for (int i = 0; i < im->nvol; i++)
-        printf("[ASTOS]   %s at %llu, %u-byte sectors, %u clusters of %u\n", im->v[i].label,
+        printf("[STL]   %s at %llu, %u-byte sectors, %u clusters of %u\n", im->v[i].label,
                (unsigned long long)im->v[i].base, im->v[i].bps, im->v[i].nclus, im->v[i].csize);
     return im;
 }
@@ -1446,7 +1446,7 @@ static int format_vol(int fd, uint64_t off, uint32_t bps, uint32_t spc, uint32_t
     uint8_t *s = calloc(1, bps);
     if (!s) return -1;
     s[0] = 0xE9;                     /* not a 68000 BRA: never executed */
-    memcpy(s + 2, "ASTOS ", 6);
+    memcpy(s + 2, "STL   ", 6);
     uint32_t serial = (uint32_t)time(NULL) ^ (uint32_t)getpid() ^ (uint32_t)off;
     s[8] = (uint8_t)serial; s[9] = (uint8_t)(serial >> 8); s[10] = (uint8_t)(serial >> 16);
     put16(s + 11, bps);

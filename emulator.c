@@ -2769,22 +2769,22 @@ int main (int argc, char *argv[])
   int  no_setup = 0;              /* --no-setup: never show the setup page */
   char forced_build[32] = "";     /* --build <section>: the build to boot */
 
-  /* ASTOS: when ./astos is built, the machine boots into it, not into the
+  /* STL: when ./stl is built, the machine boots into it, not into the
    * setup page. A service (or a hand-typed command) that still starts the
    * emulator directly - the old pistorm.service ran ./emulator - is handed
-   * to run-pistorm.sh, which starts ASTOS and runs this emulator again
-   * with --no-setup --build <the build ASTOS chose>. Never when the
-   * emulator was given a build or --no-setup, and PISTORM_ASTOS=0 keeps
+   * to run-pistorm.sh, which starts STL and runs this emulator again
+   * with --no-setup --build <the build STL chose>. Never when the
+   * emulator was given a build or --no-setup, and PISTORM_STL=0 keeps
    * the setup page (run-pistorm.sh sets it for its own page loop). */
   {
     int direct = 1;
     for (int a = 1; a < argc; a++)
       if (!strcmp(argv[a], "--build") || !strcmp(argv[a], "--no-setup"))
         direct = 0;
-    const char *pa = getenv("PISTORM_ASTOS");
+    const char *pa = getenv("PISTORM_STL");
     if (direct && !(pa && !strcmp(pa, "0")) &&
-        access("./astos", X_OK) == 0 && access("./run-pistorm.sh", R_OK) == 0) {
-      printf("[MAIN] ASTOS is built: starting it through run-pistorm.sh\n");
+        access("./stl", X_OK) == 0 && access("./run-pistorm.sh", R_OK) == 0) {
+      printf("[MAIN] STL is built: starting it through run-pistorm.sh\n");
       fflush(stdout);
       execl("/bin/sh", "sh", "./run-pistorm.sh", (char *)NULL);
       perror("[MAIN] exec run-pistorm.sh");   /* fall through: the page */
@@ -2915,8 +2915,8 @@ int main (int argc, char *argv[])
       continue;
     }
 
-    /* --build <section>: boot this psctrl.cfg build, no setup page. ASTOS
-     * (platforms/astos/) picks the build and run-pistorm.sh passes it. */
+    /* --build <section>: boot this psctrl.cfg build, no setup page. STL
+     * (platforms/stl/) picks the build and run-pistorm.sh passes it. */
     if (strcmp(argv[g], "--build") == 0 && g + 1 < argc)
     {
       g++;

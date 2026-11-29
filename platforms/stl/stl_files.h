@@ -1,10 +1,10 @@
 /*
- * astos_files.h - the file manager window (see astos_files.c). Drawn
+ * stl_files.h - the file manager window (see stl_files.c). Drawn
  * over the desktop with files_draw(); keys and clicks go to it while
  * files_is_open(). files_key / files_click return 1 when it has closed.
  */
-#ifndef ASTOS_FILES_H
-#define ASTOS_FILES_H
+#ifndef STL_FILES_H
+#define STL_FILES_H
 
 #include "setup_input.h"
 
@@ -26,7 +26,7 @@ int  files_cfg_changed(void);
 /* every turn of the main loop: 1 = redraw (a network share came up or failed) */
 int  files_tick(void);
 /* 1 once after a floppy was set playing (double-click on .st / .msa):
- * what (a line for the screen) - ASTOS then exits to launch it */
+ * what (a line for the screen) - STL then exits to launch it */
 int  files_play_pending(char *what, int n);
 
 #endif

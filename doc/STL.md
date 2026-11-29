@@ -1,23 +1,23 @@
-# ASTOS — the Atari ST Operating System front end
+# STL — the ST Launcher
 
-ASTOS is what the machine boots into. It replaces the pre-boot setup page:
+STL is what the machine boots into. It replaces the pre-boot setup page:
 the desktop comes up on the ST's own monitor, every `psctrl.cfg` build is an
 icon on it, and launching one starts that build (the JIT emulator, or
 stboxmetal for an `engine metal` build) on the whole screen. When the build
-ends you are back at the ASTOS desktop.
+ends you are back at the STL desktop.
 
-ASTOS runs on the Pi with the 68k halted, like the setup page did. It runs no
+STL runs on the Pi with the 68k halted, like the setup page did. It runs no
 GEM or TOS programs itself: those only ever run inside a launched build.
 
 Branch `astos` (off `hybrid-stbox`, so `engine metal` builds work). This is
-**phase 0** of the design (`astos-design.md`, rev 5.2): boot into ASTOS,
+**phase 0** of the design (`astos-design.md`, rev 5.2): boot into STL,
 launch full screen, come back. Phase 1 is the Pi status monitor, phase 2 the
 file manager, then HDMI and windows.
 
 ## Building and starting
 
-`make` builds `astos` with the emulator and stboxmetal (`make astos` alone).
-`run-pistorm.sh` starts it whenever `./astos` exists, so with the
+`make` builds `stl` with the emulator and stboxmetal (`make stl` alone).
+`run-pistorm.sh` starts it whenever `./stl` exists, so with the
 `pistorm.service` autostart the machine boots straight into it:
 
     sudo systemctl restart pistorm          # or power the Atari on
@@ -26,10 +26,10 @@ By hand (stop the service first):
 
     sudo systemctl stop pistorm
     cd ~/pistorm-atari-jit
-    sudo sh run-pistorm.sh                  # ASTOS, then whatever it launches
-    sudo ./astos --config ../configs/psctrl.cfg   # ASTOS alone, one pass
+    sudo sh run-pistorm.sh                  # STL, then whatever it launches
+    sudo ./stl --config ../configs/psctrl.cfg   # STL alone, one pass
 
-`PISTORM_ASTOS=0 sh run-pistorm.sh` brings the old setup page back.
+`PISTORM_STL=0 sh run-pistorm.sh` brings the old setup page back.
 
 ## The screen
 
@@ -46,14 +46,14 @@ on a mono one, from the monitor sense line. Both use the same layout:
   *68000 8 MHz, real chips*), *Blitter* (real chip / emulated / none, or the
   machine's default), *IDE* and *ACSI* (off, or on with the first image and
   how many more), *Screen*.
-- **My Machine:** the real hardware, asked over the bus when ASTOS
+- **My Machine:** the real hardware, asked over the bus when STL
   starts (68k halted, nothing emulated): the machine (ST / STE / Mega ST /
   Mega STE) and its TOS, ST-RAM per bank, the blitter (real chip or none),
   the monitor and frame rate, IDE (the IDE status register answers or not),
   ACSI (a TEST UNIT READY to IDs 0-7 through the DMA chip; the IDs that
   answer are listed). The machine, banks, blitter and TOS come from the same
   probe that writes the `[native]` build.
-- **Taskbar:** the *ASTOS* start button, the PiStorm's CPLD firmware
+- **Taskbar:** the *STL* start button, the PiStorm's CPLD firmware
   (`FW 1.1b`), Pi temperature,
   date and clock. Click the temperature to switch Celsius / Fahrenheit, the
   date to switch day/month/year and month/day/year, the clock to switch
@@ -68,17 +68,17 @@ on a mono one, from the monitor sense line. Both use the same layout:
   is green and `UV` / `TEMP` red; the ST monitor keeps its four pens. A
   click shows the raw value and every condition, frequency capping and
   throttling included. Every change is printed to the console / journal.
-  ASTOS only reads it: the since-boot bits are never cleared.
-  `PISTORM_ASTOS_THROTTLED=0x50005` fakes a value, to see how it looks.
+  STL only reads it: the since-boot bits are never cleared.
+  `PISTORM_STL_THROTTLED=0x50005` fakes a value, to see how it looks.
 - **Start menu:** *New environment…*, *Files…*, *Pi status…*, *HDMI display* (on / off / only),
-  *Restart ASTOS*, *Exit to console*, *Shut down…*. The environments themselves are on the desktop.
+  *Restart STL*, *Exit to console*, *Shut down…*. The environments themselves are on the desktop.
 - **Right-click on an icon:** *Launch*, *Settings…*, *Duplicate…*,
   *Delete…*.
 
-**HDMI.** ASTOS shows the same desktop on HDMI, scaled, when any of these
+**HDMI.** STL shows the same desktop on HDMI, scaled, when any of these
 holds:
 - `hdmi_only` in `[psctrl]`, or the environment launched last has
-  `hdmi_only` - whoever watches only HDMI finds ASTOS there when the build
+  `hdmi_only` - whoever watches only HDMI finds STL there when the build
   ends;
 - the start menu's *HDMI display* is on (`[psctrl] hdmi on`; switches live);
 - no ST memory answers at all.
@@ -89,10 +89,10 @@ rows that changed are redrawn on the panel, so the pointer stays light.
 
 The ST's own keyboard and mouse, USB/Bluetooth keyboards and mice, and
 gamepads all work. Devices are picked up whenever they appear - a Bluetooth
-keyboard or mouse that connects after ASTOS has started, or wakes from its
+keyboard or mouse that connects after STL has started, or wakes from its
 sleep as a new device, a USB one plugged in later - and let go when they
 vanish. Each shows in the journal (`journalctl -u pistorm`) as
-`[ASTOS] input: + event5 "name" (bluetooth) mouse` / `- event5`.
+`[STL] input: + event5 "name" (bluetooth) mouse` / `- event5`.
 
 | | |
 |---|---|
@@ -106,14 +106,14 @@ vanish. Each shows in the journal (`journalctl -u pistorm`) as
 | F4, or *New environment…* | a new environment |
 | F5, or *Pi status…* | the Pi's status window |
 | F6, or *HDMI display* | HDMI on / off (the menu shows on, off, or *only* with `hdmi_only`) |
-| F7, or *ASTOS settings…* | ASTOS's own settings: what starts at power-on and after how long, the build floppies play on, the USB/Bluetooth mouse speed |
+| F7, or *STL settings…* | STL's own settings: what starts at power-on and after how long, the build floppies play on, the USB/Bluetooth mouse speed |
 | F10, or *Shut down…* | shut the Pi down, after a confirm |
-| wheel of a USB mouse on the Pi | scrolls what is under the pointer: a Files pane or place list, the settings list or a drop-down, the events log (three rows a notch). The ST's own mouse port has no wheel line, so a wheel on an adapter there cannot reach ASTOS; in a launched build a USB wheel gives Up/Down arrow keys, as an Eiffel does |
+| wheel of a USB mouse on the Pi | scrolls what is under the pointer: a Files pane or place list, the settings list or a drop-down, the events log (three rows a notch). The ST's own mouse port has no wheel line, so a wheel on an adapter there cannot reach STL; in a launched build a USB wheel gives Up/Down arrow keys, as an Eiffel does |
 | Help (F12 or PgUp on a PC keyboard) | screen dump → `../screendumps/screendumpN.png` beside the emulator, numbered on from its own (`$PISTORM_SCREENDUMP_DIR` if set); 640×400, the colours on screen |
 | Help during the start-up splash | safe mode |
 
 Inside a launched build, everything is as it was: Ctrl+Alt+Undo (Ctrl+Alt+End
-on a PC keyboard) ends it, and with ASTOS that means **back to ASTOS**, not to
+on a PC keyboard) ends it, and with STL that means **back to STL**, not to
 the setup page. So does the ST's reset button, APJ-OS's *Restart*, and a
 build that fails to start. Ctrl+Alt+Shift+Undo still shuts the Pi down.
 
@@ -137,15 +137,15 @@ taskbar) opens a window of live figures, refreshed once a second:
 The Pi 4 cannot measure its 5 V input: under-voltage is the firmware's flag.
 
 **Events** (E, Tab or the *Events…* button) lists what has happened, newest
-first, kept across reboots in `astos-events.log` beside psctrl.cfg (trimmed to
+first, kept across reboots in `stl-events.log` beside psctrl.cfg (trimmed to
 the last 200 lines past 1000):
-- each throttle condition starting and clearing while ASTOS runs; one that
+- each throttle condition starting and clearing while STL runs; one that
   happened while a build ran (its since-boot bit is new) is logged when
-  ASTOS comes back;
+  STL comes back;
 - kernel log lines that matter, read from `/dev/kmsg` - SD card errors and
   timeouts, filesystem errors and read-only remounts, the out-of-memory
   killer (naming the program), the kernel's own under-voltage message.
-  ASTOS remembers the last record it read (in /run), so what happened
+  STL remembers the last record it read (in /run), so what happened
   during a build is caught when it comes back;
 - how each environment ended (run-pistorm.sh records the exit code: normal,
   failed to start, crashed with a signal), launches, the ST's reset button,
@@ -183,7 +183,7 @@ with the blue bar is the active one; Copy and Move go from it to the other.
 | Esc, right-click, *Close* | back to the desktop |
 
 **Zip files open like folders.** Enter or double-click on a `.zip` (found
-by its `PK` start, whatever the name) unpacks it under `/tmp/astos-zip` and
+by its `PK` start, whatever the name) unpacks it under `/tmp/stl-zip` and
 shows it; the path line reads `/GAMES.ZIP > /`, and `..` (or Backspace) at
 its top goes back out, dropping the unpacked copy. Inside, everything reads
 as normal - view, open a disk image, copy or drag out, and double-click a
@@ -192,17 +192,17 @@ renamed, made or deleted in it. Stored and deflated entries are unpacked
 (up to 512 MB in all); encrypted, ZIP64 and other entries are left out and
 counted. A floppy played from a zip runs from the unpacked copy, so what a
 game writes to it is not kept - copy the disk out first for that. Copies
-left by an earlier ASTOS are cleared when Files first opens.
+left by an earlier STL are cleared when Files first opens.
 
 **Playing a floppy:** double-click a `.st` or `.msa` on the Pi (not one
 inside a disk image) and, after a Play/Cancel confirm, it boots in drive A
-of the build named by `[psctrl] astos_play_env`, else the first build with
+of the build named by `[psctrl] stl_play_env`, else the first build with
 `engine metal` (the real ST's own chips), else one picked from a list.
-psctrl.cfg is not changed: ASTOS writes `astos-play.cfg` beside it - a copy
-with an `[astos_play]` section, the build's keys with this disk as `fdd A:`
+psctrl.cfg is not changed: STL writes `stl-play.cfg` beside it - a copy
+with an `[stl_play]` section, the build's keys with this disk as `fdd A:`
 and its other disks after it (on metal, Ctrl+Alt+F2.. puts those in) - and
-run-pistorm.sh launches from that (the second line of /run/astos-launch).
-Ctrl+Alt+Undo comes back to ASTOS. Enter on a floppy still opens it as a
+run-pistorm.sh launches from that (the second line of /run/stl-launch).
+Ctrl+Alt+Undo comes back to STL. Enter on a floppy still opens it as a
 folder.
 
 **Looking at a file:** Enter or double-click on a file that is not a disk
@@ -214,7 +214,7 @@ image, or F3 on any file (an image too: F3 shows it in hex), opens a viewer:
 - **pictures**: Degas `.PI1/.PI2/.PI3`, Degas Elite `.PC1/.PC2/.PC3`,
   NEOchrome `.NEO`, on the whole screen. Medium resolution on a colour
   monitor and high resolution on a mono one are shown exactly, with the
-  picture's own palette (ASTOS's comes back after). Low resolution is
+  picture's own palette (STL's comes back after). Low resolution is
   doubled across and brought down to 4 colours (picked from the 16 by how much
   each is used); high resolution on colour folds each pair of rows into black,
   grey and white; colour on a mono monitor is dithered.
@@ -249,7 +249,7 @@ folder (the target gets a blue frame; the message line says where). The drop
 asks *Copy*, *Move* or *Cancel* (keys: Enter or C, M, Esc). Dropping
 anywhere else does nothing. Works into, out of and between disk images too.
 
-ASTOS runs as root: what it creates is handed to the owner of the folder it
+STL runs as root: what it creates is handed to the owner of the folder it
 lands in, so a share stays writable over Samba.
 
 **Disk images open like folders.** Enter (or double-click) on an image -
@@ -281,13 +281,13 @@ all work inside an image and between an image and the Pi or another image.
   Pi's filesystem, or the partition in an image); an image's partition list
   shows each partition's free space.
 
-While ASTOS is up no emulation is running, so an image is never written by
+While STL is up no emulation is running, so an image is never written by
 both at once.
 
 ## Settings
 
 *Settings…* (F2, or right-click an icon) opens the environment's settings
-window, drawn by ASTOS:
+window, drawn by STL:
 
 - **Category** is a drop-down list: Machine, Video, Sound, Input, Drives,
   Network, Tuning (Tab opens it, Left/Right steps through it).
@@ -325,42 +325,42 @@ Names follow the page's rule: lower case letters, digits, `-` and `_`.
 
 ## psctrl.cfg
 
-ASTOS reads the builds from `psctrl.cfg` and keeps its own keys in the
+STL reads the builds from `psctrl.cfg` and keeps its own keys in the
 `[psctrl]` block, so the file still works with the setup page on other
-branches. The page's `countdown` and `boot` are not used by ASTOS.
+branches. The page's `countdown` and `boot` are not used by STL.
 
 | key | |
 |---|---|
-| `astos_last` | the build launched last; ASTOS starts with it selected. Written by ASTOS |
-| `astos_autolaunch` + `astos_countdown` | launch this build (or `last`: the build used last) after N seconds, unless a key is pressed or the mouse moved or clicked. No keys: no auto-launch. Set from *ASTOS settings…* (F7) |
-| `hdmi` | `on`: show the ASTOS desktop on HDMI as well. Default off; the start menu's *HDMI display* sets it |
-| `hdmi_only` | ASTOS on HDMI, whatever `hdmi` says (also when the last environment has it) |
+| `stl_last` | the build launched last; STL starts with it selected. Written by STL |
+| `stl_autolaunch` + `stl_countdown` | launch this build (or `last`: the build used last) after N seconds, unless a key is pressed or the mouse moved or clicked. No keys: no auto-launch. Set from *STL settings…* (F7) |
+| `hdmi` | `on`: show the STL desktop on HDMI as well. Default off; the start menu's *HDMI display* sets it |
+| `hdmi_only` | STL on HDMI, whatever `hdmi` says (also when the last environment has it) |
 | `clock`, `date` | as for the page; clicking the taskbar's clock / date switches them |
 | `temp` | `c` (default) or `f`: the taskbar temperature; a click on it switches |
 | `places` | extra folders for *Files…*, comma separated |
-| `astos_play_env` | the build a double-clicked floppy plays on (default: the first `engine metal` build) |
-| `astos_mouse_speed` | USB/Bluetooth mouse speed in percent, 25-400 (default 100). The pointer also speeds up with fast movement (up to 3x); the ST's own mouse is 1:1 |
+| `stl_play_env` | the build a double-clicked floppy plays on (default: the first `engine metal` build) |
+| `stl_mouse_speed` | USB/Bluetooth mouse speed in percent, 25-400 (default 100). The pointer also speeds up with fast movement (up to 3x); the ST's own mouse is 1:1 |
 
-The emulator gained one switch for ASTOS: `--build <section>` boots that
+The emulator gained one switch for STL: `--build <section>` boots that
 build with no setup page (`run-pistorm.sh` passes it).
 
 ## Exit codes (run-pistorm.sh)
 
-| ASTOS exits | run-pistorm.sh |
+| STL exits | run-pistorm.sh |
 |---|---|
-| 44 | runs `./emulator --no-setup --build <the build in /run/astos-launch>`, then ASTOS again (43 from the build: shut down) |
-| 42 | ASTOS again (Restart, the ST's reset button, power lost - ASTOS waits for the power on the way up) |
+| 44 | runs `./emulator --no-setup --build <the build in /run/stl-launch>`, then STL again (43 from the build: shut down) |
+| 42 | STL again (Restart, the ST's reset button, power lost - STL waits for the power on the way up) |
 | 43 | shuts Linux down |
 | 0 | leaves you at the console |
-| anything else | ASTOS again; after 2 in a row with `--safe`; after 5 stops |
+| anything else | STL again; after 2 in a row with `--safe`; after 5 stops |
 
 **Safe mode** (`--safe`, Help at start-up, or two failures): no auto-launch,
 no HDMI mirror. Everything else works.
 
 ## Testing without the board
 
-    make astos-host
-    ./astos-host --config configs/psctrl.cfg.default --shot out.ppm [--mono] [--keys KEYS]
+    make stl-host
+    ./stl-host --config configs/psctrl.cfg.default --shot out.ppm [--mono] [--keys KEYS]
 
 draws the desktop into `out.ppm` (or `out.png`: a name ending .png gets a PNG) (as the ST monitor shows it, 640×400) after
 the keys: `r l u d` arrows, `e` Enter, `m` start menu, `x` Esc, `s` the shut
@@ -373,18 +373,18 @@ nothing installed beyond gcc.
 
 | file | |
 |---|---|
-| `platforms/astos/astos.c` | start-up, the desktop, the event loop, launching |
-| `platforms/astos/astos_gfx.c` | the 640×200 logical canvas, icons, packing onto the Shifter (medium planes / mono with rows doubled), the pointer, screenshots |
-| `platforms/astos/astos_input.c` | ST keyboard + IKBD relative mouse over the ACIA; USB keyboards, mice, pads |
-| `platforms/astos/astos_env.c` | builds from psctrl.cfg, details, the launch file |
-| `platforms/astos/astos_settings.c` | the settings window: category and value drop-down lists over the page's editor model |
-| `platforms/astos/astos_view.c` | the viewer: text, hex, Degas/NEO pictures on the whole screen |
-| `platforms/astos/astos_prefs.c` | the *ASTOS settings* window: start-up build and countdown, floppy build, mouse speed |
-| `platforms/astos/astos_zip.c` | unpacking a `.zip` (stored / deflate) for Files |
-| `platforms/astos/astos_fat.c` | FAT12/16/32 inside disk images: AHDI/ICD/XGM/MBR partitions, word-swapped images, long names |
-| `platforms/astos/astos_files.c` | the file manager: places, two panes, copy / move / rename / new folder / delete to `.trash` |
-| `platforms/astos/astos_sys.c` | Pi temperature, clock |
-| `platforms/astos/astos_host_stub.c` | the no-board stubs for `astos-host` |
+| `platforms/stl/stl.c` | start-up, the desktop, the event loop, launching |
+| `platforms/stl/stl_gfx.c` | the 640×200 logical canvas, icons, packing onto the Shifter (medium planes / mono with rows doubled), the pointer, screenshots |
+| `platforms/stl/stl_input.c` | ST keyboard + IKBD relative mouse over the ACIA; USB keyboards, mice, pads |
+| `platforms/stl/stl_env.c` | builds from psctrl.cfg, details, the launch file |
+| `platforms/stl/stl_settings.c` | the settings window: category and value drop-down lists over the page's editor model |
+| `platforms/stl/stl_view.c` | the viewer: text, hex, Degas/NEO pictures on the whole screen |
+| `platforms/stl/stl_prefs.c` | the *STL settings* window: start-up build and countdown, floppy build, mouse speed |
+| `platforms/stl/stl_zip.c` | unpacking a `.zip` (stored / deflate) for Files |
+| `platforms/stl/stl_fat.c` | FAT12/16/32 inside disk images: AHDI/ICD/XGM/MBR partitions, word-swapped images, long names |
+| `platforms/stl/stl_files.c` | the file manager: places, two panes, copy / move / rename / new folder / delete to `.trash` |
+| `platforms/stl/stl_sys.c` | Pi temperature, clock |
+| `platforms/stl/stl_host_stub.c` | the no-board stubs for `stl-host` |
 
 From the setup page it reuses `shifter_setup.c` (RAM probe, Shifter bring-up,
 changed-bytes-only flush), `setup_cfg.c`, the key maps in `setup_input.c`,

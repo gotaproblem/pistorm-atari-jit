@@ -35,7 +35,7 @@ static uint32_t palette[4] = { 0xFFEEEEEE, 0xFFCC0000, 0xFF00AA00,
 static uint8_t shown_[SS_SCREEN_BYTES];
 static int shown_ok;
 
-/* ASTOS draws with its own four pens (0xRRGGBB); the page keeps these.
+/* STL draws with its own four pens (0xRRGGBB); the page keeps these.
  * The border (pen 0 out to every edge) is repainted in the new paper. */
 static struct sh_tint tint[SH_MAX_TINT];
 static int ntint;

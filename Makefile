@@ -280,8 +280,8 @@ endif
 ifeq ($(shell pkg-config --exists libswresample && echo ok),)
 MISSING_DEPS += libswresample-dev
 endif
-# astos-host builds on any Linux with nothing installed: no check for it
-ifneq ($(MAKECMDGOALS),astos-host)
+# stl-host builds on any Linux with nothing installed: no check for it
+ifneq ($(MAKECMDGOALS),stl-host)
 ifneq ($(strip $(MISSING_DEPS)),)
 $(error Missing build dependencies: $(MISSING_DEPS)  ->  sudo apt install $(MISSING_DEPS))
 endif
@@ -376,12 +376,12 @@ HEAVY_OBJS = $(CPU_CPP:.cpp=.o) $(JIT_CPP:.cpp=.o)
 $(HEAVY_OBJS): OPT := $(HEAVY_OPT)
 
 DELETEFILES = $(COBJS) $(CPPOBJS) $(COBJS:%.o=%.d) $(CPPOBJS:%.o=%.d) \
-              $(TARGET) ataritest setupvtest astos astos-host .ffmpeg-choice
+              $(TARGET) ataritest setupvtest stl stl-host .ffmpeg-choice
 
 # -----------------------------------------------------------------
 # Rules
 # -----------------------------------------------------------------
-all: $(TARGET) ataritest stboxmetal astos
+all: $(TARGET) ataritest stboxmetal stl
 
 # WHY THE STAMP FILE. Which FFmpeg gets linked is decided by an rpath, and an
 # rpath is baked in at LINK time - but nothing in the object files changes when
@@ -494,28 +494,28 @@ stboxmetal: $(METAL_SRC) tools/beamtest/beamtest.c platforms/atari/stbox/stbox_m
 beamtest: tools/beamtest/beamtest.c platforms/atari/setup/shifter_setup.c gpio/ps_protocol.c gpio/bus_lock.c
 	$(CC) $^ -o $@ $(CFLAGS) -Iplatforms/atari/setup -lm
 
-# ASTOS, the front end the machine boots into (platforms/astos/, doc/ASTOS.md).
+# STL, the front end the machine boots into (platforms/stl/, doc/STL.md).
 # Built with `all`: run-pistorm.sh starts it in place of the setup page and
 # starts the build it picks. By hand: stop the service first, then
-# sudo ./astos --config ../configs/psctrl.cfg
-ASTOS_COMMON = platforms/astos/astos.c platforms/astos/astos_gfx.c \
-               platforms/astos/astos_env.c platforms/astos/astos_sys.c \
-               platforms/astos/astos_input.c platforms/astos/astos_settings.c \
-               platforms/astos/astos_status.c platforms/astos/astos_files.c platforms/astos/astos_fat.c platforms/astos/astos_view.c platforms/astos/astos_net.c platforms/astos/astos_prefs.c platforms/astos/astos_zip.c \
+# sudo ./stl --config ../configs/psctrl.cfg
+STL_COMMON = platforms/stl/stl.c platforms/stl/stl_gfx.c \
+               platforms/stl/stl_env.c platforms/stl/stl_sys.c \
+               platforms/stl/stl_input.c platforms/stl/stl_settings.c \
+               platforms/stl/stl_status.c platforms/stl/stl_files.c platforms/stl/stl_fat.c platforms/stl/stl_view.c platforms/stl/stl_net.c platforms/stl/stl_prefs.c platforms/stl/stl_zip.c \
                platforms/atari/setup/setup_cfg.c \
                platforms/atari/setup/setup_input.c platforms/atari/setup/shifter_setup.c \
                platforms/atari/setup/setup_page.c platforms/atari/setup/setup_enums.c
-ASTOS_SRC = $(ASTOS_COMMON) platforms/astos/astos_hw.c platforms/atari/setup/setup_hdmi.c \
+STL_SRC = $(STL_COMMON) platforms/stl/stl_hw.c platforms/atari/setup/setup_hdmi.c \
             platforms/atari/setup/native_probe.c gpio/ps_protocol.c gpio/bus_lock.c
-ASTOS_HDR = platforms/astos/astos.h platforms/astos/astos_input.h platforms/astos/astos_settings.h platforms/astos/astos_files.h platforms/astos/astos_fat.h platforms/astos/astos_view.h platforms/astos/astos_net.h platforms/astos/astos_prefs.h platforms/astos/astos_zip.h
-astos: $(ASTOS_SRC) $(ASTOS_HDR)
-	$(CC) $(ASTOS_SRC) -o $@ $(CFLAGS) -Iplatforms/atari/setup -Iplatforms/astos -ldrm -lz
+STL_HDR = platforms/stl/stl.h platforms/stl/stl_input.h platforms/stl/stl_settings.h platforms/stl/stl_files.h platforms/stl/stl_fat.h platforms/stl/stl_view.h platforms/stl/stl_net.h platforms/stl/stl_prefs.h platforms/stl/stl_zip.h
+stl: $(STL_SRC) $(STL_HDR)
+	$(CC) $(STL_SRC) -o $@ $(CFLAGS) -Iplatforms/atari/setup -Iplatforms/stl -ldrm -lz
 
 # The same desktop on any Linux, no board: draws to a .ppm for checking the
-# layout (./astos-host --config configs/psctrl.cfg.default --shot out.ppm).
-astos-host: $(ASTOS_COMMON) platforms/astos/astos_host_stub.c $(ASTOS_HDR)
-	$(CC) $(ASTOS_COMMON) platforms/astos/astos_host_stub.c -o $@ -O2 -Wall -Wextra -pthread \
-	      -I. -Igpio -Iplatforms/atari/setup -Iplatforms/astos -lz
+# layout (./stl-host --config configs/psctrl.cfg.default --shot out.ppm).
+stl-host: $(STL_COMMON) platforms/stl/stl_host_stub.c $(STL_HDR)
+	$(CC) $(STL_COMMON) platforms/stl/stl_host_stub.c -o $@ -O2 -Wall -Wextra -pthread \
+	      -I. -Igpio -Iplatforms/atari/setup -Iplatforms/stl -lz
 
 # GCC 14 ICEs in the second scheduling pass (sched-deps.cc add_dependence_1)
 # on ps_acia_kbd_rescue() with the cortex-a53 pipeline model, i.e. only on

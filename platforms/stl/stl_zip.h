@@ -1,8 +1,8 @@
 /*
- * astos_zip.h - unpacking a .zip for the file manager (see astos_zip.c).
+ * stl_zip.h - unpacking a .zip for the file manager (see stl_zip.c).
  */
-#ifndef ASTOS_ZIP_H
-#define ASTOS_ZIP_H
+#ifndef STL_ZIP_H
+#define STL_ZIP_H
 
 /* 1 if the file starts like a zip ("PK\3\4") */
 int zip_is(const char *path);

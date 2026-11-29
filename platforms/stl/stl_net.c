@@ -1,5 +1,5 @@
 /*
- * astos_net.c - see astos_net.h.
+ * stl_net.c - see stl_net.h.
  */
 #include <ctype.h>
 #include <errno.h>
@@ -17,14 +17,14 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "astos_net.h"
+#include "stl_net.h"
 #include "setup_cfg.h"
 
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 
 #define MAX_NET   16
-#define MNT_BASE  "/mnt/astos"
-#define CRED_DIR  "/etc/astos"
+#define MNT_BASE  "/mnt/stl"
+#define CRED_DIR  "/etc/stl"
 #define MOUNT_TIMEOUT_S 15
 
 static struct net_share share[MAX_NET];
@@ -217,7 +217,7 @@ static void *mount_thread(void *arg)
         }
     }
 done:
-    printf("[ASTOS] smb %s %s -> %s: %s\n", j->s.name, j->s.unc, j->s.mnt, ok ? "mounted" : why);
+    printf("[STL] smb %s %s -> %s: %s\n", j->s.name, j->s.unc, j->s.mnt, ok ? "mounted" : why);
     pthread_mutex_lock(&mu);
     busy[j->i] = 0;
     failed[j->i] = !ok;
@@ -362,7 +362,7 @@ int net_remove(const char *cfg_path, int i, char *why, int why_len)
     char cred[PATH_MAX];
     snprintf(cred, sizeof cred, CRED_DIR "/smb-%s.cred", s.name);
     unlink(cred);
-    printf("[ASTOS] smb %s removed\n", s.name);
+    printf("[STL] smb %s removed\n", s.name);
     net_load(cfg_path);
     return 0;
 }
