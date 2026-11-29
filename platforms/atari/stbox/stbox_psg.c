@@ -109,7 +109,13 @@ static void SDLCALL stbox_psg_feed(void *ud, SDL_AudioStream *stream,
     if (now < prev_now) g_render_t = 0;
     prev_now = now;
     uint64_t target = (now > g_lag_ns) ? now - g_lag_ns : 0;
-    if (g_render_t == 0 ||
+    /* A render clock past "now" itself (more than the lag ahead) plays
+     * every write the moment it arrives, bunched per callback - clicks
+     * instead of a tune. It happens when the clock stood still while we
+     * rendered: METAL's box clock is 0 through the start-up calibration
+     * and lock, and at 0.5% a callback the slew took minutes to win back
+     * the few hundred ms. Jump then, as for a gross desync. */
+    if (g_render_t == 0 || g_render_t > now ||
         (g_render_t > target ? g_render_t - target
                              : target - g_render_t) > 1000000000ull) {
         g_render_t = target;
