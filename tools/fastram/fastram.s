@@ -10,6 +10,12 @@
 | A size from 1 or 2 is clamped to what the emulator maps, when it can be
 | asked. OFF, 0, or no TT-RAM: nothing is added. If TOS already has Fast
 | RAM (EmuTOS finds it itself) nothing is added either.
+| When the emulator cannot be asked (no NatFeats: the metal engine, a real
+| machine) the size from 1 or 2 is only used if RAM answers at $01000000:
+| a 68000/68010 has 24 address lines, so there $01000000 is $000000 again
+| (adding it as Fast RAM let GEMDOS load programs over the system - the
+| metal engine's ST booted from a Falcon image died that way); a 68030
+| with nothing there gives a bus error.
 | Position independent: no relocation table.
 
 	.equ	BP_TLEN,0x0c
@@ -24,6 +30,8 @@
 	.equ	V_SSP,12
 	.equ	V_OLDILL,16
 	.equ	V_CLAMP,20
+	.equ	V_OLDBUS,24
+	.equ	V_PSP,28
 	.equ	JAR,32		| 64 slots
 	.equ	JARSLOTS,64
 	.equ	INFBUF,32+512
@@ -83,7 +91,12 @@ got_size:
 	move.l	a1,V_SRC(a6)
 	move.l	d0,V_SIZE(a6)
 	move.l	V_NF(a6),d1
-	bmi.s	1f			| cannot ask: trust the user
+	bpl.s	can_ask
+	bsr	probe_tt		| cannot ask: only if RAM is there
+	tst.l	d0
+	beq	no_mem
+	bra.s	1f
+can_ask:
 	tst.l	d1
 	beq	no_ttram		| emulator has none mapped
 	cmp.l	d1,d0
@@ -153,6 +166,8 @@ no_size:
 no_ttram:
 	lea	m_nottram(pc),a0
 	bra.s	msg_quit
+no_mem:	lea	m_nomem(pc),a0
+	bra.s	msg_quit
 is_off:	lea	m_off(pc),a0
 	bra.s	msg_quit
 already:
@@ -173,6 +188,47 @@ user_mode:
 	trap	#1			| stack - jmp (a1) ran off into it: 4 bombs)
 	addq.l	#6,sp
 	jmp	(a3)
+
+| ---- RAM at $01000000? d0 = 1 yes, 0 no (supervisor mode) ----
+| One long at $01001000 against $00001000: written, read back, and the low
+| copy checked - on 24 address lines both are the same RAM. A bus error
+| (nothing there) ends the test through our handler. Interrupts are off
+| while low RAM may hold the test pattern; both longs are put back.
+probe_tt:
+	move.w	sr,d5
+	or.w	#0x0700,sr
+	move.l	0x8,V_OLDBUS(a6)
+	lea	probe_berr(pc),a0
+	move.l	a0,0x8
+	move.l	sp,V_PSP(a6)
+	lea	0x1000.w,a1
+	movea.l	#TTBASE+0x1000,a2
+	move.l	(a1),d3			| low RAM, kept
+	move.l	(a2),d4			| may bus-error
+	move.l	#0x5A3C96E1,d1
+	move.l	d1,(a2)
+	cmp.l	(a2),d1
+	bne.s	probe_back
+	cmp.l	(a1),d1			| it went to low RAM: 24-bit wrap
+	beq.s	probe_back
+	not.l	d1
+	move.l	d1,(a2)
+	cmp.l	(a2),d1
+	bne.s	probe_back
+	move.l	d4,(a2)
+	moveq	#1,d0
+	bra.s	probe_end
+probe_back:
+	move.l	d3,(a1)			| low RAM as it was
+	moveq	#0,d0
+probe_end:
+	move.l	V_OLDBUS(a6),0x8
+	move.w	d5,sr
+	rts
+probe_berr:				| bus error: nothing at $01000000
+	move.l	V_PSP(a6),sp		| drop the frame (68000 or 68030 size)
+	moveq	#0,d0
+	bra.s	probe_end
 
 | ---- NatFeats: d0 = TT-RAM bytes, -1 when there are no NatFeats ----
 nf_ttram:
@@ -365,6 +421,7 @@ m_clamp:	.asciz	" (clamped to the emulator's TT-RAM)"
 m_crlf:		.asciz	"\r\n"
 m_nosize:	.asciz	"no size (no argument, no FASTRAM.INF, no NatFeats)\r\n"
 m_nottram:	.asciz	"the emulator has no TT-RAM (cfg ttram)\r\n"
+m_nomem:	.asciz	"no RAM answers at $01000000 (24-bit 68000, or none fitted) - nothing added\r\n"
 m_off:		.asciz	"off\r\n"
 m_already:	.asciz	"TOS already has Fast RAM - nothing added\r\n"
 m_fail:		.asciz	"Maddalt failed\r\n"

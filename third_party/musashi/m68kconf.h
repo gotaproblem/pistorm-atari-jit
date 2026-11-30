@@ -355,15 +355,17 @@ extern void stbox_pc_hook(unsigned int pc);
  * hardware-page access ($FF8000-$FFFFFF) made
  * by code running from RAM (a driver or program - not TOS in ROM, whose
  * polling would drown it) */
+/* weak: a build without the stbox core (the host benches) has none, and
+ * the hook is then a no-op */
 #ifdef __cplusplus
-extern "C" void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val);
+extern "C" void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val) __attribute__((weak));
 #else
-extern void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val);
+extern void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val) __attribute__((weak));
 #endif
 #define M68K_ACCESS_WATCHED(a)  ((((a) + 0x01000000u) & 0xFF000000u) > 0x01000000u || ((a) - 0x5A0u) < 12u || \
                                  ((a) - 0x980u) < 0x80u || (a) == 0x84u || \
                                  ((a) >= 0xFF000000u && ((a) & 0xFFFFFFu) < 0xFF8000u) || \
                                  (((a) & 0xFF8000u) == 0xFF8000u && (REG_PPC & 0xFFFFFFu) < 0xE00000u))
-#define M68K_ACCESS_WATCH(k, a, s, v) stbox_accw_log((k), (a), (s), (v))
+#define M68K_ACCESS_WATCH(k, a, s, v) do { if (stbox_accw_log) stbox_accw_log((k), (a), (s), (v)); } while (0)
 #define m68k_read_disassembler_16 stbox_dasm_r16
 #define m68k_read_disassembler_32 stbox_dasm_r32
