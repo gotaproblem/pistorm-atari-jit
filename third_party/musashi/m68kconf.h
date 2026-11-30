@@ -343,5 +343,16 @@ extern void stbox_pc_hook(unsigned int pc);
 #define M68K_INSTRUCTION_HOOK       M68K_OPT_SPECIFY_HANDLER
 #undef  M68K_INSTRUCTION_CALLBACK
 #define M68K_INSTRUCTION_CALLBACK(pc) stbox_pc_hook(pc)
+/* data accesses the box logs for diagnosis (stbox.c stbox_accw_log):
+ * any address with bits 24-31 set - a 68000 has no pins for them, the
+ * access lands on the low 16 MB - and the TOS fast-RAM variables
+ * ramtop/ramvalid ($5A4-$5AB) and the cookie jar pointer ($5A0) */
+#ifdef __cplusplus
+extern "C" void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val);
+#else
+extern void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val);
+#endif
+#define M68K_ACCESS_WATCHED(a)  (((a) & 0xFF000000u) || ((a) - 0x5A0u) < 12u)
+#define M68K_ACCESS_WATCH(k, a, s, v) stbox_accw_log((k), (a), (s), (v))
 #define m68k_read_disassembler_16 stbox_dasm_r16
 #define m68k_read_disassembler_32 stbox_dasm_r32

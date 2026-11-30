@@ -1816,6 +1816,22 @@ void stbox_pc_hook(unsigned int pc)
     }
 }
 
+/* the access watch (m68kconf.h M68K_ACCESS_WATCH): addresses with bits
+ * 24-31 set, the TOS fast-RAM variables, and every bus error ('B') -
+ * kept in a ring for the host to print (stboxmetal's reporter) */
+stbox_accw_t stbox_accw_ring[STBOX_ACCW_RING];
+volatile unsigned stbox_accw_n;
+void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val)
+{
+    const unsigned n = stbox_accw_n;
+    stbox_accw_t *e = &stbox_accw_ring[n & (STBOX_ACCW_RING - 1)];
+    e->pc = m68k_get_reg(NULL, M68K_REG_PPC);
+    e->addr = addr; e->val = val; e->size = (uint8_t)size; e->kind = (char)kind;
+    e->frame = stbox_shared.frame;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    stbox_accw_n = n + 1;
+}
+
 static int g_berr_nest;              /* inside bus-error processing    */
 static volatile int g_halted;        /* 0 run, 1 halted, 2 unreported  */
 stbox_halt_info_t stbox_halt_info;   /* forensics for the halt report  */
@@ -1832,6 +1848,7 @@ static void stbox_buserr(uint32_t addr)
         g_halted = 2;                /* render thread reports it once */
         return;
     }
+    stbox_accw_log('B', addr, 0, 0);
     stbox_halt_info.fault1 = addr;   /* the fault that started it all */
     g_berr_nest = 1;
     m68k_pulse_bus_error();

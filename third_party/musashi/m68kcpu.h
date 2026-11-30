@@ -1185,6 +1185,13 @@ static inline uint m68ki_read_8_fc(uint address, uint fc)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address)) {
+		uint v = m68k_read_memory_8(ADDRESS_68K(address));
+		M68K_ACCESS_WATCH('r', address, 1, v);
+		return v;
+	}
+#endif
 	return m68k_read_memory_8(ADDRESS_68K(address));
 }
 static inline uint m68ki_read_16_fc(uint address, uint fc)
@@ -1198,6 +1205,13 @@ static inline uint m68ki_read_16_fc(uint address, uint fc)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address)) {
+		uint v = m68k_read_memory_16(ADDRESS_68K(address));
+		M68K_ACCESS_WATCH('r', address, 2, v);
+		return v;
+	}
+#endif
 	return m68k_read_memory_16(ADDRESS_68K(address));
 }
 static inline uint m68ki_read_32_fc(uint address, uint fc)
@@ -1211,6 +1225,13 @@ static inline uint m68ki_read_32_fc(uint address, uint fc)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address)) {
+		uint v = m68k_read_memory_32(ADDRESS_68K(address));
+		M68K_ACCESS_WATCH('r', address, 4, v);
+		return v;
+	}
+#endif
 	return m68k_read_memory_32(ADDRESS_68K(address));
 }
 
@@ -1224,6 +1245,10 @@ static inline void m68ki_write_8_fc(uint address, uint fc, uint value)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address))
+		M68K_ACCESS_WATCH('w', address, 1, value);
+#endif
 	m68k_write_memory_8(ADDRESS_68K(address), value);
 }
 static inline void m68ki_write_16_fc(uint address, uint fc, uint value)
@@ -1237,6 +1262,10 @@ static inline void m68ki_write_16_fc(uint address, uint fc, uint value)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address))
+		M68K_ACCESS_WATCH('w', address, 2, value);
+#endif
 	m68k_write_memory_16(ADDRESS_68K(address), value);
 }
 static inline void m68ki_write_32_fc(uint address, uint fc, uint value)
@@ -1250,6 +1279,10 @@ static inline void m68ki_write_32_fc(uint address, uint fc, uint value)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address))
+		M68K_ACCESS_WATCH('w', address, 4, value);
+#endif
 	m68k_write_memory_32(ADDRESS_68K(address), value);
 }
 

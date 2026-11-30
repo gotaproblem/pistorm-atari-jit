@@ -263,6 +263,11 @@ extern volatile unsigned stbox_trace_count;
 extern volatile uint32_t stbox_trace_first_ppc, stbox_trace_first_pc, stbox_trace_vec;
 extern volatile uint32_t stbox_trace_first_sp, stbox_trace_first_a0, stbox_trace_first_sr;
 extern volatile uint32_t stbox_trace_first_stack[6];
+typedef struct { uint32_t pc, addr, val, frame; uint8_t size; char kind; } stbox_accw_t;
+#define STBOX_ACCW_RING 4096
+extern stbox_accw_t stbox_accw_ring[STBOX_ACCW_RING];
+extern volatile unsigned stbox_accw_n;    /* entries written so far  */
+void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val);
 #define STBOX_PC_RING 65536
 extern uint32_t stbox_pc_ring[STBOX_PC_RING];
 typedef struct { uint32_t addr, val, pc; } stbox_watch_ev;
