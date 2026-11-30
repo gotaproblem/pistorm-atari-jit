@@ -841,8 +841,16 @@ void IDE_write8(struct ide_controller *c, uint8_t r, uint8_t v)
       ide_fault(d, "command written while busy");
       return;
     }
-    /* Not clear this is the right emulation */
-    if (d->present == 0 && r != IDE_lba_top) {
+    /* ATA: the command block registers are written to BOTH devices,
+     * whichever is selected - so a driver may load the address and count
+     * and then select the drive (HDDRIVER does: SECNUM/CYL with the absent
+     * slave selected, then DEVHEAD E0, then READ). Only the command and
+     * data registers belong to the drive that is there. Dropping every
+     * write while an absent drive was selected left the previous command's
+     * address in place: with one IDE image, HDDRIVER read the partition's
+     * boot sector where it asked for the root directory, and drive C
+     * showed empty. */
+    if (d->present == 0 && (r == IDE_data || r == IDE_command_w)) {
       ide_fault(d, "not present");
       return;
     }
@@ -854,11 +862,13 @@ void IDE_write8(struct ide_controller *c, uint8_t r, uint8_t v)
     case IDE_data:
       ide_data_out(d, v, 1);
       break;
-    case IDE_feature_w:
-      t->feature = v;
+    case IDE_feature_w:                   /* both devices latch it -  */
+      for (int i = 0; i < 2; i++)         /* not one mid-command      */
+        if (!(c->drive[i].taskfile.status & ST_BSY)) c->drive[i].taskfile.feature = v;
       break;
     case IDE_sec_count:
-      t->count = v;
+      for (int i = 0; i < 2; i++)
+        if (!(c->drive[i].taskfile.status & ST_BSY)) c->drive[i].taskfile.count = v;
       break;
     case IDE_lba_low:
       c->lba1 = v;
