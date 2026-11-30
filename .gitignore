@@ -65,3 +65,4 @@ stbox-diag-*
 platforms/atari/stbox/stbox_metal_diskload.inc
 /stl
 /stl-host
+/obj/

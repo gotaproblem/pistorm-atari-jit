@@ -487,10 +487,23 @@ METAL_SRC = platforms/atari/stbox/stbox_metal.c platforms/atari/stbox/stbox.c \
             platforms/atari/audio/dmasnd_hdmi.c platforms/atari/audio/emu2149.c
 platforms/atari/stbox/stbox_metal_diskload.inc: platforms/atari/stbox/stbox_host.c
 	awk '/^static FILE \*fopen_ci/,/^int stbox_disk_insert_path/' $< | sed '$$d' > $@
-stboxmetal: $(METAL_SRC) tools/beamtest/beamtest.c platforms/atari/stbox/stbox_metal_diskload.inc
-	$(CC) $(METAL_SRC) -o $@ $(CFLAGS) -I. -Iplatforms/atari/setup -Iplatforms/atari \
-	      -Iplatforms/atari/stbox -Ithird_party/musashi -Ithird_party/musashi/softfloat \
-	      -DPISTORM_REAL_SDL3 $(SDL3_CFLAGS) -lm -ldrm $(SDL3_LIBS) -lmpg123 -ldl -lpthread
+# stboxmetal and stl are built from object files of their own (obj/metal,
+# obj/stl - their flags differ from the emulator's), with dependency files:
+# a change recompiles only what it touches. They were one compiler run over
+# every source, so any change recompiled all of it at -O3 - Musashi's 36,000
+# line m68kops.c included - every time.
+METAL_CFLAGS = -I. -Iplatforms/atari/setup -Iplatforms/atari -Iplatforms/atari/stbox \
+               -Ithird_party/musashi -Ithird_party/musashi/softfloat \
+               -DPISTORM_REAL_SDL3 $(SDL3_CFLAGS)
+METAL_OBJ = $(METAL_SRC:%.c=obj/metal/%.o)
+obj/metal/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(METAL_CFLAGS) -MMD -MP -c -o $@ $<
+obj/metal/gpio/ps_protocol.o: CFLAGS += -fno-schedule-insns2
+# generated, and #included by stbox_metal.c: made before it compiles
+obj/metal/platforms/atari/stbox/stbox_metal.o: platforms/atari/stbox/stbox_metal_diskload.inc
+stboxmetal: $(METAL_OBJ)
+	$(CC) $(METAL_OBJ) -o $@ $(CFLAGS) -lm -ldrm $(SDL3_LIBS) -lmpg123 -ldl -lpthread
 
 # Hybrid STBOX go/no-go: can timed writes hit the real beam to one bus slot?
 # Not part of `all`: stop the emulator first, then sudo ./beamtest.
@@ -511,8 +524,13 @@ STL_COMMON = platforms/stl/stl.c platforms/stl/stl_gfx.c \
 STL_SRC = $(STL_COMMON) platforms/stl/stl_hw.c platforms/atari/setup/setup_hdmi.c \
             platforms/atari/setup/native_probe.c gpio/ps_protocol.c gpio/bus_lock.c
 STL_HDR = platforms/stl/stl.h platforms/stl/stl_input.h platforms/stl/stl_settings.h platforms/stl/stl_files.h platforms/stl/stl_fat.h platforms/stl/stl_view.h platforms/stl/stl_net.h platforms/stl/stl_prefs.h platforms/stl/stl_zip.h
-stl: $(STL_SRC) $(STL_HDR)
-	$(CC) $(STL_SRC) -o $@ $(CFLAGS) -Iplatforms/atari/setup -Iplatforms/stl -ldrm -lz
+STL_OBJ = $(STL_SRC:%.c=obj/stl/%.o)
+obj/stl/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Iplatforms/atari/setup -Iplatforms/stl -MMD -MP -c -o $@ $<
+obj/stl/gpio/ps_protocol.o: CFLAGS += -fno-schedule-insns2
+stl: $(STL_OBJ)
+	$(CC) $(STL_OBJ) -o $@ $(CFLAGS) -ldrm -lz
 
 # The same desktop on any Linux, no board: draws to a .ppm for checking the
 # layout (./stl-host --config configs/psctrl.cfg.default --shot out.ppm).
@@ -533,6 +551,7 @@ gpio/ps_protocol.o: CFLAGS += -fno-schedule-insns2
 
 clean:
 	rm -f $(DELETEFILES)
+	rm -rf obj
 
 # Fetch (or, failing that, build) the V4L2-Request FFmpeg into ./ffmpeg, which
 # is what gives the Pi 4 hardware HEVC. Deliberately NOT a dependency of `all`:
@@ -558,4 +577,4 @@ ffmpeg-status:
 
 .PHONY: all clean ffmpeg-status
 
--include $(COBJS:%.o=%.d) $(CPPOBJS:%.o=%.d)
+-include $(COBJS:%.o=%.d) $(CPPOBJS:%.o=%.d) $(METAL_OBJ:%.o=%.d) $(STL_OBJ:%.o=%.d)
