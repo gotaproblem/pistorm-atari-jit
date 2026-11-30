@@ -1821,8 +1821,10 @@ void stbox_pc_hook(unsigned int pc)
  * kept in a ring for the host to print (stboxmetal's reporter) */
 stbox_accw_t stbox_accw_ring[STBOX_ACCW_RING];
 volatile unsigned stbox_accw_n;
+int stbox_accw_on;                   /* off unless the host turns it on */
 void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val)
 {
+    if (!stbox_accw_on) return;
     const unsigned n = stbox_accw_n;
     const uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC);
     /* the same access again (a polling loop): counted on the entry */

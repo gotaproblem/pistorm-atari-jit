@@ -1813,6 +1813,10 @@ int main(int argc, char **argv)
     if (g_fastboot) m_fastboot(rom, (int)rsz);
     m_disks_on();
 
+    {   /* PISTORM_STBOX_WATCH=1: the box's access watch, as [WATCH] lines */
+        const char *w = getenv("PISTORM_STBOX_WATCH");
+        stbox_accw_on = w && *w && *w != '0';
+    }
     m_audio_start();                           /* before the bus pins us */
     if (bt_init("stboxmetal", core)) return 1;
     ps_get_firmware_revision();                /* ps_st_reset_pin needs it */

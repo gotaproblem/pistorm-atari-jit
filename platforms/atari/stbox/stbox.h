@@ -267,6 +267,7 @@ typedef struct { uint32_t pc, addr, val, frame, rep; uint8_t size; char kind; } 
 #define STBOX_ACCW_RING 16384
 extern stbox_accw_t stbox_accw_ring[STBOX_ACCW_RING];
 extern volatile unsigned stbox_accw_n;    /* entries written so far  */
+extern int stbox_accw_on;                 /* 0: nothing is logged    */
 void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val);
 #define STBOX_PC_RING 65536
 extern uint32_t stbox_pc_ring[STBOX_PC_RING];
