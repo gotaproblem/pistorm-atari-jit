@@ -487,19 +487,20 @@ METAL_SRC = platforms/atari/stbox/stbox_metal.c platforms/atari/stbox/stbox.c \
             platforms/atari/audio/dmasnd_hdmi.c platforms/atari/audio/emu2149.c
 platforms/atari/stbox/stbox_metal_diskload.inc: platforms/atari/stbox/stbox_host.c
 	awk '/^static FILE \*fopen_ci/,/^int stbox_disk_insert_path/' $< | sed '$$d' > $@
-# stboxmetal and stl are built from object files of their own (obj/metal,
-# obj/stl - their flags differ from the emulator's), with dependency files:
-# a change recompiles only what it touches. They were one compiler run over
-# every source, so any change recompiled all of it at -O3 - Musashi's 36,000
-# line m68kops.c included - every time.
+# stboxmetal and stl link the emulator's own object files for the sources
+# they share with it (Musashi, stbox, IDE, setup, gpio...): those compile to
+# the same code either way - the extra -I paths and -DPISTORM_REAL_SDL3 change
+# nothing there (the SDL3 units already get it in the emulator's rules) - so
+# each is compiled once, not once per binary. Only their own sources
+# (stbox_metal.c, platforms/stl/) go to obj/metal and obj/stl.
 METAL_CFLAGS = -I. -Iplatforms/atari/setup -Iplatforms/atari -Iplatforms/atari/stbox \
                -Ithird_party/musashi -Ithird_party/musashi/softfloat \
                -DPISTORM_REAL_SDL3 $(SDL3_CFLAGS)
-METAL_OBJ = $(METAL_SRC:%.c=obj/metal/%.o)
+METAL_OWN = platforms/atari/stbox/stbox_metal.c
+METAL_OBJ = $(METAL_OWN:%.c=obj/metal/%.o) $(patsubst %.c,%.o,$(filter-out $(METAL_OWN),$(METAL_SRC)))
 obj/metal/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(METAL_CFLAGS) -MMD -MP -c -o $@ $<
-obj/metal/gpio/ps_protocol.o: CFLAGS += -fno-schedule-insns2
 # generated, and #included by stbox_metal.c: made before it compiles
 obj/metal/platforms/atari/stbox/stbox_metal.o: platforms/atari/stbox/stbox_metal_diskload.inc
 stboxmetal: $(METAL_OBJ)
@@ -524,11 +525,11 @@ STL_COMMON = platforms/stl/stl.c platforms/stl/stl_gfx.c \
 STL_SRC = $(STL_COMMON) platforms/stl/stl_hw.c platforms/atari/setup/setup_hdmi.c \
             platforms/atari/setup/native_probe.c gpio/ps_protocol.c gpio/bus_lock.c
 STL_HDR = platforms/stl/stl.h platforms/stl/stl_input.h platforms/stl/stl_settings.h platforms/stl/stl_files.h platforms/stl/stl_fat.h platforms/stl/stl_view.h platforms/stl/stl_net.h platforms/stl/stl_prefs.h platforms/stl/stl_zip.h
-STL_OBJ = $(STL_SRC:%.c=obj/stl/%.o)
+STL_OWN = $(filter platforms/stl/%,$(STL_SRC))
+STL_OBJ = $(STL_OWN:%.c=obj/stl/%.o) $(patsubst %.c,%.o,$(filter-out $(STL_OWN),$(STL_SRC)))
 obj/stl/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Iplatforms/atari/setup -Iplatforms/stl -MMD -MP -c -o $@ $<
-obj/stl/gpio/ps_protocol.o: CFLAGS += -fno-schedule-insns2
 stl: $(STL_OBJ)
 	$(CC) $(STL_OBJ) -o $@ $(CFLAGS) -ldrm -lz
 
