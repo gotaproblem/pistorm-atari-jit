@@ -1824,7 +1824,10 @@ volatile unsigned stbox_accw_n;
 void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val)
 {
     const unsigned n = stbox_accw_n;
-    stbox_accw_t *e = &stbox_accw_ring[n & (STBOX_ACCW_RING - 1)];
+    /* the FIRST entries are kept, not the latest: a memory probe's start
+     * shows how it works, and a long one would push it out */
+    if (n >= STBOX_ACCW_RING) { stbox_accw_n = n + 1; return; }
+    stbox_accw_t *e = &stbox_accw_ring[n];
     e->pc = m68k_get_reg(NULL, M68K_REG_PPC);
     e->addr = addr; e->val = val; e->size = (uint8_t)size; e->kind = (char)kind;
     e->frame = stbox_shared.frame;

@@ -955,28 +955,25 @@ static const char *m_reg(uint32_t a)
  * 24-31 set, the TOS fast-RAM variables ($5A0-$5AB) and every bus error,
  * printed as [WATCH] lines - at most 3000 in all, so a guest that faults
  * in a loop does not flood the console */
-static unsigned watch_seen, watch_printed;
+static unsigned watch_seen, watch_printed, watch_said_over;
 static void watch_print(void)
 {
     const unsigned n = stbox_accw_n;
-    if (n - watch_seen > STBOX_ACCW_RING) {
-        printf("[WATCH] %u entries lost (ring full)\n", n - watch_seen - STBOX_ACCW_RING);
-        watch_seen = n - STBOX_ACCW_RING;
-    }
-    for (; watch_seen != n; watch_seen++) {
-        if (watch_printed >= 3000) { watch_seen = n; break; }
-        const stbox_accw_t e = stbox_accw_ring[watch_seen & (STBOX_ACCW_RING - 1)];
+    const unsigned kept = n < STBOX_ACCW_RING ? n : STBOX_ACCW_RING;
+    for (; watch_seen < kept && watch_printed < 3000; watch_seen++, watch_printed++) {
+        const stbox_accw_t e = stbox_accw_ring[watch_seen];
         if (e.kind == 'B')
             printf("[WATCH] f%u pc $%06X bus error at $%06X\n", e.frame, e.pc, e.addr);
         else
             printf("[WATCH] f%u pc $%06X %s.%c $%08X = $%0*X\n", e.frame, e.pc,
                    e.kind == 'w' ? "write" : "read ", "?bw?l"[e.size <= 4 ? e.size : 0],
                    e.addr, e.size * 2, e.val);
-        watch_printed++;
     }
-    if (watch_printed >= 3000) {
-        static int said;
-        if (!said) { printf("[WATCH] 3000 lines printed - the rest are not\n"); said = 1; }
+    /* the count of what was not kept or not printed, as it grows */
+    const unsigned over = n - watch_printed;
+    if ((watch_printed >= 3000 || n > STBOX_ACCW_RING) && over != watch_said_over) {
+        printf("[WATCH] %u entries in all, %u printed\n", n, watch_printed);
+        watch_said_over = over;
     }
 }
 
@@ -2210,6 +2207,7 @@ int main(int argc, char **argv)
 
     g_report_stop = 1; g_pad_stop = 1; g_hdmi_stop = 1;
     pthread_join(rep, NULL);
+    watch_print();                     /* what came after the last report */
     pthread_join(padt, NULL);
     if (g_hdmi) pthread_join(hdmit, NULL);
     stbox_metal_hw = NULL; stbox_metal_line = NULL; stbox_metal_ikbd = NULL;
