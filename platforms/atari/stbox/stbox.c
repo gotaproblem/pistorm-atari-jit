@@ -1822,20 +1822,59 @@ void stbox_pc_hook(unsigned int pc)
 stbox_accw_t stbox_accw_ring[STBOX_ACCW_RING];
 volatile unsigned stbox_accw_n;
 int stbox_accw_on;                   /* off unless the host turns it on */
+static uint32_t accw_rd32(uint32_t a)            /* guest RAM, no side effects */
+{
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++) {
+        int ok; const uint32_t m = ram_map((a + (uint32_t)i) & 0xFFFFFF, &ok);
+        v = (v << 8) | (ok == 1 ? g_ram[m] : 0);
+    }
+    return v;
+}
+/* a polling loop that changes value each time (a timer read) is one PC:
+ * past this many entries a PC is only counted - every other code site
+ * still gets its lines */
+#define ACCW_PER_PC 24
+static uint32_t accw_pc_key[4096];
+static uint16_t accw_pc_cnt[4096];
+static int accw_pc_full(uint32_t pc)
+{
+    unsigned h = (pc * 2654435761u) >> 20;
+    for (int i = 0; i < 4096; i++, h = (h + 1) & 4095) {
+        if (accw_pc_key[h] == pc + 1) return ++accw_pc_cnt[h] > ACCW_PER_PC;
+        if (!accw_pc_key[h]) { accw_pc_key[h] = pc + 1; accw_pc_cnt[h] = 1; return 0; }
+    }
+    return 0;
+}
+volatile unsigned stbox_accw_total;          /* every entry, kept or not */
 void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val)
 {
     if (!stbox_accw_on) return;
-    const unsigned n = stbox_accw_n;
     const uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC);
+    /* the trap #1 vector read: a GEMDOS call. Only Maddalt ($14) is kept,
+     * as kind 'T' (address = its start, value = its size): who adds alt
+     * RAM, from where. The 68000 has stacked SR and PC on the SSP; the
+     * arguments are on the caller's stack (SSP+6 if it was in supervisor
+     * mode, else the USP). */
+    if (addr == 0x84 && kind == 'r') {
+        const uint32_t ssp = m68k_get_reg(NULL, M68K_REG_ISP) & 0xFFFFFF;
+        const uint32_t sr = accw_rd32(ssp) >> 16;
+        const uint32_t args = (sr & 0x2000) ? ssp + 6 : (m68k_get_reg(NULL, M68K_REG_USP) & 0xFFFFFF);
+        if ((accw_rd32(args) >> 16) != 0x14) return;
+        kind = 'T'; addr = accw_rd32(args + 2); val = accw_rd32(args + 6); size = 4;
+    }
+    stbox_accw_total++;
+    const unsigned n = stbox_accw_n;               /* entries kept */
     /* the same access again (a polling loop): counted on the entry */
-    if (n && n <= STBOX_ACCW_RING) {
+    if (n) {
         stbox_accw_t *p = &stbox_accw_ring[n - 1];
         if (p->pc == pc && p->addr == addr && p->val == val &&
             p->size == (uint8_t)size && p->kind == (char)kind) { p->rep++; return; }
     }
+    if (kind != 'B' && kind != 'T' && accw_pc_full(pc)) return;   /* counted only */
     /* the FIRST entries are kept, not the latest: a memory probe's start
      * shows how it works, and a long one would push it out */
-    if (n >= STBOX_ACCW_RING) { stbox_accw_n = n + 1; return; }
+    if (n >= STBOX_ACCW_RING) return;
     stbox_accw_t *e = &stbox_accw_ring[n];
     e->pc = pc;
     e->addr = addr; e->val = val; e->size = (uint8_t)size; e->kind = (char)kind;

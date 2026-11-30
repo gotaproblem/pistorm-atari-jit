@@ -961,24 +961,27 @@ static const char *m_reg(uint32_t a)
 static unsigned watch_seen, watch_printed, watch_said_over;
 static void watch_print_n(int all)
 {
-    const unsigned n = stbox_accw_n;
-    unsigned kept = n < STBOX_ACCW_RING ? n : STBOX_ACCW_RING;
-    if (!all && kept && kept == n) kept--;
-    for (; watch_seen < kept && watch_printed < 4000; watch_seen++, watch_printed++) {
+    unsigned kept = stbox_accw_n;
+    const unsigned total = stbox_accw_total;
+    if (!all && kept) kept--;                  /* the newest may still count */
+    for (; watch_seen < kept && watch_printed < 12000; watch_seen++, watch_printed++) {
         const stbox_accw_t e = stbox_accw_ring[watch_seen];
         char x[24] = "";
         if (e.rep > 1) snprintf(x, sizeof x, "  (x%u)", e.rep);
         if (e.kind == 'B')
             printf("[WATCH] f%u pc $%06X bus error at $%06X%s\n", e.frame, e.pc, e.addr, x);
+        else if (e.kind == 'T')
+            printf("[WATCH] f%u pc $%06X GEMDOS Maddalt($%08X, %u bytes = %u MB)%s\n", e.frame, e.pc,
+                   e.addr, e.val, e.val >> 20, x);
         else
             printf("[WATCH] f%u pc $%06X %s.%c $%08X = $%0*X%s\n", e.frame, e.pc,
                    e.kind == 'w' ? "write" : "read ", "?bw?l"[e.size <= 4 ? e.size : 0],
                    e.addr, e.size * 2, e.val, x);
     }
-    const unsigned over = n - watch_seen;
-    if ((watch_printed >= 4000 || n > STBOX_ACCW_RING) && over != watch_said_over) {
-        printf("[WATCH] %u entries in all, %u kept, %u printed\n", n, n < STBOX_ACCW_RING ? n : STBOX_ACCW_RING, watch_printed);
-        watch_said_over = over;
+    if (all && total != watch_said_over) {
+        printf("[WATCH] %u accesses seen, %u kept (a code site past %d is counted only), %u lines printed\n",
+               total, stbox_accw_n, 24, watch_printed);
+        watch_said_over = total;
     }
 }
 static void watch_print(void) { watch_print_n(0); }
