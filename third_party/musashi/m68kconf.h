@@ -348,7 +348,9 @@ extern void stbox_pc_hook(unsigned int pc);
  * access lands on the low 16 MB - except $FFxxxxxx, which is every
  * absolute-short hardware access ($FFFF8800 etc.) TOS makes; and the TOS
  * fast-RAM variables ramtop/ramvalid ($5A4-$5AB) and the cookie jar
- * pointer ($5A0); and every hardware-page access ($FF8000-$FFFFFF) made
+ * pointer ($5A0), and the cookie jar itself where TOS 2.06 puts it on an
+ * ST ($980-$B7F: _CPU, _MCH ... as written and as read); and every
+ * hardware-page access ($FF8000-$FFFFFF) made
  * by code running from RAM (a driver or program - not TOS in ROM, whose
  * polling would drown it) */
 #ifdef __cplusplus
@@ -357,6 +359,7 @@ extern "C" void stbox_accw_log(int kind, unsigned int addr, int size, unsigned i
 extern void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val);
 #endif
 #define M68K_ACCESS_WATCHED(a)  ((((a) + 0x01000000u) & 0xFF000000u) > 0x01000000u || ((a) - 0x5A0u) < 12u || \
+                                 ((a) - 0x980u) < 0x200u || \
                                  (((a) & 0xFF8000u) == 0xFF8000u && (REG_PPC & 0xFFFFFFu) < 0xE00000u))
 #define M68K_ACCESS_WATCH(k, a, s, v) stbox_accw_log((k), (a), (s), (v))
 #define m68k_read_disassembler_16 stbox_dasm_r16
