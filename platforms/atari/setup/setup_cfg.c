@@ -154,14 +154,17 @@ int sc_get_int(const struct sc_cfg *c, const char *sec, const char *key, int dfl
 }
 
 /* index one past the last line of a section, or -1 if there is no such
- * section; trailing blank lines stay below the insertion point */
+ * section. Past its last key (or its header): trailing blank lines AND
+ * trailing comments stay below the insertion point - a comment block at
+ * the end of a section is the next section's heading, and a key added
+ * after it read as belonging to that next section. */
 static int section_end(const struct sc_cfg *c, const char *sec)
 {
     char s[SC_SEC_LEN];
     snprintf(s, sizeof s, "%s", sec); lower(s);
     int last = -1;
     for (int i = 0; i < c->n; i++)
-        if (!strcmp(c->line[i].sec, s) && c->line[i].text[0])
+        if (!strcmp(c->line[i].sec, s) && (c->line[i].key[0] || c->line[i].text[0] == '['))
             last = i;
     return last < 0 ? -1 : last + 1;
 }
