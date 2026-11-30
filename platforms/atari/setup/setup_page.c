@@ -528,6 +528,9 @@ static int usable(const struct row *r)
     return 1;
 }
 
+static int metal_fixed(const struct sc_cfg *c, const char *sec, const char *key);
+static const char *metal_why(const char *key);
+
 /* step the cursor, skipping rows that cannot be used; stays put at the ends */
 static void move_sel(struct state *st, int dir)
 {
@@ -816,6 +819,8 @@ static void build_drive_rows(struct state *st)
         r->slot = i;
     }
     drow(st, ROW_LABEL, "hostfs", 0, 1, DRIVE_SLOTS + 2, "");
+    /* stboxmetal has no host folders: greyed, the lines stay */
+    const char *no_hostfs = metal_fixed(&st->cfg, st->sec, "hostfs") ? metal_why("hostfs") : NULL;
     int line = DRIVE_SLOTS + 3, room = SS_ROWS - ROW_LIST - FOOTER;
     for (int i = 0; i < ns && line < room; i++, line++) {
         const char *v = sc_get_n(&st->cfg, st->sec, "hostfs", i);
@@ -823,9 +828,12 @@ static void build_drive_rows(struct state *st)
         snprintf(lab, sizeof lab, "%c:", v && *v ? (char)toupper((unsigned char)*v) : '?');
         r = drow(st, ROW_SLOT, "hostfs", i, 1, line, lab);
         r->ticked = 1;
+        r->why = no_hostfs;
     }
-    if (line < room)
-        drow(st, ROW_ADD, "hostfs", ns, 1, line, "+");
+    if (line < room) {
+        r = drow(st, ROW_ADD, "hostfs", ns, 1, line, "+");
+        r->why = no_hostfs;
+    }
     st->row[st->nrow].kind = ROW_SAVE; st->row[st->nrow++].text[0] = '\0';
     st->row[st->nrow].kind = ROW_BOOT; st->row[st->nrow++].text[0] = '\0';
     if (st->sel >= st->nrow) st->sel = st->nrow - 1;
@@ -912,17 +920,39 @@ static void jit_follow(struct state *st, const char *key)
 /* engine metal: stboxmetal is a 68000 at 8 MHz, interpreted, so the
  * build says so - cpu 68000 and the JIT off (jit_power 0) - and what
  * needed a bigger cpu or the JIT goes with it (fpu, mmu, ttram,
- * jit_cache). Both rows are then fixed while the engine is metal. */
+ * jit_cache). Both rows are then fixed while the engine is metal.
+ *
+ * Every other key stboxmetal does not read is greyed too ("not on
+ * metal"): its line stays in the file for when the build is an
+ * emulator build again. The keys it reads (stbox_metal.c m_load_cfg) are
+ * the list below; stram_size it reads only to say it is ignored - the
+ * box has the real ST's RAM - so choosing metal takes that line out
+ * (the RAM follows the machine). */
 static int engine_metal(const struct sc_cfg *c, const char *sec)
 {
     const char *e = sc_get(c, sec, "engine");
     return e && !strncasecmp(e, "metal", 5);
 }
 
+static const char *const metal_reads[] = {
+    "engine", "machine", "rom", "blitter", "ym2149", "dma_sound", "native_hdmi",
+    "usb", "ide", "hdd", "acsi", "fdd", NULL
+};
+
 static int metal_fixed(const struct sc_cfg *c, const char *sec, const char *key)
 {
-    return engine_metal(c, sec) &&
-           (!strcasecmp(key, "cpu") || !strcasecmp(key, "jit_power"));
+    if (!engine_metal(c, sec) || !strncasecmp(key, "metal_", 6))
+        return 0;
+    for (int i = 0; metal_reads[i]; i++)
+        if (!strcasecmp(key, metal_reads[i]))
+            return 0;
+    return 1;
+}
+
+static const char *metal_why(const char *key)
+{
+    return !strcasecmp(key, "cpu") || !strcasecmp(key, "jit_power")
+         ? "engine metal" : "not on metal";
 }
 
 static void engine_follow(struct state *st)
@@ -940,12 +970,18 @@ static void engine_follow(struct state *st)
         sc_set(&st->cfg, st->sec, "jit_power", "0");
         changed = 1;
     }
-    if (!changed)
+    const int ram = sc_get(&st->cfg, st->sec, "stram_size") != NULL;
+    if (ram)
+        sc_set(&st->cfg, st->sec, "stram_size", NULL);   /* the ST's own RAM */
+    if (!changed && !ram)
         return;
-    drop_by_rules(st);                     /* fpu, mmu, ttram ... */
-    char did[48];
-    sp_jit_follow(&st->cfg, st->sec, "jit_power", did, sizeof did);
-    snprintf(st->msg, sizeof st->msg, "engine metal: cpu 68000, JIT off");
+    if (changed) {
+        drop_by_rules(st);                 /* fpu, mmu, ttram ... */
+        char did[48];
+        sp_jit_follow(&st->cfg, st->sec, "jit_power", did, sizeof did);
+    }
+    snprintf(st->msg, sizeof st->msg, "metal: 68000, JIT off%s",
+             ram ? ", RAM follows the machine" : "");
 }
 
 /* A build with the STE video personality: machine ste, and shifter ste
@@ -1075,7 +1111,7 @@ static void build_rows(struct state *st)
         if (!r->why) r->why = se_cpu_rule(k, cpu);
         if (!r->why) r->why = se_machine_rule(k, machine);
         if (!r->why && metal_fixed(&st->cfg, st->sec, k))
-            r->why = "engine metal";
+            r->why = metal_why(k);
         if (!r->why && (!r->ticked || !strncasecmp(k, "comp", 4)))
             r->why = sp_jit_rule(&st->cfg, st->sec, k);
     }
@@ -2158,6 +2194,9 @@ void spm_row(int i, struct spm_row *o)
     }
     if ((r->why || r->blocked) && !r->ticked)
         val = "empty";
+    /* metal: the box has the real ST's RAM */
+    if (!strcasecmp(k, "stram_size") && engine_metal(&mst.cfg, mst.sec))
+        val = "follows the machine";
     snprintf(o->value, sizeof o->value, "%s", val);
     o->is_list = se_count(k) > 0;
     o->is_file = !o->is_list && image_base_key(k) != NULL;
