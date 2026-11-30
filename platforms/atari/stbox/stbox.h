@@ -268,6 +268,15 @@ typedef struct { uint32_t pc, addr, val, frame, rep; uint8_t size; char kind; } 
 extern stbox_accw_t stbox_accw_ring[STBOX_ACCW_RING];
 extern volatile unsigned stbox_accw_n;    /* entries kept (<= RING)  */
 extern volatile unsigned stbox_accw_total; /* all, kept or not       */
+#define STBOX_SNAP_PCS 1024
+typedef struct {
+    volatile int taken;
+    uint32_t pcs[STBOX_SNAP_PCS];
+    uint32_t d[8], a[8], sr, usp, frame, base, len;
+    uint8_t ram[65536];
+} stbox_snap_t;
+extern stbox_snap_t stbox_snap;            /* at the first Maddalt      */
+extern int stbox_dasm_snap;                /* 1: disassemble from it    */
 extern int stbox_accw_on;                 /* 0: nothing is logged    */
 void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val);
 #define STBOX_PC_RING 65536

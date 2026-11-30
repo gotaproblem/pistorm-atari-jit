@@ -978,6 +978,22 @@ static void watch_print_n(int all)
                    e.kind == 'w' ? "write" : "read ", "?bw?l"[e.size <= 4 ? e.size : 0],
                    e.addr, e.size * 2, e.val, x);
     }
+    if (all && stbox_snap.taken) {
+        const stbox_snap_t *z = &stbox_snap;
+        printf("[MADDALT] f%u at the first Maddalt: SR %04X USP %06X\n", z->frame, z->sr & 0xFFFF, z->usp);
+        printf("[MADDALT]   D0-D7 %08X %08X %08X %08X %08X %08X %08X %08X\n",
+               z->d[0], z->d[1], z->d[2], z->d[3], z->d[4], z->d[5], z->d[6], z->d[7]);
+        printf("[MADDALT]   A0-A7 %08X %08X %08X %08X %08X %08X %08X %08X\n",
+               z->a[0], z->a[1], z->a[2], z->a[3], z->a[4], z->a[5], z->a[6], z->a[7]);
+        printf("[MADDALT]   code copied $%06X-$%06X; the %d instructions before it (a loop shown once):\n",
+               z->base, z->base + z->len, STBOX_SNAP_PCS);
+        const char *tag = g_dis_tag;
+        g_dis_tag = "[MADDALT]";
+        stbox_dasm_snap = 1;
+        m_pcs(z->pcs, STBOX_SNAP_PCS);
+        stbox_dasm_snap = 0;
+        g_dis_tag = tag;
+    }
     if (all && total != watch_said_over) {
         printf("[WATCH] %u accesses seen, %u kept (a code site past %d is counted only), %u lines printed\n",
                total, stbox_accw_n, 24, watch_printed);

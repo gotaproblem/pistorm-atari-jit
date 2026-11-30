@@ -1847,6 +1847,37 @@ static int accw_pc_full(uint32_t pc)
     return 0;
 }
 volatile unsigned stbox_accw_total;          /* every entry, kept or not */
+/* at the first Maddalt: the 1024 instructions before it, the registers,
+ * and a copy of the RAM that code sits in (the program may be gone by the
+ * time the host disassembles it) */
+stbox_snap_t stbox_snap;
+static void accw_snapshot(void)
+{
+    stbox_snap_t *z = &stbox_snap;
+    const unsigned idx = stbox_pc_ring_idx;
+    uint32_t lo = 0xFFFFFFFF, hi = 0;
+    for (int i = 0; i < STBOX_SNAP_PCS; i++) {
+        const uint32_t p = stbox_pc_ring[(idx - STBOX_SNAP_PCS + i) & (STBOX_PC_RING - 1)] & 0xFFFFFF;
+        z->pcs[i] = p;
+        if (p < g_ram_size) { if (p < lo) lo = p; if (p > hi) hi = p; }
+    }
+    for (int i = 0; i < 8; i++) {
+        z->d[i] = m68k_get_reg(NULL, (m68k_register_t)(M68K_REG_D0 + i));
+        z->a[i] = m68k_get_reg(NULL, (m68k_register_t)(M68K_REG_A0 + i));
+    }
+    z->sr = m68k_get_reg(NULL, M68K_REG_SR);
+    z->usp = m68k_get_reg(NULL, M68K_REG_USP);
+    z->frame = stbox_shared.frame;
+    z->len = 0;
+    if (hi >= lo) {
+        uint32_t end = hi + 32 < g_ram_size ? hi + 32 : g_ram_size;
+        if (end - lo > sizeof z->ram) lo = end - (uint32_t)sizeof z->ram;
+        z->base = lo; z->len = end - lo;
+        memcpy(z->ram, g_ram + lo, z->len);
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    z->taken = 1;
+}
 void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val)
 {
     if (!stbox_accw_on) return;
@@ -1862,6 +1893,7 @@ void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val)
         const uint32_t args = (sr & 0x2000) ? ssp + 6 : (m68k_get_reg(NULL, M68K_REG_USP) & 0xFFFFFF);
         if ((accw_rd32(args) >> 16) != 0x14) return;
         kind = 'T'; addr = accw_rd32(args + 2); val = accw_rd32(args + 6); size = 4;
+        if (!stbox_snap.taken) accw_snapshot();
     }
     stbox_accw_total++;
     const unsigned n = stbox_accw_n;               /* entries kept */
@@ -2618,9 +2650,11 @@ void stbox_bus_w32(unsigned int address, unsigned int value)
 }
 
 /* disassembler: side-effect-free */
+int stbox_dasm_snap;                 /* host: disassemble from stbox_snap */
 unsigned int stbox_dasm_r8(unsigned int address)
 {
     uint32_t a = address & 0xFFFFFF;
+    if (stbox_dasm_snap && a - stbox_snap.base < stbox_snap.len) return stbox_snap.ram[a - stbox_snap.base];
     if (a < g_ram_size) return g_ram[a];
     if (rom_hit(a)) return g_rom[a - g_rom_base];
     return 0;
