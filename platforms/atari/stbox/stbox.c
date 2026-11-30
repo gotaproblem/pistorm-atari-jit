@@ -1824,13 +1824,20 @@ volatile unsigned stbox_accw_n;
 void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val)
 {
     const unsigned n = stbox_accw_n;
+    const uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC);
+    /* the same access again (a polling loop): counted on the entry */
+    if (n && n <= STBOX_ACCW_RING) {
+        stbox_accw_t *p = &stbox_accw_ring[n - 1];
+        if (p->pc == pc && p->addr == addr && p->val == val &&
+            p->size == (uint8_t)size && p->kind == (char)kind) { p->rep++; return; }
+    }
     /* the FIRST entries are kept, not the latest: a memory probe's start
      * shows how it works, and a long one would push it out */
     if (n >= STBOX_ACCW_RING) { stbox_accw_n = n + 1; return; }
     stbox_accw_t *e = &stbox_accw_ring[n];
-    e->pc = m68k_get_reg(NULL, M68K_REG_PPC);
+    e->pc = pc;
     e->addr = addr; e->val = val; e->size = (uint8_t)size; e->kind = (char)kind;
-    e->frame = stbox_shared.frame;
+    e->frame = stbox_shared.frame; e->rep = 1;
     __atomic_thread_fence(__ATOMIC_RELEASE);
     stbox_accw_n = n + 1;
 }
