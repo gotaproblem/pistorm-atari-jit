@@ -122,11 +122,11 @@ static int log_y(int py) { return g_mono() ? py / 2 : py; }
 #define GRID_X    8
 #define GRID_Y    8
 #define GRID_COLS 4
-#define PANEL_X   352
 #define PANEL_W   280
 #define MENU_W    208
-#define MACH_Y    96
 #define ROW_H     10
+#define STRIP_H   11                    /* the selected build, above the bar */
+#define STRIP_Y   (BAR_Y - STRIP_H)
 
 static void cell_rect(int i, int *x, int *y)
 {
@@ -136,10 +136,11 @@ static void cell_rect(int i, int *x, int *y)
 
 /* start menu rows: New environment..., a separator, then Restart /
  * Console / Shut down */
-enum { MI_FILES = 0, MI_NEW, MI_STATUS, MI_HDMI, MI_PREFS, MI_RESTART, MI_CONSOLE, MI_SHUTDOWN,
-       MI_NSYS };
+enum { MI_FILES = 0, MI_NEW, MI_STATUS, MI_MACHINE, MI_HDMI, MI_PREFS, MI_RESTART, MI_CONSOLE,
+       MI_SHUTDOWN, MI_NSYS };
 static const char *const sys_label[MI_NSYS] = {
-    "Files...", "New environment...", "Pi status...", "HDMI display", "STL settings...",
+    "Files...", "New environment...", "Pi status...", "My Machine...", "HDMI display",
+    "STL settings...",
     "Restart STL",
     "Exit to console", "Shut down...",
 };
@@ -199,16 +200,61 @@ static void draw_icons(void)
     }
 }
 
+/* the selected build, one line along the bottom above the taskbar: its
+ * name, then machine, memory, CPU, blitter, IDE, ACSI and screen, in that
+ * order, as far as they fit whole (none is cut part-way) */
+static const char *after_label(const char *l)       /* "Memory  4MB" -> "4MB" */
+{
+    while (*l && *l != ' ') l++;
+    while (*l == ' ') l++;
+    return l;
+}
+
+static void squeeze(char *d, size_t n, const char *l)  /* "IDE     on" -> "IDE on" */
+{
+    size_t k = 0;
+    for (; *l && k + 1 < n; l++)
+        if (*l != ' ' || (k && d[k - 1] != ' '))
+            d[k++] = *l;
+    d[k] = '\0';
+}
+
 static void draw_details(void)
 {
+    g_fill(0, STRIP_Y, AW, STRIP_H, C_WHITE);
+    g_hline(0, STRIP_Y, AW, C_TEXT);
     if (nenv == 0)
         return;
     const struct env *e = &envs[sel];
-    int x = PANEL_X, y = 6, h = 11 + 7 * ROW_H + 6;
-    draw_window(x, y, PANEL_W, h, e->title);
-    for (int i = 0; i < 7; i++)
-        g_textn(x + 8, y + 15 + i * ROW_H, e->line[i], (PANEL_W - 16) / 8,
-                i == 2 && e->metal ? C_ACCENT : C_TEXT);
+    int x = 6, ty = STRIP_Y + 2, max = AW - 6;
+    char t[48];
+    snprintf(t, sizeof t, "%.24s:", e->title);
+    g_text(x, ty, t, C_ACCENT);
+    x += g_text_w(t) + 8;
+    int first = x;
+    for (int i = 0; i < 7; i++) {
+        char item[64];
+        if (i <= 2 || i == 6)                   /* machine, memory, CPU, screen */
+            snprintf(item, sizeof item, "%s", after_label(e->line[i]));
+        else                                    /* "Blitter none", "IDE on, x.img" */
+            squeeze(item, sizeof item, e->line[i]);
+        if (i == 0) {                           /* "emutos-aranym.rom": no .rom */
+            char *dot = strrchr(item, '.');
+            if (dot && !strcasecmp(dot, ".rom"))
+                *dot = '\0';
+        }
+        if (!item[0])
+            continue;
+        int w = g_text_w(item), sep = x > first ? 3 * 8 : 0;
+        if (x + sep + w > max)
+            break;
+        if (sep) {
+            g_text(x + 8, ty, "|", C_DIM);
+            x += sep;
+        }
+        g_text(x, ty, item, i == 2 && e->metal ? C_ACCENT : C_TEXT);
+        x += w;
+    }
 }
 
 static struct stl_hw hw;
@@ -216,10 +262,12 @@ static struct stl_hw hw;
 /* The real machine, as the bus answered when STL started: what it is
  * and its TOS, ST-RAM, the blitter, IDE and ACSI, the monitor (the CPLD
  * firmware is in the taskbar) */
+static int mach_open;                   /* My Machine, from the menu or F8 */
+
 static void draw_machine(void)
 {
     char l[6][48];
-    int x = PANEL_X, y = MACH_Y, h = 11 + 6 * ROW_H + 6;
+    int h = 11 + 6 * ROW_H + 6 + 16, x = (AW - PANEL_W) / 2, y = (STRIP_Y - h) / 2;
     const char *name = "-";
     if (hw.ok)
         name = hw.np.mste_ctrl ? "Atari Mega STE" :
@@ -253,6 +301,7 @@ static void draw_machine(void)
     draw_window(x, y, PANEL_W, h, "My Machine");
     for (int i = 0; i < 6; i++)
         g_textn(x + 8, y + 15 + i * ROW_H, l[i], (PANEL_W - 16) / 8, C_TEXT);
+    draw_button(x + PANEL_W - 72, y + h - 16, 64, "OK", 1);
 }
 
 static void draw_taskbar(void)
@@ -352,7 +401,7 @@ static void save_clock_keys(void)
 }
 
 /* the keys for the start menu's items, shown at the right of each */
-static const char *const sys_key[MI_NSYS] = { "F3", "F4", "F5", "F6", "F7", "", "", "F10" };
+static const char *const sys_key[MI_NSYS] = { "F3", "F4", "F5", "F8", "F6", "F7", "", "", "F10" };
 
 static void draw_menu(void)
 {
@@ -451,7 +500,7 @@ static void draw_toast(void)
         return;
     char t[64];
     snprintf(t, sizeof t, "Starting %s in %d s", envs[autolaunch].title, countdown_s);
-    int w = 296, x = 8, y = BAR_Y - 30;
+    int w = 296, x = 8, y = STRIP_Y - 30;
     draw_window(x, y, w, 26, "Auto-launch");
     g_textn(x + 8, y + 14, t, 34, C_TEXT);
     (void)w;
@@ -466,7 +515,7 @@ static void draw_event_toast(void)
     int w = 20 + 8 * (int)strlen(t);
     if (w < 200) w = 200;
     if (w > AW - 16) w = AW - 16;
-    int x = AW - w - 8, y = BAR_Y - 30;
+    int x = AW - w - 8, y = STRIP_Y - 30;
     draw_window(x, y, w, 26, "Pi warning");
     g_textn(x + 8, y + 14, t, (w - 16) / 8, C_ACCENT);
 }
@@ -552,7 +601,8 @@ static void render(void)
     }
     draw_icons();
     draw_details();
-    draw_machine();
+    if (mach_open)
+        draw_machine();
     draw_toast();
     draw_event_toast();
     if (prefs_is_open())
@@ -799,6 +849,7 @@ static int menu_activate(int r, int *exit_code)
     case MI_PREFS:    prefs_open(cfg_path, envs, nenv); return 0;
     case MI_FILES:    files_open(cfg_path); return 0;
     case MI_STATUS:   stat_open(0); return 0;
+    case MI_MACHINE:  mach_open = 1; return 0;
     case MI_RESTART:  *exit_code = STL_EXIT_RESTART; return 1;
     case MI_CONSOLE:  *exit_code = 0; return 1;
     case MI_SHUTDOWN:
@@ -875,6 +926,11 @@ static int on_key(struct si_event k, int *exit_code)
     if (dlg == DLG_MESSAGE) {
         if (k.key == SI_ENTER || k.key == SI_ESC || k.key == SI_SPACE)
             dlg = DLG_NONE;
+        return 0;
+    }
+    if (mach_open) {
+        if (k.key == SI_ENTER || k.key == SI_ESC || k.key == SI_SPACE || k.key == SI_F8)
+            mach_open = 0;
         return 0;
     }
     if (dlg == DLG_NAME) {
@@ -959,9 +1015,9 @@ static int on_key(struct si_event k, int *exit_code)
         case SI_ENTER: case SI_SPACE:
             return menu_activate(menu_sel, exit_code);
         default:
-            /* an item's own key (F3 F4 F5 F6 F10) works with the menu open */
+            /* an item's own key (F3 F4 F5 F8 F6 F7 F10) works with the menu open */
             for (int r = 0; r < menu_rows(); r++) {
-                static const int fk[MI_NSYS] = { SI_F3, SI_F4, SI_F5, SI_F6, SI_F7, 0, 0, SI_F10 };
+                static const int fk[MI_NSYS] = { SI_F3, SI_F4, SI_F5, SI_F8, SI_F6, SI_F7, 0, 0, SI_F10 };
                 if (fk[r] && (int)k.key == fk[r])
                     return menu_activate(r, exit_code);
             }
@@ -995,6 +1051,9 @@ static int on_key(struct si_event k, int *exit_code)
     case SI_F7:                                         /* STL's own settings */
         prefs_open(cfg_path, envs, nenv);
         break;
+    case SI_F8:                                         /* the real machine */
+        mach_open = 1;
+        break;
     case SI_F10:                                        /* shut down, asked */
         dlg = DLG_SHUTDOWN; dlg_sel = 1;
         snprintf(dlg_text[0], sizeof dlg_text[0], "Shut the Pi down?");
@@ -1025,6 +1084,7 @@ static int on_click(int x, int y, int *exit_code)
 {
     cancel_autolaunch();
     if (dlg == DLG_MESSAGE) { dlg = DLG_NONE; return 0; }
+    if (mach_open) { mach_open = 0; return 0; }         /* a click anywhere: OK */
     if (dlg == DLG_SHUTDOWN || dlg == DLG_DELETE) {
         int w = 320, h = 58, dx = (AW - w) / 2, dy = (BAR_Y - h) / 2;
         if (inside(x, y, dx + w - 200, dy + h - 16, 96, 12)) {
@@ -1626,6 +1686,13 @@ int main(int argc, char **argv)
                 cancel_autolaunch();
                 if (stat_is_open() && !dlg) {        /* right = close it */
                     stat_key(SI_ESC);
+                    buttons_prev = e.buttons;
+                    render();
+                    show();
+                    continue;
+                }
+                if (mach_open) {                     /* right = OK there */
+                    mach_open = 0;
                     buttons_prev = e.buttons;
                     render();
                     show();

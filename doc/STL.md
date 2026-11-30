@@ -38,15 +38,18 @@ on a mono one, from the monitor sense line. Both use the same layout:
 
 - **Desktop:** one icon per build (GEM machine, APJ-OS, Native ST, HDMI build,
   metal joystick), up to 16.
-- **Details panel:** the selected environment -
+- **Details line:** one line along the bottom, above the taskbar: the
+  selected environment's name, then (as far as they fit whole, in this order)
   *Machine* (Atari ST / STE / Mega ST / Falcon, and the TOS in its ROM file:
   `TOS 2.06`, `EmuTOS`, or the file name if it cannot be read),
   *Memory* (ST-RAM from `stram_size` / `falcon_stram`, 4MB when unset, plus
   TT-RAM; a metal build uses the board's), *CPU* (a metal build says
   *68000 8 MHz, real chips*), *Blitter* (real chip / emulated / none, or the
   machine's default), *IDE* and *ACSI* (off, or on with the first image and
-  how many more), *Screen*.
-- **My Machine:** the real hardware, asked over the bus when STL
+  how many more), *Screen*. Usually the first three fit; the rest are in
+  the environment's settings (F2).
+- **My Machine** (F8, or *My Machine…* in the start menu; Enter, Esc or a
+  click closes it): the real hardware, asked over the bus when STL
   starts (68k halted, nothing emulated): the machine (ST / STE / Mega ST /
   Mega STE) and its TOS, ST-RAM per bank, the blitter (real chip or none),
   the monitor and frame rate, IDE (the IDE status register answers or not),
@@ -105,6 +108,7 @@ vanish. Each shows in the journal (`journalctl -u pistorm`) as
 | F3, or *Files…* | the file manager |
 | F4, or *New environment…* | a new environment |
 | F5, or *Pi status…* | the Pi's status window |
+| F8, or *My Machine…* | the real machine: what it is, TOS, ST-RAM, blitter, IDE, ACSI, monitor |
 | F6, or *HDMI display* | HDMI on / off (the menu shows on, off, or *only* with `hdmi_only`) |
 | F7, or *STL settings…* | STL's own settings: what starts at power-on and after how long, the build floppies play on, the USB/Bluetooth mouse speed |
 | F10, or *Shut down…* | shut the Pi down, after a confirm |
