@@ -53,34 +53,32 @@ cpu 68040
 * A build whose name starts with `apj` gets the APJ-OS-only keys on the
   page (`stbox_*`); the others get the GEM-only ones (`monitor`,
   `shifter`, `cpu_compatible`). The emulator accepts any key in any build.
-* Up to 8 builds are listed.
+* Up to 16 builds are listed.
 
 ### `[native]` - the real machine, written for you
 
-The first time the emulator starts with a psctrl.cfg that has builds but
-no `[native]` section, it asks the board what it is (68k halted, nothing
-loaded yet) and adds one:
+The first time STL (or the emulator) starts with a psctrl.cfg that has
+builds but no `[native]` section, it asks the board what it is (68k
+halted, nothing loaded yet) and adds a metal build for it:
 
 ```
 [native]
-cpu 68000
-machine ste            st / ste / megast, from the chips that answer
-stram_size 4M          bank 0 + bank 1, from the DRAM probe
-shifter ste            $FF8901 (STE DMA sound) answered
-blitter real           $FF8A00 answered; `blitter disabled` otherwise
+engine metal           stboxmetal: the real machine's own chips
+cpu 68000              as the settings page sets a metal build
+jit_power 0
 rom native-tos.rom     the machine's own TOS, copied from the real ROM
 ```
 
-The ROM copy is byte-exact and lands under `rom_path` as
-`native-tos.rom` (TOS 1.x 192K from `$FC0000`, TOS 2.x 256K / 3.x 512K
-from `$E00000`). Everything probed is printed on the console as
-`[NATIVE] ...`. The same start sets `[psctrl] boot native`, so the
-real machine is the default and boots first; the page's choice then
-takes over as usual. An existing `[native]` is never touched, so edits to it
-on the page stick; delete the section and it is written again at the
-next start. A Mega STE comes out as `ste`. Nothing in the block is
-emulated: the blitter is the real chip through the CPLD's bus arbitration. `PISTORM_NATIVE_PROBE=0`
-skips the whole thing.
+There are no `machine`, `stram_size` or `blitter` lines: a metal build
+takes the machine (ST / Mega ST / STE), its RAM and its chips from the
+board every time it starts. The ROM copy is byte-exact and lands under
+`rom_path` as `native-tos.rom` (TOS 1.x 192K from `$FC0000`, TOS 2.x
+256K / 3.x 512K from `$E00000`). Everything probed is printed on the
+console as `[NATIVE] ...`. The same start sets `[psctrl] boot native`. An
+existing `[native]` is never touched, so edits to it stick; delete (or
+rename) the section and it is written again at the next start - not when
+the file already has 16 builds. `PISTORM_NATIVE_PROBE=0` skips the whole
+thing.
 
 ## `[psctrl]` - the page
 

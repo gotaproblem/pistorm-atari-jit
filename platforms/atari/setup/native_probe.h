@@ -2,22 +2,22 @@
  * native_probe.h - the [native] build: the real machine, configured
  * automatically.
  *
- * On a psctrl.cfg with sections but no [native] block, the emulator asks
- * the board what it is - over the PiSTorm bus, with the 68k halted and
- * before any build is loaded - and writes a [native] build describing it:
+ * On a psctrl.cfg with sections but no [native] block, STL (and the
+ * emulator) asks the board what it is - over the PiSTorm bus, with the
+ * 68k halted and before any build is loaded - and writes a [native]
+ * build that runs the real machine on the metal engine:
  *
- *   cpu 68000
- *   machine st | ste | megast        from the chips that answer
- *   stram_size <bank0 + bank1>       from the DRAM fold probe
- *   shifter st | ste                 $FF8901 (STE DMA sound) answers
- *   blitter real | blitter disabled  $FF8A00 - the real chip, nothing emulated
+ *   engine metal                     stboxmetal: the real chips
+ *   cpu 68000 / jit_power 0          as the settings page sets metal
  *   rom native-tos.rom               the real TOS, copied into rom_path
  *
- * The copy of the ROM is byte-exact (ps_read_16 over the whole image), so
- * the build boots the TOS the machine has, from the Pi, with no .img to
- * find. The block is written once: an existing [native] is never touched,
- * so the page's edits to it stick. Delete the block (or the key you
- * want re-probed) and it is regenerated at the next start.
+ * No machine / stram_size / blitter lines: stboxmetal takes the machine,
+ * its RAM and its chips from the board every time it starts. The copy of
+ * the ROM is byte-exact (ps_read_16 over the whole image), so the build
+ * boots the TOS the machine has, from the Pi, with no .img to find. The
+ * block is written once: an existing [native] is never touched, so edits
+ * to it stick. Delete (or rename) the block and it is written again at
+ * the next start. Not when the file already has 16 builds.
  */
 #ifndef NATIVE_PROBE_H
 #define NATIVE_PROBE_H
