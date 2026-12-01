@@ -484,6 +484,7 @@ METAL_SRC = platforms/atari/stbox/stbox_metal.c platforms/atari/stbox/stbox.c \
             platforms/atari/disk_order.c platforms/atari/fdd/acsi.c platforms/atari/setup/setup_cfg.c \
             platforms/atari/stbox/stbox_render.c platforms/atari/et4000/et4000_drm.c \
             platforms/atari/stbox/stbox_psg.c platforms/atari/stbox/stbox_dmasnd.c \
+            platforms/atari/setup/native_probe.c \
             platforms/atari/audio/dmasnd_hdmi.c platforms/atari/audio/emu2149.c
 platforms/atari/stbox/stbox_metal_diskload.inc: platforms/atari/stbox/stbox_host.c
 	awk '/^static FILE \*fopen_ci/,/^int stbox_disk_insert_path/' $< | sed '$$d' > $@

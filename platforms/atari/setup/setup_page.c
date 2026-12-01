@@ -955,6 +955,22 @@ static const char *metal_why(const char *key)
          ? "engine metal" : "not on metal";
 }
 
+/* metal is the board's machine (stbox_metal.c m_board): `machine` follows
+ * it, and the blitter / DMA sound can only be switched off, on a board
+ * that has them - an ST gets nothing it lacks */
+static const char *metal_board_why(const struct sc_cfg *c, const char *sec, const char *key)
+{
+    if (!engine_metal(c, sec))
+        return NULL;
+    if (!strcasecmp(key, "machine"))
+        return "the board's";
+    if (!strcasecmp(key, "blitter") && np_board_ste() != 1 && np_board_blitter() != 1)
+        return "not on this ST";
+    if (!strcasecmp(key, "dma_sound") && np_board_ste() != 1)
+        return "not on this ST";
+    return NULL;
+}
+
 static void engine_follow(struct state *st)
 {
     if (!engine_metal(&st->cfg, st->sec))
@@ -970,9 +986,12 @@ static void engine_follow(struct state *st)
         sc_set(&st->cfg, st->sec, "jit_power", "0");
         changed = 1;
     }
-    const int ram = sc_get(&st->cfg, st->sec, "stram_size") != NULL;
-    if (ram)
+    const int ram = sc_get(&st->cfg, st->sec, "stram_size") != NULL ||
+                    sc_get(&st->cfg, st->sec, "machine") != NULL;
+    if (ram) {
         sc_set(&st->cfg, st->sec, "stram_size", NULL);   /* the ST's own RAM */
+        sc_set(&st->cfg, st->sec, "machine", NULL);      /* the board's machine */
+    }
     if (!changed && !ram)
         return;
     if (changed) {
@@ -981,7 +1000,7 @@ static void engine_follow(struct state *st)
         sp_jit_follow(&st->cfg, st->sec, "jit_power", did, sizeof did);
     }
     snprintf(st->msg, sizeof st->msg, "metal: 68000, JIT off%s",
-             ram ? ", RAM follows the machine" : "");
+             ram ? ", machine+RAM the board's" : "");
 }
 
 /* A build with the STE video personality: machine ste, and shifter ste
@@ -1112,6 +1131,8 @@ static void build_rows(struct state *st)
         if (!r->why) r->why = se_machine_rule(k, machine);
         if (!r->why && metal_fixed(&st->cfg, st->sec, k))
             r->why = metal_why(k);
+        if (!r->why)
+            r->why = metal_board_why(&st->cfg, st->sec, k);
         if (!r->why && (!r->ticked || !strncasecmp(k, "comp", 4)))
             r->why = sp_jit_rule(&st->cfg, st->sec, k);
     }
@@ -2195,8 +2216,14 @@ void spm_row(int i, struct spm_row *o)
     if ((r->why || r->blocked) && !r->ticked)
         val = "empty";
     /* metal: the box has the real ST's RAM */
-    if (!strcasecmp(k, "stram_size") && engine_metal(&mst.cfg, mst.sec))
+    if ((!strcasecmp(k, "stram_size") || !strcasecmp(k, "machine")) &&
+        engine_metal(&mst.cfg, mst.sec))
         val = "follows the machine";
+    {   /* metal on a board without the chip: whatever the line says */
+        const char *bw = metal_board_why(&mst.cfg, mst.sec, k);
+        if (bw && !strcmp(bw, "not on this ST"))
+            val = "none";
+    }
     snprintf(o->value, sizeof o->value, "%s", val);
     o->is_list = se_count(k) > 0;
     o->is_file = !o->is_list && image_base_key(k) != NULL;

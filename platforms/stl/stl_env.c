@@ -179,6 +179,8 @@ static int is_machine_section(const char *s)
     return strcasecmp(s, "psctrl") && strcasecmp(s, "stl");
 }
 
+const char *env_board_machine;
+
 int env_load(struct sc_cfg *c, struct env *out, int max)
 {
     char secs[MAX_ENV + 2][SC_SEC_LEN];
@@ -206,9 +208,10 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
         /* details panel: Machine (+ TOS), Memory, CPU, Blitter, IDE, ACSI,
          * Screen - 36 characters each. A metal build says so in its CPU
          * line; its memory and blitter are the board's own. */
-        const char *mach = sc_get(c, s, "machine");
+        const char *mach = e->metal ? env_board_machine : sc_get(c, s, "machine");
         const char *mw = mach && *mach ? mach : "st";
-        const char *mname = !strcasecmp(mw, "ste") ? "Atari STE" :
+        const char *mname = e->metal && !mach ? "the board's" :
+                            !strcasecmp(mw, "ste") ? "Atari STE" :
                             !strcasecmp(mw, "megast") || !strcasecmp(mw, "mst") ? "Atari Mega ST" :
                             !strcasecmp(mw, "falcon") ? "Atari Falcon" : "Atari ST";
         const char *rom = sc_get(c, s, "rom");
@@ -251,8 +254,10 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
         const char *bl = sc_get(c, s, "blitter");
         int blw;
         const char *bt;
-        if (e->metal)
-            bt = "the board's";
+        if (e->metal)          /* the board's chip, unless switched off */
+            bt = bl && switch_word(bl, &blw) && !blw ? "off" :
+                 !mach ? "the board's" :
+                 strcasecmp(mw, "st") ? "the board's" : "none (an ST)";
         else if (bl && !strcasecmp(bl, "real"))
             bt = "real chip";
         else if (bl && (!*bl || (switch_word(bl, &blw) && blw)))

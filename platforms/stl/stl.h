@@ -81,6 +81,9 @@ struct env {
 
 struct sc_cfg;
 int  env_load(struct sc_cfg *c, struct env *out, int max);
+/* the board's machine ("st" "ste" "megast", from the probe; NULL =
+ * not known): a metal build's machine is the board's, whatever it says */
+extern const char *env_board_machine;
 int  env_launch(struct sc_cfg *c, const char *cfg_path, const char *sec);
 /* Play a floppy: the build [sec] with `image` in drive A, launched from a
  * copy of psctrl.cfg (stl-play.cfg beside it, so stboxmetal.cal is still

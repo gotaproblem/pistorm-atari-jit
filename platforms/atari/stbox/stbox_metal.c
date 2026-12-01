@@ -67,13 +67,17 @@
  * emu2149 (stbox_psg.c, the box's own PSG ring), on the emulator's HDMI
  * audio device (dmasnd_init, dmasnd_hdmi.c).
  *
- * MACHINES (`machine`): st, as the board is; megast, an ST with the
- * blitter; ste, the box's STE tier (stbox.c: BLiTTER, DMA sound with the
- * LMC1992, STE Shifter, enhanced joypads). The extra STE chips exist only
- * in the box - DMA sound plays on HDMI only, and the STE-only Shifter
- * registers (fine scroll, line width, video base low byte, writable
- * counter) show on the HDMI mirror; the real ST's monitor shows the frame
- * without them. Not yet: the real floppy drive (disk images only).
+ * THE MACHINE is the board's, never the config's: at start the board is
+ * asked (native_probe.c, 68k halted) and the box is what it finds - an
+ * STE (the DMA sound chip answers at $FF8901) gets the box's STE tier
+ * (BLiTTER, DMA sound with the LMC1992, STE Shifter, enhanced joypads),
+ * a Mega ST (a blitter at $FF8A00 in an ST) an ST with the blitter, an ST
+ * a plain ST. Nothing the real machine lacks is emulated; `machine` is
+ * not read. On a real STE the STE Shifter registers are played onto its
+ * own Shifter like the rest; `blitter disabled` / `dma_sound disabled`
+ * take the board's chip out of the box. DMA sound plays on HDMI (the real
+ * STE's DMA chip is not driven). Not yet: the real floppy drive (disk
+ * images only).
  */
 #define BEAMTEST_NO_MAIN
 #include "../../../tools/beamtest/beamtest.c"
@@ -1606,9 +1610,13 @@ static int m_bool(const char *v)                   /* present = on, as the emula
     return v && !m_word_is(v, k_false);
 }
 
-/* the machine (`machine`, `blitter`, `dma_sound`) and the HDMI copy of the
- * YM (`ym2149`) */
-static int g_ste, g_blit, g_dmasnd = 1, g_ym_hdmi = 1;
+/* the machine: the board's (m_board, after bt_init). The config can only
+ * take a chip the board has out (`blitter disabled`, `dma_sound
+ * disabled`); `ym2149 disabled` = no HDMI copy of the YM */
+static int g_ste, g_blit, g_dmasnd, g_ym_hdmi = 1;
+static int g_cfg_noblit, g_cfg_nodma, g_cfg_blit_asked;
+static const char *g_cfg_machine;
+static int g_audio_ok;
 
 /* HDMI sound, as stbox_host.c starts it for the sandbox in the emulator:
  * the emulator's audio device, then the box's PSG and (STE) DMA sound
@@ -1619,16 +1627,38 @@ static int g_ste, g_blit, g_dmasnd = 1, g_ym_hdmi = 1;
 static uint64_t m_box_clock(void) { return __atomic_load_n(&g_synth, __ATOMIC_RELAXED); }
 static void m_audio_start(void)
 {
-    const int dma = g_ste && g_dmasnd;
-    if (!g_ym_hdmi && !dma) return;
+    /* the device is opened here, before the board is asked, in case it
+     * is an STE (its DMA sound stream is bound in m_board) */
+    if (!g_ym_hdmi && g_cfg_nodma) return;
     if (dmasnd_init(NULL) != 0) { printf("[METAL] no HDMI audio device - sound on the ST only\n"); return; }
+    g_audio_ok = 1;
     if (g_ym_hdmi) {
         stbox_psg_clock = m_box_clock;
         stbox_psg_clock_hz = ST_HZ;
         stbox_psg_start();
     }
-    if (dma) stbox_dmasnd_start();
-    printf("[METAL] HDMI sound:%s%s\n", g_ym_hdmi ? " YM" : "", dma ? " DMA sound" : "");
+}
+
+/* the machine is the board: asked with the 68k halted (after bt_init) */
+#include "native_probe.h"
+static void m_board(void)
+{
+    const int ste = np_board_ste() == 1;
+    const int blit = ste || np_board_blitter() == 1;
+    g_ste = ste;
+    g_blit = blit && !g_cfg_noblit;
+    g_dmasnd = ste && !g_cfg_nodma;
+    const char *board = ste ? "STE" : blit ? "Mega ST" : "ST";
+    if (g_cfg_machine && !m_word_is(g_cfg_machine, ste ? (const char *const[]){ "ste", NULL } :
+                                    blit ? (const char *const[]){ "megast", "mst", NULL } :
+                                           (const char *const[]){ "st", "stf", "stfm", NULL }))
+        printf("  machine %s: ignored - metal is the board, an %s\n", g_cfg_machine, board);
+    if (!blit && !g_cfg_noblit && g_cfg_blit_asked)
+        printf("  blitter: the board has none - not emulated\n");
+    if (g_dmasnd && g_audio_ok) stbox_dmasnd_start();
+    if (g_audio_ok || g_log)
+        printf("[METAL] HDMI sound:%s%s\n", g_ym_hdmi && g_audio_ok ? " YM" : "",
+               g_dmasnd && g_audio_ok ? " DMA sound" : "");
 }
 
 /* 0 = loaded; prints why not */
@@ -1660,15 +1690,12 @@ static int m_load_cfg(const char *path, const char *build, const char **tos)
     if (g_log) printf("config %s, build [%s]\n", path, sec);
 
     const char *v;
-    if ((v = sc_get(&g_cfg, sec, "machine"))) {
-        if (m_word_is(v, (const char *const[]){ "ste", NULL }))         g_ste = 1, g_blit = 1;
-        else if (m_word_is(v, (const char *const[]){ "megast", "mst", NULL })) g_blit = 1;
-        else if (!m_word_is(v, (const char *const[]){ "st", "stf", "stfm", NULL }))
-            printf("  machine %s: the metal box is an ST, Mega ST or STE - running it as an ST\n", v);
+    g_cfg_machine = sc_get(&g_cfg, sec, "machine");      /* only to say it is ignored */
+    if ((v = sc_get(&g_cfg, sec, "blitter"))) {
+        if (m_word_is(v, k_false)) g_cfg_noblit = 1;
+        else g_cfg_blit_asked = 1;
     }
-    /* as the emulator: no `blitter` line follows the machine */
-    if ((v = sc_get(&g_cfg, sec, "blitter"))) g_blit = m_bool(v) || !strncasecmp(v, "real", 4);
-    if ((v = sc_get(&g_cfg, sec, "dma_sound")) && m_word_is(v, k_false)) g_dmasnd = 0;
+    if ((v = sc_get(&g_cfg, sec, "dma_sound")) && m_word_is(v, k_false)) g_cfg_nodma = 1;
     if ((v = sc_get(&g_cfg, sec, "ym2149")) && m_word_is(v, k_false)) g_ym_hdmi = 0;
     if ((v = sc_get(&g_cfg, sec, "rom"))) { m_resolve(g_rom_path, v, g_tos_buf, sizeof g_tos_buf); *tos = g_tos_buf; }
     g_fastboot = m_bool(sc_get(&g_cfg, sec, "fastboot"));
@@ -1839,6 +1866,7 @@ int main(int argc, char **argv)
     m_audio_start();                           /* before the bus pins us */
     if (bt_init("stboxmetal", core)) return 1;
     ps_get_firmware_revision();                /* ps_st_reset_pin needs it */
+    m_board();                                 /* the box is the board's machine */
     {
         const char *re = getenv("PISTORM_RESET_PIN");
         g_rst_sense = !(re && *re == '0') && ps_st_reset_pin() >= 0;
@@ -1937,7 +1965,7 @@ int main(int argc, char **argv)
     } else {
         const char *tn = strrchr(tos, '/');
         printf("[METAL] %s, running %s, %u K%s%s%s%s | ST clock %.0f Hz, calibration %+.2f, vertical decision %.1f\n",
-               g_ste ? (g_blit ? "STE" : "STE, no blitter") : g_blit ? "Mega ST (blitter)" : "ST",
+               g_ste ? (g_blit ? "STE (the board)" : "STE (the board), blitter off") : g_blit ? "Mega ST (the board)" : "ST (the board)",
                tn ? tn + 1 : tos, g_ram_bytes >> 10, g_ide_on ? ", IDE" : "", g_acsi_on ? ", ACSI" : "",
                g_ndisks ? ", A: " : "", g_ndisks ? (strrchr(g_disks[0], '/') ? strrchr(g_disks[0], '/') + 1 : g_disks[0]) : "",
                FRAME_CYC * HZ / P, g_cal, g_vdec);

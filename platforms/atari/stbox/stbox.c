@@ -2458,13 +2458,6 @@ static inline void metal_hw(uint32_t a, uint32_t v, int size)
     if (!stbox_metal_hw) return;
     const uint32_t blk = a & 0xFFFF00;
     if (blk != 0xFF8200 && blk != 0xFF8800) return;
-    /* STE-only Shifter registers have nothing to land on in a real ST
-     * (video base low byte, line width, writable counter, fine scroll):
-     * the box's own picture - the HDMI mirror - has them, the ST's
-     * monitor shows the frame without them. */
-    if (g_ste && ((a >= 0xFF8204 && a <= 0xFF8209) || (a >= 0xFF820C && a <= 0xFF820F) ||
-                  a == 0xFF8264 || a == 0xFF8265))
-        return;
     uint64_t abs = g_total_cyc;
     if (g_in_exec) { int c = m68k_cycles_to_instr_end() - 4; if (c > 0) abs += (uint64_t)c; }
     /* and where that is on the box's beam: line, cycle into it */

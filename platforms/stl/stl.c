@@ -1414,12 +1414,15 @@ int main(int argc, char **argv)
         fw_text(0x421, cpld_text, sizeof cpld_text);
         hw.ok = 1;                           /* a plausible machine to draw */
         strcpy(hw.np.machine, "st");
+        env_board_machine = hw.np.machine;
         hw.np.rom_base = 0xE00000; hw.np.tos_version = 0x0206;
         hw.acsi = 0x01;
     } else {
         if (board_up() != 0)
             return 1;
         hw_probe(&hw);                        /* before the screen goes up */
+        if (hw.ok)
+            env_board_machine = hw.np.machine;  /* a metal build is this */
         /* first start on this board: write [native] before listing */
         const char *np = getenv("PISTORM_NATIVE_PROBE");
         if (!(np && *np == '0'))

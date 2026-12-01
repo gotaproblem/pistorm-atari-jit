@@ -82,6 +82,21 @@ int np_board_ste(void)
     return known;
 }
 
+int np_board_blitter(void)
+{
+    static int known = -1;
+    if (known < 0) {
+        uint8_t old_fc = fc;
+        fc = FC_SUPER_DATA;
+        known = answers(REG_BLITTER);
+        fc = old_fc;
+        g_buserr = 0;
+        fprintf(stderr, "[NATIVE] board: blitter %s ($FF8A00)\n",
+               known ? "answers" : "does not answer");
+    }
+    return known;
+}
+
 int np_probe(struct np_result *r)
 {
     memset(r, 0, sizeof *r);

@@ -55,6 +55,10 @@ int np_probe(struct np_result *r);
  * the setup page or before the CPU thread starts). */
 int np_board_ste(void);
 
+/* Has the board a BLiTTER? (an STE, a Mega ST): $FF8A00 answers. Asked
+ * once and remembered, as np_board_ste. */
+int np_board_blitter(void);
+
 /* Copy the real ROM (r->rom_base, r->rom_size) to `path`. 0 or -1. */
 int np_copy_rom(const struct np_result *r, const char *path);
 
