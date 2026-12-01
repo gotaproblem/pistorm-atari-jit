@@ -55,14 +55,15 @@ cpu 68040
   `shifter`, `cpu_compatible`). The emulator accepts any key in any build.
 * Up to 16 builds are listed.
 
-### `[native]` - the real machine, written for you
+### `[my-machine]` - "My Machine": the real machine, written for you
 
 The first time STL (or the emulator) starts with a psctrl.cfg that has
-builds but no `[native]` section, it asks the board what it is (68k
-halted, nothing loaded yet) and adds a metal build for it:
+builds but no `[my-machine]` section, it asks the board what it is (68k
+halted, nothing loaded yet) and adds a metal build for it, shown on the
+STL desktop as *My Machine*:
 
 ```
-[native]
+[my-machine]
 engine metal           stboxmetal: the real machine's own chips
 cpu 68000              as the settings page sets a metal build
 jit_power 0
@@ -74,11 +75,12 @@ takes the machine (ST / Mega ST / STE), its RAM and its chips from the
 board every time it starts. The ROM copy is byte-exact and lands under
 `rom_path` as `native-tos.rom` (TOS 1.x 192K from `$FC0000`, TOS 2.x
 256K / 3.x 512K from `$E00000`). Everything probed is printed on the
-console as `[NATIVE] ...`. The same start sets `[psctrl] boot native`. An
-existing `[native]` is never touched, so edits to it stick; delete (or
-rename) the section and it is written again at the next start - not when
-the file already has 16 builds. `PISTORM_NATIVE_PROBE=0` skips the whole
-thing.
+console as `[NATIVE] ...`. The same start sets `[psctrl] boot my-machine`.
+An existing `[my-machine]` is never touched, so edits to it stick; delete
+(or rename) the section and it is written again at the next start - not
+when the file already has 16 builds. A `[native]` section (what earlier
+versions wrote) counts as *My Machine*: nothing is added beside it, and it
+shows as *My Machine* too. `PISTORM_NATIVE_PROBE=0` skips the whole thing.
 
 ## `[psctrl]` - the page
 

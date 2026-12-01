@@ -257,13 +257,13 @@ int np_ensure_native_section(const char *cfg_path)
     if (n <= 0)
         return 0;                          /* a flat .cfg: no builds */
     for (int i = 0; i < n; i++) {
-        if (!strcasecmp(secs[i], "native"))
+        if (!strcasecmp(secs[i], NP_SECTION) || !strcasecmp(secs[i], NP_SECTION_OLD))
             return 0;                      /* already there: leave it */
         if (strcasecmp(secs[i], "psctrl"))
             builds++;
     }
     if (builds >= 16) {                    /* STL and the page show 16 */
-        printf("[NATIVE] psctrl.cfg already has 16 builds - not adding [native]\n");
+        printf("[NATIVE] psctrl.cfg already has 16 builds - not adding [" NP_SECTION "]\n");
         return 0;
     }
 
@@ -289,18 +289,18 @@ int np_ensure_native_section(const char *cfg_path)
      * machine, its RAM and its chips from the board, so only the engine
      * and the ROM are written (cpu / jit_power as the settings page sets
      * them for metal) */
-    if (sc_add_section(&c, "native") != 0 ||
-        sc_set(&c, "native", "engine", "metal") != 0 ||
-        sc_set(&c, "native", "cpu", "68000") != 0 ||
-        sc_set(&c, "native", "jit_power", "0") != 0 ||
-        (rom_file[0] && sc_set(&c, "native", "rom", "native-tos.rom") != 0)) {
-        fprintf(stderr, "[NATIVE] psctrl.cfg is full - [native] not added\n");
+    if (sc_add_section(&c, NP_SECTION) != 0 ||
+        sc_set(&c, NP_SECTION, "engine", "metal") != 0 ||
+        sc_set(&c, NP_SECTION, "cpu", "68000") != 0 ||
+        sc_set(&c, NP_SECTION, "jit_power", "0") != 0 ||
+        (rom_file[0] && sc_set(&c, NP_SECTION, "rom", "native-tos.rom") != 0)) {
+        fprintf(stderr, "[NATIVE] psctrl.cfg is full - [" NP_SECTION "] not added\n");
         return -1;
     }
-    /* the first boot is the real machine: [psctrl] boot native, so the
+    /* the first boot is the real machine: [psctrl] boot my-machine, so the
      * page's countdown (and --no-setup) boots it until something else is
      * picked */
-    if (sc_set(&c, "psctrl", "boot", "native") != 0) {
+    if (sc_set(&c, "psctrl", "boot", NP_SECTION) != 0) {
         fprintf(stderr, "[NATIVE] psctrl.cfg is full - boot not set\n");
         return -1;
     }
@@ -308,8 +308,8 @@ int np_ensure_native_section(const char *cfg_path)
         fprintf(stderr, "[NATIVE] cannot save %s: %s\n", cfg_path, sc_save_error(&c));
         return -1;
     }
-    printf("[NATIVE] boot native (first start)\n");
-    printf("[NATIVE] added [native]: engine metal (the board: %s, %s ST-RAM, blitter %s), rom %s\n",
+    printf("[NATIVE] boot " NP_SECTION " (first start)\n");
+    printf("[NATIVE] added [" NP_SECTION "] (\"" NP_TITLE "\"): engine metal (the board: %s, %s ST-RAM, blitter %s), rom %s\n",
            r.machine, stram, r.blitter ? "yes" : "no",
            rom_file[0] ? "native-tos.rom" : "(none - no ROM found)");
     return 1;

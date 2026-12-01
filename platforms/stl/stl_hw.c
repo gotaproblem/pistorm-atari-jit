@@ -4,7 +4,7 @@
  * Asked over the bus with the 68k halted, once when STL starts:
  *   - np_probe (native_probe.c): ST-RAM banks, which chips answer (STE
  *     DMA sound, blitter, Mega STE control), the TOS in ROM - the same
- *     probe that writes the [native] build
+ *     probe that writes the My Machine build ([my-machine])
  *   - IDE: does the IDE status register at $F0001D answer (a bus error
  *     on a plain ST; an IDE interface or a Falcon-style port answers)
  *   - ACSI: a TEST UNIT READY to each target 0-7 through the DMA chip,

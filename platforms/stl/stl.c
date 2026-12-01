@@ -472,9 +472,10 @@ static void draw_dialog(void)
         g_fill(x + 60, y + 15, w - 70, 10, C_WHITE);
         g_frame(x + 60, y + 15, w - 70, 10, C_ACCENT);
         g_text(x + 64, y + 16, f, C_TEXT);
-        /* [native] is written afresh at the next start when it is missing */
-        const char *hint = name_rename && !strcasecmp(name_from, "native")
-                         ? "a new [native] is probed at the next start"
+        /* My Machine is written afresh at the next start when it is missing */
+        const char *hint = name_rename && (!strcasecmp(name_from, NP_SECTION) ||
+                                           !strcasecmp(name_from, NP_SECTION_OLD))
+                         ? "a new My Machine is probed at the next start"
                          : "letters, digits, - and _";
         g_textn(x + 10, y + 28, name_err[0] ? name_err : hint,
                 (w - 20) / 8, name_err[0] ? C_ACCENT : C_DIM);
@@ -1474,7 +1475,7 @@ int main(int argc, char **argv)
         hw_probe(&hw);                        /* before the screen goes up */
         if (hw.ok)
             env_board_machine = hw.np.machine;  /* a metal build is this */
-        /* first start on this board: write [native] before listing */
+        /* first start on this board: write My Machine ([my-machine]) before listing */
         const char *np = getenv("PISTORM_NATIVE_PROBE");
         if (!(np && *np == '0'))
             np_ensure_native_section(cfg_path);

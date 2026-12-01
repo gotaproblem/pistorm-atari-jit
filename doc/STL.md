@@ -36,8 +36,10 @@ By hand (stop the service first):
 Medium resolution (640×200, 4 colours) on a colour monitor, high (640×400)
 on a mono one, from the monitor sense line. Both use the same layout:
 
-- **Desktop:** one icon per build (GEM machine, APJ-OS, Native ST, HDMI build,
-  metal joystick), up to 16.
+- **Desktop:** one icon per build (GEM machine, APJ-OS, *My Machine*, HDMI build,
+  metal joystick), up to 16. *My Machine* (`[my-machine]`) is the real machine
+  on the metal engine, written by STL at its first start
+  ([PSCTRL-CFG.md](PSCTRL-CFG.md#my-machine---the-real-machine-written-for-you)).
 - **Details line:** one line along the bottom, above the taskbar: the
   selected environment's name, then (as far as they fit whole, in this order)
   *Machine* (Atari ST / STE / Mega ST / Falcon, and the TOS in its ROM file:
@@ -55,7 +57,7 @@ on a mono one, from the monitor sense line. Both use the same layout:
   the monitor and frame rate, IDE (the IDE status register answers or not),
   ACSI (a TEST UNIT READY to IDs 0-7 through the DMA chip; the IDs that
   answer are listed). The machine, banks, blitter and TOS come from the same
-  probe that writes the `[native]` build.
+  probe that writes the *My Machine* build (`[my-machine]`).
 - **Taskbar:** the *STL* start button, the PiStorm's CPLD firmware
   (`FW 1.1b`), Pi temperature,
   date and clock. Click the temperature to switch Celsius / Fahrenheit, the
@@ -79,7 +81,7 @@ on a mono one, from the monitor sense line. Both use the same layout:
   *Delete…*. *Rename…* renames the section in place (its place on the
   desktop and its comments stay) and moves `[psctrl]`'s `stl_last`,
   `stl_autolaunch`, `stl_play_env` and `boot` to the new name; renaming
-  `[native]` means a fresh `[native]` is probed and written at the next
+  *My Machine* means a fresh *My Machine* is probed and written at the next
   start. *Delete…* clears those four keys when they named it.
 
 **HDMI.** STL shows the same desktop on HDMI, scaled, when any of these

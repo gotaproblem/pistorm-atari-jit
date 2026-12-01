@@ -2969,8 +2969,8 @@ int main (int argc, char *argv[])
   char boot_section[32];
   int  have_sections = 0;
   memset(boot_section, 0, sizeof boot_section);
-  /* First start on this board: no [native] build yet. Ask the board what
-   * it is and write one (native_probe.c) - now, with the 68k halted and
+  /* First start on this board: no My Machine ([my-machine]) build yet. Ask
+   * the board what it is and write one (native_probe.c) - now, with the 68k halted and
    * nothing loaded, so the page lists it. The real TOS is copied to
    * rom_path/native-tos.rom on the way. PISTORM_NATIVE_PROBE=0 skips it. */
   {

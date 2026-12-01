@@ -20,6 +20,7 @@
 #include <string.h>
 #include <strings.h>
 #include "stl.h"
+#include "native_probe.h"
 #include "setup_cfg.h"
 
 /* the boolean words config_file.c accepts; a bare key is on */
@@ -36,7 +37,10 @@ static int truthy(const char *v)
 
 static void make_title(const char *sec, char *out, size_t n)
 {
-    if (!strcasecmp(sec, "native"))      { snprintf(out, n, "Native ST"); return; }
+    if (!strcasecmp(sec, NP_SECTION) || !strcasecmp(sec, NP_SECTION_OLD)) {
+        snprintf(out, n, NP_TITLE);                 /* the board, on metal */
+        return;
+    }
     if (!strcasecmp(sec, "apj-os"))      { snprintf(out, n, "APJ-OS");    return; }
     if (strlen(sec) <= 4) {                       /* gem -> GEM */
         size_t i;
@@ -201,7 +205,7 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
 
         if (e->metal)                                   e->kind = K_METAL;
         else if (!strncasecmp(s, "apj", 3))             e->kind = K_APJ;
-        else if (!strcasecmp(s, "native"))              e->kind = K_NATIVE;
+        else if (!strcasecmp(s, NP_SECTION) || !strcasecmp(s, NP_SECTION_OLD)) e->kind = K_NATIVE;
         else if (hdmi_vid)                              e->kind = K_HDMI;
         else                                            e->kind = K_TOS;
 

@@ -1,6 +1,6 @@
 /*
  * stl_host_stub.c - lets STL build and draw on any Linux with no
- * PiStorm (make stl-host): the bus, DRM and the [native] probe are
+ * PiStorm (make stl-host): the bus, DRM and the My Machine probe are
  * stubbed. Only for --no-board --shot runs; never linked into ./stl.
  */
 #include <stdint.h>
