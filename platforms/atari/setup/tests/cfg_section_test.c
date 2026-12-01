@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "config_file/config_file.h"
+#include "platforms/atari/setup/setup_cfg.h"
 
 /* stubs: reached only by hdd/acsi lines, which we do not exercise here */
 static char g_last_hdd[512], g_hdd_slot[8][512], g_acsi[8][512];
@@ -220,6 +221,26 @@ int main(void)
               fcfg?fcfg->fdd.img_path_b:"");
 
         char rm[700]; snprintf(rm, sizeof rm, "rm -rf %s %s", base, cfgp); (void)!system(rm);
+    }
+
+    /* sc_rename_section: the header and every line move, in place */
+    {
+        static struct sc_cfg rc;
+        sc_load_text(&rc, "[a]\nx 1\n\n# about b\n[b]\n# inside\ny 2\n\n[c]\nz 3\n");
+        CHECK(sc_rename_section(&rc, "b", "c") != 0, "rename onto an existing section must fail");
+        CHECK(sc_rename_section(&rc, "q", "r") != 0, "rename of a missing section must fail");
+        CHECK(sc_rename_section(&rc, "B", "New-B") == 0, "rename [b] -> [new-b] failed");
+        char secs[8][SC_SEC_LEN];
+        int ns = sc_sections(&rc, secs, 8);
+        CHECK(ns == 3 && !strcmp(secs[1], "new-b"), "sections after rename: %d, [%s]", ns, ns > 1 ? secs[1] : "");
+        CHECK(sc_get(&rc, "new-b", "y") && !strcmp(sc_get(&rc, "new-b", "y"), "2"), "key y did not move");
+        CHECK(!sc_get(&rc, "b", "y"), "[b] still has y");
+        int hdr = 0, cmt = 0;
+        for (int i = 0; i < rc.n; i++) {
+            if (!strcmp(rc.line[i].text, "[new-b]")) hdr = i;
+            if (!strcmp(rc.line[i].text, "# inside")) cmt = i;
+        }
+        CHECK(hdr == 4 && cmt == 5, "header/comment moved: header line %d, comment line %d", hdr, cmt);
     }
 
     unlink(sec);

@@ -287,6 +287,27 @@ int sc_copy_section(struct sc_cfg *c, const char *from, const char *to)
     }
 }
 
+int sc_rename_section(struct sc_cfg *c, const char *from, const char *to)
+{
+    char f[SC_SEC_LEN], t[SC_SEC_LEN];
+    snprintf(f, sizeof f, "%s", from); lower(f);
+    snprintf(t, sizeof t, "%s", to);   lower(t);
+    if (!f[0] || !t[0] || !strcmp(f, t) || section_end(c, f) < 0 || section_end(c, t) >= 0)
+        return -1;
+    int hdr = 0;
+    for (int i = 0; i < c->n; i++) {
+        if (strcmp(c->line[i].sec, f))
+            continue;
+        snprintf(c->line[i].sec, sizeof c->line[i].sec, "%s", t);
+        if (!hdr && !c->line[i].key[0] && c->line[i].text[0] == '[') {
+            snprintf(c->line[i].text, sizeof c->line[i].text, "[%s]", t);
+            hdr = 1;
+        }
+    }
+    c->dirty = 1;
+    return 0;
+}
+
 int sc_del_section(struct sc_cfg *c, const char *sec)
 {
     char s[SC_SEC_LEN];

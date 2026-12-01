@@ -73,10 +73,14 @@ on a mono one, from the monitor sense line. Both use the same layout:
   throttling included. Every change is printed to the console / journal.
   STL only reads it: the since-boot bits are never cleared.
   `PISTORM_STL_THROTTLED=0x50005` fakes a value, to see how it looks.
-- **Start menu:** *Files…*, *New environment…*, *Pi status…*, *HDMI display* (on / off / only),
-  *Restart STL*, *Exit to console*, *Shut down…*. The environments themselves are on the desktop.
-- **Right-click on an icon:** *Launch*, *Settings…*, *Duplicate…*,
-  *Delete…*.
+- **Start menu:** *Files…*, *New environment…*, *Pi status…*, *My Machine…*, *HDMI display* (on / off / only),
+  *STL settings…*, *Restart STL*, *Exit to console*, *Shut down…*. The environments themselves are on the desktop.
+- **Right-click on an icon:** *Launch*, *Settings…*, *Rename…*, *Duplicate…*,
+  *Delete…*. *Rename…* renames the section in place (its place on the
+  desktop and its comments stay) and moves `[psctrl]`'s `stl_last`,
+  `stl_autolaunch`, `stl_play_env` and `boot` to the new name; renaming
+  `[native]` means a fresh `[native]` is probed and written at the next
+  start. *Delete…* clears those four keys when they named it.
 
 **HDMI.** STL shows the same desktop on HDMI, scaled, when any of these
 holds:

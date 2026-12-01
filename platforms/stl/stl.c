@@ -59,6 +59,7 @@ static int nenv, sel;
 static int safe_mode, no_board, hdmi_on, hdmi_only, h12, mdy;
 static int menu_open, menu_sel;
 enum { DLG_NONE, DLG_SHUTDOWN, DLG_MESSAGE, DLG_NAME, DLG_DELETE };
+static int name_rename;                       /* DLG_NAME: rename name_from    */
 static int dlg, dlg_sel;
 static char dlg_text[2][64];
 static char name_buf[SC_SEC_LEN];             /* DLG_NAME: what is typed       */
@@ -428,9 +429,9 @@ static void draw_menu(void)
 }
 
 /* the right-click menu on an icon */
-enum { CX_LAUNCH = 0, CX_SETTINGS, CX_DUP, CX_DELETE, CX_N };
+enum { CX_LAUNCH = 0, CX_SETTINGS, CX_RENAME, CX_DUP, CX_DELETE, CX_N };
 static const char *const ctx_label[CX_N] = {
-    "Launch", "Settings...", "Duplicate...", "Delete...",
+    "Launch", "Settings...", "Rename...", "Duplicate...", "Delete...",
 };
 static int ctx_open, ctx_x, ctx_y, ctx_sel;
 #define CTX_W 128
@@ -463,16 +464,21 @@ static void draw_dialog(void)
     if (dlg == DLG_NAME) {
         int w = 360, h = 62, x = (AW - w) / 2, y = (BAR_Y - h) / 2;
         char t[64], f[40];
-        snprintf(t, sizeof t, name_from[0] ? "Duplicate %.20s" : "New environment", name_from);
+        snprintf(t, sizeof t, name_rename ? "Rename %.20s" :
+                 name_from[0] ? "Duplicate %.20s" : "New environment", name_from);
         draw_window(x, y, w, h, t);
         g_text(x + 10, y + 16, "Name:", C_TEXT);
         snprintf(f, sizeof f, "%.30s_", name_buf);
         g_fill(x + 60, y + 15, w - 70, 10, C_WHITE);
         g_frame(x + 60, y + 15, w - 70, 10, C_ACCENT);
         g_text(x + 64, y + 16, f, C_TEXT);
-        g_textn(x + 10, y + 28, name_err[0] ? name_err : "letters, digits, - and _",
+        /* [native] is written afresh at the next start when it is missing */
+        const char *hint = name_rename && !strcasecmp(name_from, "native")
+                         ? "a new [native] is probed at the next start"
+                         : "letters, digits, - and _";
+        g_textn(x + 10, y + 28, name_err[0] ? name_err : hint,
                 (w - 20) / 8, name_err[0] ? C_ACCENT : C_DIM);
-        draw_button(x + w - 200, y + h - 16, 96, "Create", dlg_sel == 0);
+        draw_button(x + w - 200, y + h - 16, 96, name_rename ? "Rename" : "Create", dlg_sel == 0);
         draw_button(x + w - 96, y + h - 16, 88, "Cancel", dlg_sel == 1);
         return;
     }
@@ -759,8 +765,22 @@ static void ask_name(const char *from)
     dlg = DLG_NAME;
     dlg_sel = 0;
     name_buf[0] = name_err[0] = '\0';
+    name_rename = 0;
     snprintf(name_from, sizeof name_from, "%s", from ? from : "");
 }
+
+static void ask_rename(const char *from)
+{
+    ask_name(from);
+    name_rename = 1;
+    snprintf(name_buf, sizeof name_buf, "%s", from);   /* edit the old name */
+}
+
+/* [psctrl] keys that name a build: a rename carries them over, a delete
+ * clears them */
+static const char *const build_refs[] = { "stl_last", "stl_autolaunch", "boot", "stl_play_env" };
+#define N_BUILD_REFS (sizeof build_refs / sizeof *build_refs)
+
 
 /* the same rule as the page: lower case, letters digits - _, unique */
 static int name_ok(void)
@@ -806,6 +826,37 @@ static void create_env(void)
         open_settings(sel);                      /* straight to its settings */
 }
 
+static void rename_env(void)
+{
+    if (!name_ok())
+        return;
+    char old[SC_SEC_LEN];
+    snprintf(old, sizeof old, "%s", name_from);
+    if (sc_rename_section(&cfg, old, name_buf) != 0) {
+        snprintf(name_err, sizeof name_err, "could not rename [%.15s]", old);
+        return;
+    }
+    for (unsigned k = 0; k < N_BUILD_REFS; k++) {
+        const char *v = sc_get(&cfg, "psctrl", build_refs[k]);
+        if (v && !strcasecmp(v, old))
+            sc_set(&cfg, "psctrl", build_refs[k], name_buf);
+    }
+    if (sc_save(&cfg, cfg_path) != 0) {
+        snprintf(name_err, sizeof name_err, "could not save %.40s", cfg_path);
+        return;
+    }
+    printf("[STL] renamed [%s] to [%s]\n", old, name_buf);
+    char made[SC_SEC_LEN];
+    snprintf(made, sizeof made, "%s", name_buf);
+    dlg = DLG_NONE;
+    reload_envs(made);
+}
+
+static void name_done(void)
+{
+    if (name_rename) rename_env(); else create_env();
+}
+
 static void ask_delete(int i)
 {
     if (i < 0 || i >= nenv)
@@ -825,11 +876,10 @@ static void delete_env(void)
         message("Could not delete it", gone);
         return;
     }
-    static const char *const refs[] = { "stl_last", "stl_autolaunch", "boot" };
-    for (unsigned k = 0; k < sizeof refs / sizeof *refs; k++) {
-        const char *v = sc_get(&cfg, "psctrl", refs[k]);
+    for (unsigned k = 0; k < N_BUILD_REFS; k++) {
+        const char *v = sc_get(&cfg, "psctrl", build_refs[k]);
         if (v && !strcasecmp(v, gone))
-            sc_set(&cfg, "psctrl", refs[k], NULL);
+            sc_set(&cfg, "psctrl", build_refs[k], NULL);
     }
     if (sc_save(&cfg, cfg_path) != 0) {
         fprintf(stderr, "[STL] could not save %s: %s\n", cfg_path, sc_save_error(&cfg));
@@ -909,6 +959,7 @@ static int ctx_do(int r, int *exit_code)
         if (launch(sel)) { *exit_code = STL_EXIT_LAUNCH; return 1; }
         return 0;
     case CX_SETTINGS: open_settings(sel); return 0;
+    case CX_RENAME:   ask_rename(envs[sel].sec); return 0;
     case CX_DUP:      ask_name(envs[sel].sec); return 0;
     case CX_DELETE:   ask_delete(sel); return 0;
     }
@@ -942,7 +993,7 @@ static int on_key(struct si_event k, int *exit_code)
             break;
         case SI_BACKSPACE: if (n) name_buf[n - 1] = '\0'; break;
         case SI_TAB: dlg_sel ^= 1; break;
-        case SI_ENTER: if (dlg_sel == 0) create_env(); else dlg = DLG_NONE; break;
+        case SI_ENTER: if (dlg_sel == 0) name_done(); else dlg = DLG_NONE; break;
         case SI_ESC: dlg = DLG_NONE; break;
         default: break;
         }
@@ -1098,7 +1149,7 @@ static int on_click(int x, int y, int *exit_code)
     }
     if (dlg == DLG_NAME) {
         int w = 360, h = 62, dx = (AW - w) / 2, dy = (BAR_Y - h) / 2;
-        if (inside(x, y, dx + w - 200, dy + h - 16, 96, 12)) create_env();
+        if (inside(x, y, dx + w - 200, dy + h - 16, 96, 12)) name_done();
         else if (inside(x, y, dx + w - 96, dy + h - 16, 88, 12)) dlg = DLG_NONE;
         return 0;
     }
