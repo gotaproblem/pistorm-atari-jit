@@ -36,10 +36,20 @@ By hand (stop the service first):
 Medium resolution (640×200, 4 colours) on a colour monitor, high (640×400)
 on a mono one, from the monitor sense line. Both use the same layout:
 
-- **Desktop:** one icon per build (GEM machine, APJ-OS, *My Machine*, HDMI build,
-  metal joystick), up to 16. *My Machine* (`[my-machine]`) is the real machine
+- **Desktop:** one icon per build, up to 16. The icon says what the build
+  is: an emulated machine by its `machine` - a grey ST wedge (`st`, or no
+  `machine` line), a white STE wedge with a dark stripe and coloured keys
+  (`ste`), a Mega ST box on its keyboard (`megast`), a dark Falcon wedge
+  (`falcon`) - and every metal build, a rendition of the real machine
+  itself, a 68000 chip. *My Machine* (`[my-machine]`) is the real machine
   on the metal engine, written by STL at its first start
   ([PSCTRL-CFG.md](PSCTRL-CFG.md#my-machine---the-real-machine-written-for-you)).
+- **Dragging icons:** press on an icon and move it - a frame shows the cell
+  it will land in on an 8 x 4 grid; drop it there (onto another icon: the
+  two swap). Every icon's place is then kept as `stl_icon col,row` in its
+  own section, so a rename keeps it, a duplicate starts beside it, a delete
+  takes it away. Icons that were never moved fill the first four columns
+  in order, as before. The arrows move to the nearest icon that way.
 - **Details line:** one line along the bottom, above the taskbar: the
   selected environment's name, then (as far as they fit whole, in this order)
   *Machine* (Atari ST / STE / Mega ST / Falcon, and the TOS in its ROM file:
@@ -105,7 +115,7 @@ vanish. Each shows in the journal (`journalctl -u pistorm`) as
 
 | | |
 |---|---|
-| arrows | move between builds |
+| arrows | move to the nearest build that way |
 | click | select a build (on the desktop or in the start menu) - never launches |
 | double-click, Enter, pad A or Start | launch the selected build |
 | a letter | jump to the next build starting with it |

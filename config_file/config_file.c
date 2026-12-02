@@ -1568,6 +1568,9 @@ struct emulator_config *load_config_file_section(char *filename,
          * runs); `engine emulator` is this program, the default. */
         if (!strcasecmp(cur_cmd, "engine") || !strncasecmp(cur_cmd, "metal_", 6))
           break;
+        /* `stl_icon` (and any stl_*): STL's own, where its icon sits */
+        if (!strncasecmp(cur_cmd, "stl_", 4))
+          break;
         if (!strcasecmp(cur_cmd, "vga_render") ||
             !strcasecmp(cur_cmd, "loopcycles") ||
             !strcasecmp(cur_cmd, "rtc")) {

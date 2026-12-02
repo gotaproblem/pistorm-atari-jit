@@ -67,7 +67,10 @@ void g_compose(struct ss_screen *ss, int mx, int my_phys, int show_ptr);
 int  g_screenshot(const struct ss_screen *ss, const char *path);
 
 /* ---- icons ---------------------------------------------------------- */
-enum { K_TOS = 0, K_METAL, K_APJ, K_NATIVE, K_HDMI, K_NKIND };
+/* the icon says what the build is: an emulated ST / STE / Mega ST /
+ * Falcon by its `machine`, and any metal build - the real machine itself -
+ * a 68000 chip */
+enum { K_ST = 0, K_STE, K_MEGAST, K_FALCON, K_REAL, K_NKIND };
 
 /* ---- stl_env.c ---------------------------------------------------- */
 #define MAX_ENV 16
@@ -76,6 +79,8 @@ struct env {
     char title[24];         /* shown under the icon              */
     int  kind;              /* K_*                               */
     int  metal;             /* engine metal                      */
+    int  col, row;          /* its desktop cell (`stl_icon col,row`
+                               in its section; -1 = not placed)  */
     char line[7][48];       /* the details panel                 */
 };
 

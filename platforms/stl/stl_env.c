@@ -201,13 +201,23 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
 
         const char *eng = sc_get(c, s, "engine");
         e->metal = eng && !strncasecmp(eng, "metal", 5);
-        int hdmi_vid = sc_get(c, s, "vga") != NULL || truthy(sc_get(c, s, "psvidel"));
-
-        if (e->metal)                                   e->kind = K_METAL;
-        else if (!strncasecmp(s, "apj", 3))             e->kind = K_APJ;
-        else if (!strcasecmp(s, NP_SECTION) || !strcasecmp(s, NP_SECTION_OLD)) e->kind = K_NATIVE;
-        else if (hdmi_vid)                              e->kind = K_HDMI;
-        else                                            e->kind = K_TOS;
+        {   /* where its icon was dragged to (stl.c places the rest) */
+            const char *p = sc_get(c, s, "stl_icon");
+            int cc, rr;
+            e->col = e->row = -1;
+            if (p && sscanf(p, "%d,%d", &cc, &rr) == 2 && cc >= 0 && rr >= 0) {
+                e->col = cc;
+                e->row = rr;
+            }
+        }
+        {   /* the icon: the real machine, or the machine emulated */
+            const char *m = sc_get(c, s, "machine");
+            e->kind = e->metal                                     ? K_REAL :
+                      !m                                           ? K_ST :
+                      !strcasecmp(m, "ste")                        ? K_STE :
+                      !strcasecmp(m, "megast") || !strcasecmp(m, "mst") ? K_MEGAST :
+                      !strcasecmp(m, "falcon")                     ? K_FALCON : K_ST;
+        }
 
         /* details panel: Machine (+ TOS), Memory, CPU, Blitter, IDE, ACSI,
          * Screen - 36 characters each. A metal build says so in its CPU

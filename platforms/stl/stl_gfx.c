@@ -119,54 +119,59 @@ int  g_text_w(const char *s)                    { return 8 * (int)strlen(s); }
 /* ---- icons: 32x16 logical (32x32 on a mono screen, square there;
  * on medium the 2:1 pixels make them look 32x32 too) ---------------- */
 
-static void icon_screen(int x, int y, int bezel, int glass)
+/* the one-piece ST case seen from the front-top: a wedge keyboard with
+ * the function keys along its top edge */
+static void icon_wedge(int x, int y, int body, int keys, int fkeys)
 {
-    g_fill(x + 2, y, 28, 12, bezel);          /* case                     */
-    g_frame(x + 2, y, 28, 12, C_TEXT);
-    g_fill(x + 6, y + 2, 20, 8, glass);       /* screen                   */
-    g_fill(x + 12, y + 12, 8, 2, C_TEXT);     /* neck                     */
-    g_fill(x + 6, y + 14, 20, 2, C_TEXT);     /* foot                     */
+    g_fill(x + 2, y + 4, 28, 11, body);           /* the case                 */
+    g_frame(x + 2, y + 4, 28, 11, C_TEXT);
+    for (int k = 0; k < 5; k++)                   /* the function keys        */
+        g_fill(x + 5 + k * 4, y + 6, 3, 1, fkeys);
+    for (int r = 0; r < 3; r++)                   /* the key rows             */
+        for (int k = 0; k < 6; k++)
+            g_fill(x + 5 + k * 3 + (r & 1), y + 8 + r * 2, 2, 1, keys);
+    g_fill(x + 8, y + 13, 10, 1, keys);           /* space bar                */
+    g_fill(x + 24, y + 8, 4, 5, keys);            /* keypad                   */
 }
 
 void g_icon(int x, int y, int kind)
 {
     switch (kind) {
-    case K_TOS:                               /* ST monitor, GEM desktop  */
-        icon_screen(x, y, C_FACE, C_WHITE);
-        g_fill(x + 6, y + 2, 20, 1, C_ACCENT);   /* menu bar               */
-        g_fill(x + 8, y + 4, 4, 2, C_TEXT);      /* two desktop icons      */
-        g_fill(x + 8, y + 7, 4, 2, C_TEXT);
+    case K_ST:                                    /* 520/1040 ST: grey wedge   */
+        icon_wedge(x, y, C_FACE, C_TEXT, C_TEXT);
         break;
-    case K_HDMI:                              /* flat panel, wide         */
-        g_fill(x, y + 1, 32, 11, C_TEXT);
-        g_fill(x + 2, y + 2, 28, 9, C_ACCENT);
-        g_fill(x + 4, y + 9, 24, 1, C_WHITE);    /* taskbar                */
-        g_fill(x + 14, y + 12, 4, 2, C_TEXT);
-        g_fill(x + 8, y + 14, 16, 1, C_TEXT);
+    case K_STE:                                   /* STE: the wedge, its        */
+        icon_wedge(x, y, C_WHITE, C_ACCENT, C_ACCENT);  /* keys coloured, and */
+        g_fill(x + 2, y + 1, 28, 2, C_TEXT);      /* a dark stripe on top        */
         break;
-    case K_APJ:                               /* a window on a desktop    */
-        icon_screen(x, y, C_FACE, C_ACCENT);
-        g_fill(x + 9, y + 3, 12, 5, C_WHITE);
-        g_fill(x + 9, y + 3, 12, 1, C_TEXT);
-        g_fill(x + 6, y + 9, 20, 1, C_FACE);     /* taskbar                */
+    case K_MEGAST:                                /* Mega ST: a box on a slim   */
+        g_fill(x + 4, y + 0, 24, 7, C_FACE);      /* keyboard                   */
+        g_frame(x + 4, y + 0, 24, 7, C_TEXT);
+        g_fill(x + 18, y + 3, 7, 1, C_TEXT);      /* floppy slot                */
+        g_fill(x + 7, y + 3, 2, 1, C_ACCENT);     /* power light                */
+        g_fill(x + 1, y + 10, 30, 6, C_FACE);
+        g_frame(x + 1, y + 10, 30, 6, C_TEXT);
+        for (int k = 0; k < 8; k++)
+            g_fill(x + 4 + k * 3, y + 12, 2, 1, C_TEXT);
+        g_fill(x + 8, y + 14, 12, 1, C_TEXT);
         break;
-    case K_METAL:                             /* a joystick               */
-        g_fill(x + 6, y + 10, 20, 5, C_TEXT);    /* base                   */
-        g_fill(x + 8, y + 11, 16, 3, C_FACE);
-        g_fill(x + 15, y + 3, 2, 8, C_TEXT);     /* stick                  */
-        g_fill(x + 12, y + 0, 8, 4, C_ACCENT);   /* knob                   */
-        g_frame(x + 12, y + 0, 8, 4, C_TEXT);
-        g_fill(x + 20, y + 9, 4, 2, C_ACCENT);   /* fire button            */
+    case K_FALCON:                                /* Falcon030: the dark wedge  */
+        icon_wedge(x, y, C_TEXT, C_FACE, C_ACCENT);
+        g_fill(x + 22, y + 5, 6, 1, C_ACCENT);    /* the badge                  */
         break;
-    case K_NATIVE:                            /* the ST itself: keyboard  */
-    default:
-        g_fill(x, y + 4, 32, 10, C_TEXT);
-        g_fill(x + 2, y + 5, 28, 8, C_FACE);
-        for (int r = 0; r < 3; r++)              /* key rows               */
-            for (int k = 0; k < 6; k++)
-                g_fill(x + 4 + k * 4, y + 6 + r * 2, 2, 1, C_TEXT);
-        g_fill(x + 8, y + 12, 14, 1, C_TEXT);    /* space bar              */
-        g_fill(x + 27, y + 6, 2, 1, C_ACCENT);   /* power light            */
+    case K_REAL:                                  /* the real machine (metal):  */
+    default:                                      /* a 68000, pins and all      */
+        for (int p = 0; p < 8; p++) {
+            g_fill(x + 4 + p * 3, y + 1, 2, 3, C_WHITE);
+            g_frame(x + 4 + p * 3, y + 1, 2, 3, C_TEXT);
+            g_fill(x + 4 + p * 3, y + 12, 2, 3, C_WHITE);
+            g_frame(x + 4 + p * 3, y + 12, 2, 3, C_TEXT);
+        }
+        g_fill(x + 3, y + 3, 26, 10, C_TEXT);     /* the chip                   */
+        g_fill(x + 3, y + 7, 2, 2, C_FACE);       /* its notch                  */
+        g_fill(x + 9, y + 6, 14, 1, C_FACE);      /* "MC68000"                  */
+        g_fill(x + 9, y + 9, 9, 1, C_FACE);
+        g_fill(x + 25, y + 5, 2, 2, C_ACCENT);    /* pin 1                      */
         break;
     }
 }

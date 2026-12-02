@@ -120,19 +120,86 @@ static int log_y(int py) { return g_mono() ? py / 2 : py; }
 #define START_W   72
 #define CELL_W    80
 #define CELL_H    40
-#define GRID_X    8
+#define GRID_X    0
 #define GRID_Y    8
-#define GRID_COLS 4
+#define GRID_COLS 4                     /* new icons fill these columns first */
+#define DESK_COLS 8                     /* where icons can be dragged to      */
+#define DESK_ROWS 4
+#define CELL_STEP 78                    /* 8 across: the last label stays on */
 #define PANEL_W   280
 #define MENU_W    208
 #define ROW_H     10
 #define STRIP_H   11                    /* the selected build, above the bar */
 #define STRIP_Y   (BAR_Y - STRIP_H)
 
+static void cell_xy(int col, int row, int *x, int *y)
+{
+    *x = GRID_X + 8 + col * CELL_STEP;
+    *y = GRID_Y + row * CELL_H;
+}
+
+/* ---- icon places ---------------------------------------------------- */
+/* Each icon has a cell on an 8 x 4 desktop grid. One dragged there keeps
+ * it (`stl_icon col,row` in its own section, so a rename, a duplicate and
+ * a delete carry it); the rest fill the free cells of the first four
+ * columns in order, then any free cell - the old 4-across layout until
+ * something is moved. A cell claimed twice (a duplicate) goes to the
+ * first; the second is placed as a new one. */
+static void place_icons(void)
+{
+    static char used[DESK_ROWS][DESK_COLS];
+    memset(used, 0, sizeof used);
+    for (int i = 0; i < nenv; i++) {
+        struct env *e = &envs[i];
+        if (e->col >= 0 && e->col < DESK_COLS && e->row >= 0 && e->row < DESK_ROWS &&
+            !used[e->row][e->col])
+            used[e->row][e->col] = 1;
+        else
+            e->col = e->row = -1;
+    }
+    for (int i = 0; i < nenv; i++) {
+        struct env *e = &envs[i];
+        for (int pass = 0; pass < 2 && e->col < 0; pass++)
+            for (int k = 0; k < DESK_ROWS * DESK_COLS && e->col < 0; k++) {
+                int ncol = pass ? DESK_COLS : GRID_COLS;
+                if (!pass && k >= DESK_ROWS * GRID_COLS)
+                    break;
+                int c = k % ncol, r = k / ncol;
+                if (r < DESK_ROWS && !used[r][c]) {
+                    used[r][c] = 1;
+                    e->col = c;
+                    e->row = r;
+                }
+            }
+    }
+}
+
 static void cell_rect(int i, int *x, int *y)
 {
-    *x = GRID_X + (i % GRID_COLS) * CELL_W;
-    *y = GRID_Y + (i / GRID_COLS) * CELL_H;
+    cell_xy(envs[i].col, envs[i].row, x, y);
+}
+
+static int env_at(int col, int row)
+{
+    for (int i = 0; i < nenv; i++)
+        if (envs[i].col == col && envs[i].row == row)
+            return i;
+    return -1;
+}
+
+/* the arrows: the nearest icon that way */
+static int icon_toward(int from, int dc, int dr)
+{
+    int best = -1, bd = 1 << 30;
+    for (int i = 0; i < nenv; i++) {
+        if (i == from) continue;
+        int c = envs[i].col - envs[from].col, r = envs[i].row - envs[from].row;
+        int along = dc ? c * dc : r * dr, across = dc ? r : c;
+        if (along <= 0) continue;
+        int d = along * along * 4 + across * across * 16;   /* straight on first */
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best < 0 ? from : best;
 }
 
 /* start menu rows: New environment..., a separator, then Restart /
@@ -172,26 +239,109 @@ static void draw_window(int x, int y, int w, int h, const char *title)
     g_textn(x + 6, y + 2, title, (w - 12) / 8, C_WHITE);
 }
 
+/* a drag in progress: the icon follows the pointer, a frame shows the
+ * cell it will land in (drag_* below, set by the mouse code) */
+static int drag_i = -1, drag_on, drag_px, drag_py, drag_ox, drag_oy, drag_sx, drag_sy;
+
+static void drop_cell(int px, int py, int *col, int *row)
+{
+    int c = (px - drag_ox - GRID_X - 8 + CELL_STEP / 2) / CELL_STEP;
+    int r = (py - drag_oy - GRID_Y + CELL_H / 2) / CELL_H;
+    *col = c < 0 ? 0 : c >= DESK_COLS ? DESK_COLS - 1 : c;
+    *row = r < 0 ? 0 : r >= DESK_ROWS ? DESK_ROWS - 1 : r;
+}
+
+/* the drop: the icon takes the cell (one there swaps to where it came
+ * from), and every icon's place is written, so none moves by itself when
+ * the others' order changes */
+static void icon_drop(void)
+{
+    int c, r;
+    drop_cell(drag_px, drag_py, &c, &r);
+    struct env *e = &envs[drag_i];
+    if (c == e->col && r == e->row)
+        return;
+    int other = env_at(c, r);
+    if (other >= 0) {
+        envs[other].col = e->col;
+        envs[other].row = e->row;
+    }
+    e->col = c;
+    e->row = r;
+    for (int i = 0; i < nenv; i++) {
+        char v[16];
+        snprintf(v, sizeof v, "%d,%d", envs[i].col, envs[i].row);
+        sc_set(&cfg, envs[i].sec, "stl_icon", v);
+    }
+    if (sc_save(&cfg, cfg_path) != 0)
+        fprintf(stderr, "[STL] icon places: cannot save %s\n", cfg_path);
+}
+
+/* the pointer moved with the left button down: a drag starts 4 px from
+ * the press. 1 = redraw */
+static int drag_motion(int x, int y)
+{
+    if (drag_i < 0)
+        return 0;
+    drag_px = x;
+    drag_py = y;
+    if (!drag_on && (abs(x - drag_sx) > 3 || abs(y - drag_sy) > 3)) {
+        drag_on = 1;
+        last_click_env = -1;                /* a drop is not half a double-click */
+    }
+    return drag_on;
+}
+
+/* the left button released: a drag drops. 1 = redraw */
+static int drag_release(int x, int y)
+{
+    int was = drag_on && drag_i >= 0 && drag_i < nenv;
+    if (was) {
+        drag_px = x;
+        drag_py = y;
+        icon_drop();
+    }
+    drag_on = 0;
+    drag_i = -1;
+    return was;
+}
+
+static void draw_one(int i, int x, int y, int on)
+{
+    if (on)
+        g_fill(x + 18, y - 2, 44, 20, C_FACE);
+    g_icon(x + 24, y, envs[i].kind);
+    const char *t = envs[i].title;
+    int chars = (int)strlen(t) > 10 ? 10 : (int)strlen(t);
+    int tw = chars * 8, tx = x + (CELL_W - tw) / 2, ty = y + 22;
+    if (tx < 0) tx = 0;
+    if (tx + tw > AW) tx = AW - tw;
+    if (g_mono()) {
+        g_fill(tx - 2, ty - 1, tw + 4, 10, on ? C_TEXT : C_WHITE);
+        g_textn(tx, ty, t, chars, on ? C_WHITE : C_TEXT);
+    } else {
+        if (on)
+            g_fill(tx - 2, ty - 1, tw + 4, 10, C_WHITE);
+        g_textn(tx, ty, t, chars, on ? C_TEXT : C_WHITE);
+    }
+}
+
 static void draw_icons(void)
 {
     for (int i = 0; i < nenv; i++) {
         int x, y;
+        if (drag_on && i == drag_i)
+            continue;                       /* drawn last, on the pointer */
         cell_rect(i, &x, &y);
-        int on = i == sel && !menu_open;
-        if (on)
-            g_fill(x + 18, y - 2, 44, 20, C_FACE);
-        g_icon(x + 24, y, envs[i].kind);
-        const char *t = envs[i].title;
-        int chars = (int)strlen(t) > 10 ? 10 : (int)strlen(t);
-        int tw = chars * 8, tx = x + (CELL_W - tw) / 2, ty = y + 22;
-        if (g_mono()) {
-            g_fill(tx - 2, ty - 1, tw + 4, 10, on ? C_TEXT : C_WHITE);
-            g_textn(tx, ty, t, chars, on ? C_WHITE : C_TEXT);
-        } else {
-            if (on)
-                g_fill(tx - 2, ty - 1, tw + 4, 10, C_WHITE);
-            g_textn(tx, ty, t, chars, on ? C_TEXT : C_WHITE);
-        }
+        draw_one(i, x, y, i == sel && !menu_open);
+    }
+    if (drag_on && drag_i >= 0 && drag_i < nenv) {
+        int c, r, x, y;
+        drop_cell(drag_px, drag_py, &c, &r);
+        cell_xy(c, r, &x, &y);
+        g_frame(x + 8, y - 3, CELL_W - 16, CELL_H - 4, C_WHITE);   /* where it lands */
+        g_frame(x + 9, y - 2, CELL_W - 18, CELL_H - 6, C_TEXT);
+        draw_one(drag_i, drag_px - drag_ox, drag_py - drag_oy, 1);
     }
     if (nenv == 0) {
         g_fill(GRID_X, GRID_Y, 320, 22, C_WHITE);
@@ -675,6 +825,7 @@ static void reload_envs(const char *keep)
     if (sc_load(&cfg, cfg_path) != 0)
         fprintf(stderr, "[STL] cannot re-read %s\n", cfg_path);
     nenv = env_load(&cfg, envs, MAX_ENV);
+    place_icons();
     sel = 0;
     for (int i = 0; i < nenv; i++)
         if (!strcasecmp(envs[i].sec, want))
@@ -1078,10 +1229,10 @@ static int on_key(struct si_event k, int *exit_code)
         return 0;
     }
     switch (k.key) {
-    case SI_LEFT:  if (sel > 0) sel--; break;
-    case SI_RIGHT: if (sel + 1 < nenv) sel++; break;
-    case SI_UP:    if (sel - GRID_COLS >= 0) sel -= GRID_COLS; break;
-    case SI_DOWN:  if (sel + GRID_COLS < nenv) sel += GRID_COLS; break;
+    case SI_LEFT:  if (nenv) sel = icon_toward(sel, -1, 0); break;
+    case SI_RIGHT: if (nenv) sel = icon_toward(sel, 1, 0); break;
+    case SI_UP:    if (nenv) sel = icon_toward(sel, 0, -1); break;
+    case SI_DOWN:  if (nenv) sel = icon_toward(sel, 0, 1); break;
     case SI_HOME:  sel = 0; break;
     case SI_F1: case SI_TAB: case SI_ESC:
         menu_open = 1; menu_sel = 0; break;
@@ -1231,7 +1382,14 @@ static int on_click(int x, int y, int *exit_code)
             if (dbl) {
                 last_click_env = -1;
                 if (launch(i)) { *exit_code = STL_EXIT_LAUNCH; return 1; }
+                return 0;
             }
+            drag_i = i;                         /* a drag may start here */
+            drag_on = 0;
+            drag_sx = drag_px = x;
+            drag_sy = drag_py = y;
+            drag_ox = x - cx;
+            drag_oy = y - cy;
             return 0;
         }
     }
@@ -1530,6 +1688,7 @@ int main(int argc, char **argv)
 
     stat_init(cfg_path);                    /* the events log, the kernel log */
     nenv = env_load(&cfg, envs, MAX_ENV);
+    place_icons();
     {
         const char *last = sc_get(&cfg, "psctrl", "stl_last");
         for (int i = 0; last && i < nenv; i++)
@@ -1633,6 +1792,8 @@ int main(int argc, char **argv)
                 if (sscanf(k + 1, "%d,%d;%n", &px, &py, &used) == 2 && used) {
                     mx = px; my = g_mono() ? py * 2 : py;
                     k += used;
+                    if (test_held)
+                        drag_motion(mx, log_y(my));
                     if (files_is_open())
                         files_motion(mx, log_y(my), test_held);
                 }
@@ -1640,6 +1801,7 @@ int main(int argc, char **argv)
             }
             case '(': test_held = 1; on_click(mx, log_y(my), &exit_code); continue;
             case ')': test_held = 0;
+                drag_release(mx, log_y(my));
                 if (files_is_open()) files_release(mx, log_y(my));
                 if (set_is_open()) set_release(mx, log_y(my));
                 continue;
@@ -1709,6 +1871,8 @@ int main(int argc, char **argv)
                 redraw = 1;
             if (files_is_open() && !dlg && files_motion(mx, log_y(my), e.buttons & 1))
                 redraw = 1;
+            if ((e.buttons & 1) && moved && drag_motion(mx, log_y(my)))
+                redraw = 1;
             /* Mouse-button bounce: the ST mouse's microswitches chatter, and
              * the IKBD reports every edge, so a release could arrive as
              * release-press-release - a second click that closed the list
@@ -1719,6 +1883,8 @@ int main(int argc, char **argv)
             int right_down = (e.buttons & 2) && !(buttons_prev & 2);
             if (!(e.buttons & 1) && (buttons_prev & 1)) {
                 btn_up_t[0] = tb;
+                if (drag_release(mx, log_y(my)))
+                    redraw = 1;
                 if (set_is_open() && !dlg && set_release(mx, log_y(my)))
                     redraw = 1;
                 if (files_is_open() && !dlg && files_release(mx, log_y(my)))
