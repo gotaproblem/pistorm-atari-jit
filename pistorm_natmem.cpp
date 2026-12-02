@@ -4781,13 +4781,25 @@ static inline int iot_on(void)
 }
 static void iot_line(int w, int size, uaecptr a, uae_u32 v)
 {
+    /* identical consecutive lines fold into "N repeats of: <line>", as
+     * Hatari's trace does (a polled register would fill any cap); a
+     * long run is flushed every 100000 so a hang in a poll still shows */
     static const char *fmt[] = { "", "$%02x", "$%04x", "", "$%08x" };
-    char val[16];
+    static char last[96];
+    static unsigned long reps;
+    char val[16], line[96];
     snprintf(val, sizeof val, fmt[size], (unsigned)v);
-    fprintf(g_iot, "IO %s.%c $%08x = %s pc=%x\n", w ? "write" : "read",
-            size == 1 ? 'b' : size == 2 ? 'w' : 'l',
-            (unsigned)(0xFF000000u | (a & 0x00FFFFFFu)), val,
-            (unsigned)(regs.instruction_pc & 0x00FFFFFFu));
+    snprintf(line, sizeof line, "IO %s.%c $%08x = %s pc=%x", w ? "write" : "read",
+             size == 1 ? 'b' : size == 2 ? 'w' : 'l',
+             (unsigned)(0xFF000000u | (a & 0x00FFFFFFu)), val,
+             (unsigned)(regs.instruction_pc & 0x00FFFFFFu));
+    if (!strcmp(line, last)) {
+        if (++reps >= 100000) { fprintf(g_iot, "%lu repeats of: %s\n", reps, last); reps = 0; }
+        return;
+    }
+    if (reps) { fprintf(g_iot, "%lu repeats of: %s\n", reps, last); reps = 0; }
+    strcpy(last, line);
+    fprintf(g_iot, "%s\n", line);
     if (--g_iot_left == 0) { fprintf(g_iot, "IOTRACE: limit reached\n"); fclose(g_iot); g_iot = NULL; }
 }
 #define IOT_GET(n, sz) \

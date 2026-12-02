@@ -259,7 +259,7 @@ set them in `run-pistorm.sh` or with `sudo env VAR=... sh run-pistorm.sh`.
 |---|---|
 | `PISTORM_JIT=0` (or `touch /tmp/pistorm_jit_off`) | JIT off without editing the cfg |
 | `PISTORM_CPU_DIAG=1` | exception and bus-error traces, PC history at a reset; at a crash also the last 8192 interrupts / RTEs / STOPs / TRAPs with their times and the governor's lead (`[IRQTL]`), and the code the PC ring ran through |
-| `PISTORM_IO_TRACE=<file>` (`PISTORM_IO_TRACE_MAX`, default 400000) | every guest access to `$FF8000-$FFFFFF` written to the file in Hatari's `--trace io_read,io_write` format, with the PC, so a boot can be diffed against Hatari's |
+| `PISTORM_IO_TRACE=<file>` (`PISTORM_IO_TRACE_MAX`, default 400000 distinct lines) | every guest access to `$FF8000-$FFFFFF` written to the file in Hatari's `--trace io_read,io_write` format, with the PC, identical lines folded into `N repeats of:` as Hatari does, so a boot can be diffed against Hatari's |
 | `PISTORM_GOV_KHZ=n` | the governor's rate by hand (1000..64000), instead of following the board's clock |
 | `PISTORM_GOV_REPORT=1` | the `[GOV]` line every 5 s (rate reached, beam-timed handlers, leads written off), not only when the rate is short |
 | `PISTORM_GOV_LEAD_MAX_US=n` | write off a lead over the real clock larger than n us (default 1000; 0 = never) |
