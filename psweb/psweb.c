@@ -28,8 +28,9 @@
  *                               under psweb.socket the next connect restarts us
  *   PSWEB_CACHE=full            keep WebKit's desktop caching (old web processes
  *                               stay for back/forward); default is lean
- *   PSWEB_GPU=1                 composite on the V3D and read frames back
- *                               (default: the SHM path, Mesa in software)
+ *   PSWEB_GPU=0                 composite with Mesa in software (the SHM
+ *                               path) instead of on the V3D; the default is
+ *                               the V3D, falling back to SHM if it fails
  *   PSWEB_GPU_FLIP=1            the GPU readback is upside down: flip it
  *   PSWEB_DRI=/dev/dri/...      render node for PSWEB_GPU (renderD128)
  *   PSWEB_FPS=20                most frames per second WebKit is asked for
@@ -476,7 +477,7 @@ static void on_export_shm_buffer(void *data, struct wpe_fdo_shm_exported_buffer 
 
 /* ------------------------------------------------------- GPU path ------ */
 /*
- * PSWEB_GPU=1: WebKit composites on the V3D (GL through Mesa's v3d driver on
+ * Default (PSWEB_GPU=0 turns it off): WebKit composites on the V3D (GL through Mesa's v3d driver on
  * /dev/dri/renderD128) instead of Mesa in software on core 1, and exports
  * each frame as an EGLImage. psweb reads it back with glReadPixels on its
  * own GLES context on the same display - the GPU does the detiling, the
@@ -1460,7 +1461,7 @@ int main(int argc, char **argv)
     wpe_loader_init("libWPEBackend-fdo-1.0.so");
     {
         const char *e = getenv("PSWEB_GPU");
-        g_gpu = e && atoi(e) > 0;
+        g_gpu = !(e && *e && atoi(e) == 0);     /* on unless PSWEB_GPU=0 */
         e = getenv("PSWEB_GPU_FLIP");
         g_gpu_flip = e && atoi(e) > 0;
     }
