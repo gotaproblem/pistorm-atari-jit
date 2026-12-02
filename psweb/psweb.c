@@ -28,6 +28,10 @@
  *                               under psweb.socket the next connect restarts us
  *   PSWEB_CACHE=full            keep WebKit's desktop caching (old web processes
  *                               stay for back/forward); default is lean
+ *   PSWEB_GPU=1                 composite on the V3D and read frames back
+ *                               (default: the SHM path, Mesa in software)
+ *   PSWEB_GPU_FLIP=1            the GPU readback is upside down: flip it
+ *   PSWEB_DRI=/dev/dri/...      render node for PSWEB_GPU (renderD128)
  *   PSWEB_FPS=20                most frames per second WebKit is asked for
  *                               (0 = as many as the emulator takes)
  *   PSWEB_DEBUG=1               chatter, and frame rate / pixels sent every 5 s
@@ -41,6 +45,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +63,12 @@
 #include <wpe/wpe.h>
 #include <wpe/fdo.h>
 #include <wpe/unstable/fdo-shm.h>
+#include <wpe/fdo-egl.h>
+#include <gbm.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
 #include <wpe/webkit.h>
 #include <wayland-server.h>
 
@@ -113,6 +124,9 @@ static WebKitUserContentFilter *g_filter;   /* compiled blocker, or NULL */
  * so its compositor - Mesa in software on core 1 - runs at this rate at
  * most while anything on the page moves. 0 = as fast as the guest takes them */
 static double g_frame_us;
+
+static int g_gpu;                   /* PSWEB_GPU: composite on the V3D */
+static int g_gpu_flip;              /* PSWEB_GPU_FLIP=1: readback is upside down */
 static double g_last_complete;
 
 /* what each frame cost, for PSWEB_DEBUG: printed every few seconds */
@@ -196,28 +210,33 @@ static void send_flags(void)
 /* --------------------------------------------------------- frame path --- */
 
 /* ARGB8888 (little-endian words) -> the guest's format */
-static void convert(const uint8_t *src, int src_stride, int w, int h)
+/* src rows are 32-bit pixels: wl_shm ARGB8888 (B G R A in memory) from the
+ * SHM path, or R G B A bytes from glReadPixels on the GPU path (rgba = 1).
+ * src_stride may be negative to walk a bottom-up readback. */
+static void convert(const uint8_t *src, ptrdiff_t src_stride, int w, int h, int rgba)
 {
+    int rs = rgba ? 0 : 16, bs = rgba ? 16 : 0;
     if (V.bpp == 32) {
         for (int y = 0; y < h; y++) {
-            const uint32_t *s = (const uint32_t *) (src + (size_t) y * src_stride);
+            const uint32_t *s = (const uint32_t *) (src + (ptrdiff_t) y * src_stride);
             uint8_t *d = V.staging + (size_t) y * V.staging_stride;
             for (int x = 0; x < w; x++) {
                 uint32_t p = s[x];
                 d[0] = 0;
-                d[1] = (uint8_t) (p >> 16);
+                d[1] = (uint8_t) (p >> rs);
                 d[2] = (uint8_t) (p >> 8);
-                d[3] = (uint8_t) p;
+                d[3] = (uint8_t) (p >> bs);
                 d += 4;
             }
         }
     } else {                                    /* 16: big-endian RGB565 */
         for (int y = 0; y < h; y++) {
-            const uint32_t *s = (const uint32_t *) (src + (size_t) y * src_stride);
+            const uint32_t *s = (const uint32_t *) (src + (ptrdiff_t) y * src_stride);
             uint8_t *d = V.staging + (size_t) y * V.staging_stride;
             for (int x = 0; x < w; x++) {
                 uint32_t p = s[x];
-                uint16_t v = (uint16_t) (((p >> 8) & 0xf800) | ((p >> 5) & 0x07e0) | ((p >> 3) & 0x001f));
+                uint32_t r = (p >> rs) & 0xff, g = (p >> 8) & 0xff, b = (p >> bs) & 0xff;
+                uint16_t v = (uint16_t) (((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
                 d[0] = (uint8_t) (v >> 8);
                 d[1] = (uint8_t) v;
                 d += 2;
@@ -386,27 +405,135 @@ static void publish(void)
     V.staging_fresh = 0;
 }
 
+/* a new frame from WebKit, either path: into the staging buffer */
+static void stage_frame(const uint8_t *src, ptrdiff_t stride, int w, int h, int rgba)
+{
+    if (w > V.w) w = V.w;
+    if (h > V.h) h = V.h;
+    if (V.staging_fresh)
+        V.dropped++;               /* the guest never saw the last one */
+    V.staging_w = w;
+    V.staging_h = h;
+    V.staging_stride = w * (V.bpp / 8);
+    convert(src, stride, w, h, rgba);
+    V.staging_fresh = 1;
+}
+
 static void on_export_shm_buffer(void *data, struct wpe_fdo_shm_exported_buffer *buffer)
 {
     (void) data;
     struct wl_shm_buffer *shm = wpe_fdo_shm_exported_buffer_get_shm_buffer(buffer);
     if (shm && V.staging) {
         wl_shm_buffer_begin_access(shm);
-        int w = wl_shm_buffer_get_width(shm);
-        int h = wl_shm_buffer_get_height(shm);
-        int stride = wl_shm_buffer_get_stride(shm);
-        if (w > V.w) w = V.w;
-        if (h > V.h) h = V.h;
-        if (V.staging_fresh)
-            V.dropped++;               /* the guest never saw the last one */
-        V.staging_w = w;
-        V.staging_h = h;
-        V.staging_stride = w * (V.bpp / 8);
-        convert(wl_shm_buffer_get_data(shm), stride, w, h);
+        stage_frame(wl_shm_buffer_get_data(shm), wl_shm_buffer_get_stride(shm),
+                    wl_shm_buffer_get_width(shm), wl_shm_buffer_get_height(shm), 0);
         wl_shm_buffer_end_access(shm);
-        V.staging_fresh = 1;
     }
-    wpe_view_backend_exportable_fdo_dispatch_release_shm_exported_buffer(V.exportable, buffer);
+    if (g_gpu)
+        wpe_view_backend_exportable_fdo_egl_dispatch_release_shm_exported_buffer(V.exportable, buffer);
+    else
+        wpe_view_backend_exportable_fdo_dispatch_release_shm_exported_buffer(V.exportable, buffer);
+    V.ack_pending = 1;
+}
+
+/* ------------------------------------------------------- GPU path ------ */
+/*
+ * PSWEB_GPU=1: WebKit composites on the V3D (GL through Mesa's v3d driver on
+ * /dev/dri/renderD128) instead of Mesa in software on core 1, and exports
+ * each frame as an EGLImage. psweb reads it back with glReadPixels on its
+ * own GLES context on the same display - the GPU does the detiling, the
+ * CPU only the copy - and from there it is the same convert/diff/publish.
+ * Tiles are still painted by Skia on the CPU unless the environment says
+ * otherwise (WEBKIT_SKIA_ENABLE_CPU_RENDERING=0): webbench found that the
+ * faster painter here.
+ */
+static EGLDisplay g_egl_dpy = EGL_NO_DISPLAY;
+static EGLContext g_egl_ctx = EGL_NO_CONTEXT;
+static struct gbm_device *g_gbm;
+static GLuint g_tex, g_fbo;
+static uint8_t *g_rb;                /* glReadPixels lands here */
+static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC p_glEGLImageTargetTexture2DOES;
+
+static int gpu_init(void)
+{
+    const char *node = getenv("PSWEB_DRI");
+    if (!node || !*node)
+        node = "/dev/dri/renderD128";
+    int fd = open(node, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "[psweb] gpu: %s: %s\n", node, strerror(errno));
+        return 0;
+    }
+    g_gbm = gbm_create_device(fd);
+    if (!g_gbm) {
+        fprintf(stderr, "[psweb] gpu: gbm_create_device failed\n");
+        return 0;
+    }
+    g_egl_dpy = eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, g_gbm, NULL);
+    EGLint maj, min;
+    if (g_egl_dpy == EGL_NO_DISPLAY || !eglInitialize(g_egl_dpy, &maj, &min)) {
+        fprintf(stderr, "[psweb] gpu: no EGL display on %s\n", node);
+        return 0;
+    }
+    eglBindAPI(EGL_OPENGL_ES_API);
+    static const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    g_egl_ctx = eglCreateContext(g_egl_dpy, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, ctx_attr);
+    if (g_egl_ctx == EGL_NO_CONTEXT ||
+        !eglMakeCurrent(g_egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_egl_ctx)) {
+        fprintf(stderr, "[psweb] gpu: no surfaceless GLES2 context (0x%x)\n", eglGetError());
+        return 0;
+    }
+    p_glEGLImageTargetTexture2DOES =
+        (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC) eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    if (!p_glEGLImageTargetTexture2DOES) {
+        fprintf(stderr, "[psweb] gpu: no glEGLImageTargetTexture2DOES\n");
+        return 0;
+    }
+    glGenTextures(1, &g_tex);
+    glBindTexture(GL_TEXTURE_2D, g_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glGenFramebuffers(1, &g_fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    g_rb = malloc((size_t) PSWEB_MAX_W * PSWEB_MAX_H * 4);
+    if (!g_rb)
+        return 0;
+    if (!wpe_fdo_initialize_for_egl_display(g_egl_dpy)) {
+        fprintf(stderr, "[psweb] gpu: wpe_fdo_initialize_for_egl_display failed\n");
+        return 0;
+    }
+    /* said always, not only with PSWEB_DEBUG: it is the point of the switch */
+    fprintf(stderr, "[psweb] gpu: EGL %d.%d on %s, GL_RENDERER %s\n",
+            maj, min, node, (const char *) glGetString(GL_RENDERER));
+    return 1;
+}
+
+static void on_export_fdo_egl_image(void *data, struct wpe_fdo_egl_exported_image *img)
+{
+    (void) data;
+    int w = (int) wpe_fdo_egl_exported_image_get_width(img);
+    int h = (int) wpe_fdo_egl_exported_image_get_height(img);
+    if (V.staging && w > 0 && h > 0 && w <= PSWEB_MAX_W && h <= PSWEB_MAX_H) {
+        glBindTexture(GL_TEXTURE_2D, g_tex);
+        p_glEGLImageTargetTexture2DOES(GL_TEXTURE_2D,
+                                       (GLeglImageOES) wpe_fdo_egl_exported_image_get_egl_image(img));
+        glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_tex, 0);
+        GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (st == GL_FRAMEBUFFER_COMPLETE) {
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, g_rb);
+            if (g_gpu_flip)
+                stage_frame(g_rb + (size_t) (h - 1) * w * 4, -(ptrdiff_t) w * 4, w, h, 1);
+            else
+                stage_frame(g_rb, (ptrdiff_t) w * 4, w, h, 1);
+        } else {
+            static int said;
+            if (!said++)
+                fprintf(stderr, "[psweb] gpu: frame not readable (fbo status 0x%x)\n", st);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    wpe_view_backend_exportable_fdo_egl_dispatch_release_exported_image(V.exportable, img);
     V.ack_pending = 1;
 }
 
@@ -578,7 +705,13 @@ static int view_new(int w, int h, int bpp)
         .export_dmabuf_resource = on_export_dmabuf_resource,
         .export_shm_buffer = on_export_shm_buffer,
     };
-    V.exportable = wpe_view_backend_exportable_fdo_create(&client, NULL, (uint32_t) w, (uint32_t) h);
+    static const struct wpe_view_backend_exportable_fdo_egl_client egl_client = {
+        .export_fdo_egl_image = on_export_fdo_egl_image,
+        .export_shm_buffer = on_export_shm_buffer,
+    };
+    V.exportable = g_gpu
+        ? wpe_view_backend_exportable_fdo_egl_create(&egl_client, NULL, (uint32_t) w, (uint32_t) h)
+        : wpe_view_backend_exportable_fdo_create(&client, NULL, (uint32_t) w, (uint32_t) h);
     if (!V.exportable)
         return -1;
     V.backend = wpe_view_backend_exportable_fdo_get_view_backend(V.exportable);
@@ -1242,7 +1375,20 @@ int main(int argc, char **argv)
     setenv("WEBKIT_SKIA_CPU_PAINTING_THREADS", "1", 0);   /* one core is all we have */
 
     wpe_loader_init("libWPEBackend-fdo-1.0.so");
-    if (!wpe_fdo_initialize_shm()) {
+    {
+        const char *e = getenv("PSWEB_GPU");
+        g_gpu = e && atoi(e) > 0;
+        e = getenv("PSWEB_GPU_FLIP");
+        g_gpu_flip = e && atoi(e) > 0;
+    }
+    if (g_gpu) {
+        setenv("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1", 0);
+        if (!gpu_init()) {
+            fprintf(stderr, "[psweb] gpu: falling back to the SHM path\n");
+            g_gpu = 0;
+        }
+    }
+    if (!g_gpu && !wpe_fdo_initialize_shm()) {
         fprintf(stderr, "[psweb] wpe_fdo_initialize_shm failed\n");
         return 1;
     }

@@ -753,6 +753,7 @@ if ask WEB "Install the web browser engine (psweb + WPE WebKit, ~200 MB of packa
   say "Installing WPE WebKit and the psweb build dependencies"
   sudo apt-get install -y \
     libwpewebkit-2.0-dev libwpe-1.0-dev libwpebackend-fdo-1.0-dev \
+    libgbm-dev libegl-dev libgles-dev \
     libwayland-dev libglib2.0-dev bubblewrap xdg-dbus-proxy \
     fonts-liberation fonts-dejavu-core
 
