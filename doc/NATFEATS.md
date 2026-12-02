@@ -301,7 +301,9 @@ thread on core 1 (`platforms/atari/web/psweb_client.c`); the NatFeat handler
 only pushes command records into a ring, reads state words, or copies the
 frame into a TT-RAM buffer. One frame is ever in flight: psweb releases the
 next to WebKit only after the guest has fetched the last, so the engine runs
-at the guest's pace. Front end: `WEBGEM.PRG`; test tool `WEBCHK.PRG`
+at the guest's pace, capped at `PSWEB_FPS` (20) and dropping to
+`PSWEB_IDLE_FPS` (5) after ten frames in a row with no visible change until
+the next input. Front end: `WEBGEM.PRG`; test tool `WEBCHK.PRG`
 (`apj-os-tools/webchk/`). Design: `psweb-design.md`.
 
 | Sub-op | Name       | Arguments / result                                   |
@@ -322,7 +324,7 @@ at the guest's pace. Front end: `WEBGEM.PRG`; test tool `WEBCHK.PRG`
 | 13     | TEXT       | p0 view, p1 string typed into the page                |
 | 14     | GETSTR     | p0 view, p1 0 title 1 URI 2 hovered link 3 status 6 engine, p2 buf, p3 len -> bytes (Atari charset); -3 = try again |
 | 19     | ZOOM       | p0 view, p1 percent                                   |
-| 24     | SETTING    | p0 view, p1 key (0 JavaScript 1 images 2 UA preset 3 search URL 4 home 5 zoom 6 blocker), p2 value, p3 string or 0 |
+| 24     | SETTING    | p0 view, p1 key (0 JavaScript 1 images 2 UA preset 3 search URL 4 home 5 zoom 6 blocker 7 log: p3 is a line for psweb's journal), p2 value, p3 string or 0 |
 
 Flags in POLL: 1 can go back, 2 can go forward, 4 loading, 8 https, 0x40 the
 web process crashed, 0x100 JavaScript off, 0x200 content blocker active.
@@ -343,8 +345,24 @@ Results: -1 error, -3 busy (ask again next tick), -4 psweb not connected.
   is the hosts-only list for a 1 GB Pi). Compiled once into WebKit's DFA
   by `psweb --compile-filter` at install and cached; recompiled only when
   the JSON changes.
-- Frames arrive whole in v1 (one damage rectangle covering the view); the
-  guest blits the rectangles FETCH returns.
+- Frames carry only what changed since the frame before: up to 32 damage
+  rectangles (changed rows joined into bands), and a frame with no visible
+  change is not published at all. A full frame is sent after VIEW_NEW and
+  VIEW_SIZE and whenever size or depth change, so a front end must keep its
+  buffer between fetches and send VIEW_NEW whenever it starts with a new one
+  - including taking over a view another run left live (STATUS bit2 is
+  already set then).
+- Compositing runs on the V3D (WebKit's GL on `/dev/dri/renderD128`, frames
+  read back with glReadPixels); Skia still paints tiles on the CPU.
+  `PSWEB_GPU=0` uses the software (SHM) path instead, and psweb falls back
+  to it by itself, with a `gpu:` log line, if the GPU cannot be set up.
+- psweb tunables (environment of `psweb.service`): `PSWEB_FPS` (20, 0 = no
+  cap), `PSWEB_IDLE_FPS` (5, 0 = off), `PSWEB_GPU` (on; 0 = SHM path),
+  `PSWEB_GPU_FLIP=1`, `PSWEB_DRI` (render node), `PSWEB_DEBUG=1` (frame
+  rate, share of pixels sent and GPU read/convert times every 5 s),
+  `PSWEB_TRACE=1` (a stamped line per input event, frame, publish and
+  fetch; WEBGEM built with `-DWEBGEM_TRACE` adds its event loop to the same
+  journal through SETTING key 7). See the head of `psweb/psweb.c`.
 
 ### PSVIDEL
 The XBIOS half of the emulated Falcon Videl / SuperVidel (`PSVIDEL.md`)

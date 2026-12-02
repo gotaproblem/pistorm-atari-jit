@@ -11,7 +11,10 @@
  * the guest's fVDI pixel format and placed in a shared-memory surface; the
  * emulator's PSWEB NatFeat copies it into TT-RAM when the guest asks. One
  * frame in flight, ever: the next one is only released to WebKit once the
- * emulator has consumed the last, so the engine runs at the guest's pace.
+ * emulator has consumed the last, so the engine runs at the guest's pace,
+ * capped at PSWEB_FPS. Only the rows and columns that changed since the
+ * last frame are copied and reported as damage; an unchanged frame is
+ * not published at all.
  *
  *   psweb                       listens on $PSWEB_SOCK (default /tmp/psweb.sock),
  *                               or on the socket systemd hands it (LISTEN_FDS)
@@ -25,7 +28,18 @@
  *                               under psweb.socket the next connect restarts us
  *   PSWEB_CACHE=full            keep WebKit's desktop caching (old web processes
  *                               stay for back/forward); default is lean
- *   PSWEB_DEBUG=1               chatter
+ *   PSWEB_GPU=0                 composite with Mesa in software (the SHM
+ *                               path) instead of on the V3D; the default is
+ *                               the V3D, falling back to SHM if it fails
+ *   PSWEB_GPU_FLIP=1            the GPU readback is upside down: flip it
+ *   PSWEB_DRI=/dev/dri/...      render node for PSWEB_GPU (renderD128)
+ *   PSWEB_FPS=20                most frames per second WebKit is asked for
+ *                               (0 = as many as the emulator takes)
+ *   PSWEB_IDLE_FPS=5            the same once 10 frames in a row showed no
+ *                               change, until input or a change (0 = off)
+ *   PSWEB_TRACE=1               a stamped line per input event, frame,
+ *                               publish, take and release
+ *   PSWEB_DEBUG=1               chatter, and frame rate / pixels sent every 5 s
  *
  * Talks the protocol in platforms/atari/web/psweb_proto.h.
  */
@@ -36,6 +50,8 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +68,12 @@
 #include <wpe/wpe.h>
 #include <wpe/fdo.h>
 #include <wpe/unstable/fdo-shm.h>
+#include <wpe/fdo-egl.h>
+#include <gbm.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
 #include <wpe/webkit.h>
 #include <wayland-server.h>
 
@@ -61,6 +83,14 @@
 
 static int g_debug;
 #define DBG(...) do { if (g_debug) { fprintf(stderr, "[psweb] " __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+/* PSWEB_TRACE=1: one line per input event, frame, publish, take and
+ * release, stamped in ms - to see where an interaction's time goes */
+static int g_trace;
+static double g_trace_t0;
+static double now_us(void);
+#define TR(fmt, ...) do { if (g_trace) fprintf(stderr, "[trace] %9.1f " fmt "\n", \
+                              (now_us() - g_trace_t0) / 1000.0, ##__VA_ARGS__); } while (0)
 
 static GMainLoop *g_loop;
 static int g_listen_fd = -1;
@@ -93,6 +123,7 @@ static struct {
     int staging_w, staging_h, staging_stride;
     int staging_fresh;           /* a frame waits for the surface      */
     int ack_pending;             /* WebKit waits for frame_complete    */
+    int force_full;              /* the guest's buffer is new: send all */
     uint32_t dropped;
 
     uint32_t flags;
@@ -101,6 +132,32 @@ static struct {
 } V;
 
 static WebKitUserContentFilter *g_filter;   /* compiled blocker, or NULL */
+
+/* frame pacing (PSWEB_FPS): WebKit is only told a frame is done this often,
+ * so its compositor - Mesa in software on core 1 - runs at this rate at
+ * most while anything on the page moves. 0 = as fast as the guest takes them */
+static double g_frame_us;
+
+/* PSWEB_IDLE_FPS: after STILL_FRAMES frames in a row with nothing visible
+ * changed, WebKit is only asked this often (a page with a timer or an
+ * animation nobody sees keeps the compositor going); any input or any
+ * changed frame goes back to PSWEB_FPS at once */
+#define STILL_FRAMES 10
+static double g_idle_frame_us;
+static uint32_t g_still;            /* unchanged frames in a row */
+
+static int g_gpu;                   /* PSWEB_GPU: composite on the V3D */
+static int g_gpu_flip;              /* PSWEB_GPU_FLIP=1: readback is upside down */
+static double g_last_complete;
+
+/* what each frame cost, for PSWEB_DEBUG: printed every few seconds */
+static struct {
+    uint32_t frames, unchanged, full;
+    uint64_t px_sent, px_total;
+    uint32_t reads, raw_same;       /* GPU path: readbacks, and how many matched the last */
+    double read_us, conv_us;
+    double t0;
+} g_st;
 
 /* read buffer for commands */
 static uint8_t g_inbuf[sizeof(struct psweb_cmd) + PSWEB_STR_MAX + 16];
@@ -176,28 +233,33 @@ static void send_flags(void)
 /* --------------------------------------------------------- frame path --- */
 
 /* ARGB8888 (little-endian words) -> the guest's format */
-static void convert(const uint8_t *src, int src_stride, int w, int h)
+/* src rows are 32-bit pixels: wl_shm ARGB8888 (B G R A in memory) from the
+ * SHM path, or R G B A bytes from glReadPixels on the GPU path (rgba = 1).
+ * src_stride may be negative to walk a bottom-up readback. */
+static void convert(const uint8_t *src, ptrdiff_t src_stride, int w, int h, int rgba)
 {
+    int rs = rgba ? 0 : 16, bs = rgba ? 16 : 0;
     if (V.bpp == 32) {
         for (int y = 0; y < h; y++) {
-            const uint32_t *s = (const uint32_t *) (src + (size_t) y * src_stride);
+            const uint32_t *s = (const uint32_t *) (src + (ptrdiff_t) y * src_stride);
             uint8_t *d = V.staging + (size_t) y * V.staging_stride;
             for (int x = 0; x < w; x++) {
                 uint32_t p = s[x];
                 d[0] = 0;
-                d[1] = (uint8_t) (p >> 16);
+                d[1] = (uint8_t) (p >> rs);
                 d[2] = (uint8_t) (p >> 8);
-                d[3] = (uint8_t) p;
+                d[3] = (uint8_t) (p >> bs);
                 d += 4;
             }
         }
     } else {                                    /* 16: big-endian RGB565 */
         for (int y = 0; y < h; y++) {
-            const uint32_t *s = (const uint32_t *) (src + (size_t) y * src_stride);
+            const uint32_t *s = (const uint32_t *) (src + (ptrdiff_t) y * src_stride);
             uint8_t *d = V.staging + (size_t) y * V.staging_stride;
             for (int x = 0; x < w; x++) {
                 uint32_t p = s[x];
-                uint16_t v = (uint16_t) (((p >> 8) & 0xf800) | ((p >> 5) & 0x07e0) | ((p >> 3) & 0x001f));
+                uint32_t r = (p >> rs) & 0xff, g = (p >> 8) & 0xff, b = (p >> bs) & 0xff;
+                uint16_t v = (uint16_t) (((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
                 d[0] = (uint8_t) (v >> 8);
                 d[1] = (uint8_t) v;
                 d += 2;
@@ -206,30 +268,194 @@ static void convert(const uint8_t *src, int src_stride, int w, int h)
     }
 }
 
+static double g_pub_t;               /* when the last frame was published */
+static uint32_t g_taken;             /* last serial seen consumed, for the trace */
+
 /* the surface is free when the emulator has consumed what is in it */
 static int surface_free(void)
 {
     return g_surf && g_surf->consumed == g_surf->serial;
 }
 
+/* First and last differing byte of two rows, or -1 when they are the same.
+ * Compares 8 bytes at a time from both ends. */
+static int row_diff(const uint8_t *a, const uint8_t *b, int n, int *last)
+{
+    int i = 0, j = n;
+    while (i + 8 <= n) {
+        uint64_t x, y;
+        memcpy(&x, a + i, 8);
+        memcpy(&y, b + i, 8);
+        if (x != y)
+            break;
+        i += 8;
+    }
+    while (i < n && a[i] == b[i])
+        i++;
+    if (i >= n)
+        return -1;
+    while (j - 8 >= i) {
+        uint64_t x, y;
+        memcpy(&x, a + j - 8, 8);
+        memcpy(&y, b + j - 8, 8);
+        if (x != y)
+            break;
+        j -= 8;
+    }
+    while (j > i && a[j - 1] == b[j - 1])
+        j--;
+    *last = j - 1;
+    return i;
+}
+
+/* Rows that changed are gathered into bands (a run of changed rows with the
+ * union of their changed columns); runs closer than BAND_GAP rows join, and
+ * if there are still more than the protocol's PSWEB_DAMAGE_MAX the closest
+ * pair is merged until they fit. */
+#define BAND_GAP    8
+#define BANDS_MAX   256
+
+static void stat_frame(int n_px, int total_px, int full)
+{
+    if (n_px == 0) {
+        if (g_still < UINT32_MAX) g_still++;
+    } else
+        g_still = 0;
+    if (!g_debug)
+        return;
+    double t = now_us();
+    if (g_st.t0 == 0.0)
+        g_st.t0 = t;
+    g_st.frames++;
+    if (n_px == 0) g_st.unchanged++;
+    if (full) g_st.full++;
+    g_st.px_sent += (uint64_t) n_px;
+    g_st.px_total += (uint64_t) total_px;
+    if (t - g_st.t0 >= 5e6) {
+        double s = (t - g_st.t0) / 1e6;
+        DBG("frames %.1f/s (%u unchanged, %u full), sent %.1f%% of the pixels",
+            g_st.frames / s, g_st.unchanged, g_st.full,
+            g_st.px_total ? 100.0 * (double) g_st.px_sent / (double) g_st.px_total : 0.0);
+        if (g_st.reads)
+            DBG("gpu: %u readbacks, %u same as the last; read %.1f ms, convert %.1f ms per frame",
+                g_st.reads, g_st.raw_same, g_st.read_us / g_st.reads / 1000.0,
+                (g_st.reads > g_st.raw_same) ? g_st.conv_us / (g_st.reads - g_st.raw_same) / 1000.0 : 0.0);
+        memset(&g_st, 0, sizeof g_st);
+        g_st.t0 = t;
+    }
+}
+
+/* Hands the staged frame to the surface, copying only what differs from the
+ * frame already there (the emulator's copy of it is in the guest's buffer,
+ * which WEBGEM keeps). A frame with no change is not published at all. */
 static void publish(void)
 {
     double t = now_us();
-    g_surf->w = (uint32_t) V.staging_w;
-    g_surf->h = (uint32_t) V.staging_h;
-    g_surf->bpp = (uint32_t) V.bpp;
-    g_surf->stride = (uint32_t) V.staging_stride;
-    memcpy(g_pixels, V.staging, (size_t) V.staging_stride * V.staging_h);
-    g_surf->n_damage = 1;
-    g_surf->damage[0][0] = 0;
-    g_surf->damage[0][1] = 0;
-    g_surf->damage[0][2] = V.staging_w;
-    g_surf->damage[0][3] = V.staging_h;
+    int w = V.staging_w, h = V.staging_h, stride = V.staging_stride;
+    int bytes = V.bpp / 8;
+    int full = V.force_full ||
+               g_surf->w != (uint32_t) w || g_surf->h != (uint32_t) h ||
+               g_surf->bpp != (uint32_t) V.bpp || g_surf->stride != (uint32_t) stride;
+
+    if (full) {
+        g_surf->w = (uint32_t) w;
+        g_surf->h = (uint32_t) h;
+        g_surf->bpp = (uint32_t) V.bpp;
+        g_surf->stride = (uint32_t) stride;
+        memcpy(g_pixels, V.staging, (size_t) stride * h);
+        g_surf->n_damage = 1;
+        g_surf->damage[0][0] = 0;
+        g_surf->damage[0][1] = 0;
+        g_surf->damage[0][2] = w;
+        g_surf->damage[0][3] = h;
+        /* a frame from before a resize does not count: wait for one at
+         * the size the guest's new buffer has */
+        if (w == V.w && h == V.h)
+            V.force_full = 0;
+        stat_frame(w * h, w * h, 1);
+        TR("publish #%u: full frame %dx%d", g_surf->serial + 1, w, h);
+    } else {
+        static int32_t band[BANDS_MAX][4];          /* x0 y0 x1 y1, inclusive */
+        int n = 0, overflow = 0;
+        for (int y = 0; y < h && !overflow; y++) {
+            const uint8_t *s = V.staging + (size_t) y * stride;
+            const uint8_t *d = g_pixels + (size_t) y * stride;
+            int last, first = row_diff(s, d, w * bytes, &last);
+            if (first < 0)
+                continue;
+            int x0 = first / bytes, x1 = last / bytes;
+            if (n && y - band[n - 1][3] <= BAND_GAP) {
+                if (x0 < band[n - 1][0]) band[n - 1][0] = x0;
+                if (x1 > band[n - 1][2]) band[n - 1][2] = x1;
+                band[n - 1][3] = y;
+            } else if (n < BANDS_MAX) {
+                band[n][0] = x0; band[n][1] = y;
+                band[n][2] = x1; band[n][3] = y;
+                n++;
+            } else
+                overflow = 1;
+        }
+        if (overflow) {                             /* noise everywhere: send it all */
+            n = 1;
+            band[0][0] = 0; band[0][1] = 0;
+            band[0][2] = w - 1; band[0][3] = h - 1;
+        }
+        while (n > PSWEB_DAMAGE_MAX) {              /* join the closest pair */
+            int best = 0, gap = INT32_MAX;
+            for (int i = 0; i + 1 < n; i++) {
+                int g = band[i + 1][1] - band[i][3];
+                if (g < gap) { gap = g; best = i; }
+            }
+            if (band[best + 1][0] < band[best][0]) band[best][0] = band[best + 1][0];
+            if (band[best + 1][2] > band[best][2]) band[best][2] = band[best + 1][2];
+            band[best][3] = band[best + 1][3];
+            memmove(band[best + 1], band[best + 2], (size_t) (n - best - 2) * sizeof band[0]);
+            n--;
+        }
+        if (n == 0) {                               /* nothing moved */
+            TR("publish: no visible change, not sent");
+            V.staging_fresh = 0;
+            stat_frame(0, w * h, 0);
+            return;
+        }
+        int px = 0;
+        for (int i = 0; i < n; i++) {
+            int x0 = band[i][0], y0 = band[i][1];
+            int bw = band[i][2] - x0 + 1, bh = band[i][3] - y0 + 1;
+            size_t off = (size_t) y0 * stride + (size_t) x0 * bytes;
+            for (int r = 0; r < bh; r++, off += stride)
+                memcpy(g_pixels + off, V.staging + off, (size_t) bw * bytes);
+            g_surf->damage[i][0] = x0;
+            g_surf->damage[i][1] = y0;
+            g_surf->damage[i][2] = bw;
+            g_surf->damage[i][3] = bh;
+            px += bw * bh;
+        }
+        g_surf->n_damage = (uint32_t) n;
+        stat_frame(px, w * h, 0);
+        TR("publish #%u: %d rects, %d px (%.0f%%)", g_surf->serial + 1, n, px, 100.0 * px / ((double) w * h));
+    }
     g_surf->frames_dropped = V.dropped;
     g_surf->paint_us = (uint32_t) (now_us() - t);
     __sync_synchronize();
     g_surf->serial++;
     V.staging_fresh = 0;
+    g_pub_t = now_us();
+}
+
+/* a new frame from WebKit, either path: into the staging buffer */
+static void stage_frame(const uint8_t *src, ptrdiff_t stride, int w, int h, int rgba)
+{
+    if (w > V.w) w = V.w;
+    if (h > V.h) h = V.h;
+    TR("frame %dx%d staged%s", w, h, V.staging_fresh ? " (replaces one the guest never took)" : "");
+    if (V.staging_fresh)
+        V.dropped++;               /* the guest never saw the last one */
+    V.staging_w = w;
+    V.staging_h = h;
+    V.staging_stride = w * (V.bpp / 8);
+    convert(src, stride, w, h, rgba);
+    V.staging_fresh = 1;
 }
 
 static void on_export_shm_buffer(void *data, struct wpe_fdo_shm_exported_buffer *buffer)
@@ -238,21 +464,134 @@ static void on_export_shm_buffer(void *data, struct wpe_fdo_shm_exported_buffer 
     struct wl_shm_buffer *shm = wpe_fdo_shm_exported_buffer_get_shm_buffer(buffer);
     if (shm && V.staging) {
         wl_shm_buffer_begin_access(shm);
-        int w = wl_shm_buffer_get_width(shm);
-        int h = wl_shm_buffer_get_height(shm);
-        int stride = wl_shm_buffer_get_stride(shm);
-        if (w > V.w) w = V.w;
-        if (h > V.h) h = V.h;
-        if (V.staging_fresh)
-            V.dropped++;               /* the guest never saw the last one */
-        V.staging_w = w;
-        V.staging_h = h;
-        V.staging_stride = w * (V.bpp / 8);
-        convert(wl_shm_buffer_get_data(shm), stride, w, h);
+        stage_frame(wl_shm_buffer_get_data(shm), wl_shm_buffer_get_stride(shm),
+                    wl_shm_buffer_get_width(shm), wl_shm_buffer_get_height(shm), 0);
         wl_shm_buffer_end_access(shm);
-        V.staging_fresh = 1;
     }
-    wpe_view_backend_exportable_fdo_dispatch_release_shm_exported_buffer(V.exportable, buffer);
+    if (g_gpu)
+        wpe_view_backend_exportable_fdo_egl_dispatch_release_shm_exported_buffer(V.exportable, buffer);
+    else
+        wpe_view_backend_exportable_fdo_dispatch_release_shm_exported_buffer(V.exportable, buffer);
+    V.ack_pending = 1;
+}
+
+/* ------------------------------------------------------- GPU path ------ */
+/*
+ * Default (PSWEB_GPU=0 turns it off): WebKit composites on the V3D (GL through Mesa's v3d driver on
+ * /dev/dri/renderD128) instead of Mesa in software on core 1, and exports
+ * each frame as an EGLImage. psweb reads it back with glReadPixels on its
+ * own GLES context on the same display - the GPU does the detiling, the
+ * CPU only the copy - and from there it is the same convert/diff/publish.
+ * Tiles are still painted by Skia on the CPU unless the environment says
+ * otherwise (WEBKIT_SKIA_ENABLE_CPU_RENDERING=0): webbench found that the
+ * faster painter here.
+ */
+static EGLDisplay g_egl_dpy = EGL_NO_DISPLAY;
+static EGLContext g_egl_ctx = EGL_NO_CONTEXT;
+static struct gbm_device *g_gbm;
+static GLuint g_tex, g_fbo;
+static uint8_t *g_rb, *g_rb_prev;    /* glReadPixels lands in g_rb; the last one */
+static int g_rb_w, g_rb_h;           /* size of g_rb_prev, 0 = none to compare */
+static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC p_glEGLImageTargetTexture2DOES;
+
+static int gpu_init(void)
+{
+    const char *node = getenv("PSWEB_DRI");
+    if (!node || !*node)
+        node = "/dev/dri/renderD128";
+    int fd = open(node, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "[psweb] gpu: %s: %s\n", node, strerror(errno));
+        return 0;
+    }
+    g_gbm = gbm_create_device(fd);
+    if (!g_gbm) {
+        fprintf(stderr, "[psweb] gpu: gbm_create_device failed\n");
+        return 0;
+    }
+    g_egl_dpy = eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, g_gbm, NULL);
+    EGLint maj, min;
+    if (g_egl_dpy == EGL_NO_DISPLAY || !eglInitialize(g_egl_dpy, &maj, &min)) {
+        fprintf(stderr, "[psweb] gpu: no EGL display on %s\n", node);
+        return 0;
+    }
+    eglBindAPI(EGL_OPENGL_ES_API);
+    static const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    g_egl_ctx = eglCreateContext(g_egl_dpy, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, ctx_attr);
+    if (g_egl_ctx == EGL_NO_CONTEXT ||
+        !eglMakeCurrent(g_egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_egl_ctx)) {
+        fprintf(stderr, "[psweb] gpu: no surfaceless GLES2 context (0x%x)\n", eglGetError());
+        return 0;
+    }
+    p_glEGLImageTargetTexture2DOES =
+        (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC) eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    if (!p_glEGLImageTargetTexture2DOES) {
+        fprintf(stderr, "[psweb] gpu: no glEGLImageTargetTexture2DOES\n");
+        return 0;
+    }
+    glGenTextures(1, &g_tex);
+    glBindTexture(GL_TEXTURE_2D, g_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glGenFramebuffers(1, &g_fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    g_rb = malloc((size_t) PSWEB_MAX_W * PSWEB_MAX_H * 4);
+    g_rb_prev = malloc((size_t) PSWEB_MAX_W * PSWEB_MAX_H * 4);
+    if (!g_rb || !g_rb_prev)
+        return 0;
+    if (!wpe_fdo_initialize_for_egl_display(g_egl_dpy)) {
+        fprintf(stderr, "[psweb] gpu: wpe_fdo_initialize_for_egl_display failed\n");
+        return 0;
+    }
+    /* said always, not only with PSWEB_DEBUG: it is the point of the switch */
+    fprintf(stderr, "[psweb] gpu: EGL %d.%d on %s, GL_RENDERER %s\n",
+            maj, min, node, (const char *) glGetString(GL_RENDERER));
+    return 1;
+}
+
+static void on_export_fdo_egl_image(void *data, struct wpe_fdo_egl_exported_image *img)
+{
+    (void) data;
+    int w = (int) wpe_fdo_egl_exported_image_get_width(img);
+    int h = (int) wpe_fdo_egl_exported_image_get_height(img);
+    if (V.staging && w > 0 && h > 0 && w <= PSWEB_MAX_W && h <= PSWEB_MAX_H) {
+        glBindTexture(GL_TEXTURE_2D, g_tex);
+        p_glEGLImageTargetTexture2DOES(GL_TEXTURE_2D,
+                                       (GLeglImageOES) wpe_fdo_egl_exported_image_get_egl_image(img));
+        glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_tex, 0);
+        GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (st == GL_FRAMEBUFFER_COMPLETE) {
+            double t0 = now_us();
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, g_rb);
+            double t1 = now_us();
+            g_st.reads++;
+            g_st.read_us += t1 - t0;
+            if (g_rb_w == w && g_rb_h == h && !V.force_full &&
+                memcmp(g_rb, g_rb_prev, (size_t) w * h * 4) == 0) {
+                /* the same picture again: nothing to convert or publish */
+                g_st.raw_same++;
+                stat_frame(0, w * h, 0);
+                TR("frame %dx%d same as the last (read %.1f ms)", w, h, (t1 - t0) / 1000.0);
+            } else {
+                if (g_gpu_flip)
+                    stage_frame(g_rb + (size_t) (h - 1) * w * 4, -(ptrdiff_t) w * 4, w, h, 1);
+                else
+                    stage_frame(g_rb, (ptrdiff_t) w * 4, w, h, 1);
+                g_st.conv_us += now_us() - t1;
+                TR("  read %.1f ms, convert %.1f ms", (t1 - t0) / 1000.0, (now_us() - t1) / 1000.0);
+                uint8_t *t = g_rb_prev; g_rb_prev = g_rb; g_rb = t;
+                g_rb_w = w;
+                g_rb_h = h;
+            }
+        } else {
+            static int said;
+            if (!said++)
+                fprintf(stderr, "[psweb] gpu: frame not readable (fbo status 0x%x)\n", st);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    wpe_view_backend_exportable_fdo_egl_dispatch_release_exported_image(V.exportable, img);
     V.ack_pending = 1;
 }
 
@@ -272,17 +611,27 @@ static void on_export_dmabuf_resource(void *data, struct wpe_view_backend_export
 }
 
 /* Runs every few ms. Hands a waiting frame to the surface once the emulator
- * has taken the previous one, and only then lets WebKit draw the next. That
- * is the whole pacing scheme. */
+ * has taken the previous one, and only then - and no sooner than PSWEB_FPS
+ * allows - lets WebKit draw the next. That is the whole pacing scheme. */
 static gboolean on_tick(gpointer user)
 {
     (void) user;
     if (!V.active)
         return G_SOURCE_CONTINUE;
+    if (g_trace && g_surf && g_surf->consumed != g_taken) {
+        g_taken = g_surf->consumed;
+        TR("guest took #%u, %.1f ms after publish", g_taken, (now_us() - g_pub_t) / 1000.0);
+    }
     if (V.staging_fresh && surface_free())
         publish();
     if (V.ack_pending && !V.staging_fresh) {
+        double t = now_us();
+        double gap = (g_still >= STILL_FRAMES && g_idle_frame_us > g_frame_us) ? g_idle_frame_us : g_frame_us;
+        if (gap > 0.0 && t - g_last_complete < gap)
+            return G_SOURCE_CONTINUE;
+        g_last_complete = t;
         V.ack_pending = 0;
+        TR("release: WebKit may draw the next frame");
         wpe_view_backend_exportable_fdo_dispatch_frame_complete(V.exportable);
     }
     return G_SOURCE_CONTINUE;
@@ -420,7 +769,13 @@ static int view_new(int w, int h, int bpp)
         .export_dmabuf_resource = on_export_dmabuf_resource,
         .export_shm_buffer = on_export_shm_buffer,
     };
-    V.exportable = wpe_view_backend_exportable_fdo_create(&client, NULL, (uint32_t) w, (uint32_t) h);
+    static const struct wpe_view_backend_exportable_fdo_egl_client egl_client = {
+        .export_fdo_egl_image = on_export_fdo_egl_image,
+        .export_shm_buffer = on_export_shm_buffer,
+    };
+    V.exportable = g_gpu
+        ? wpe_view_backend_exportable_fdo_egl_create(&egl_client, NULL, (uint32_t) w, (uint32_t) h)
+        : wpe_view_backend_exportable_fdo_create(&client, NULL, (uint32_t) w, (uint32_t) h);
     if (!V.exportable)
         return -1;
     V.backend = wpe_view_backend_exportable_fdo_get_view_backend(V.exportable);
@@ -440,6 +795,7 @@ static int view_new(int w, int h, int bpp)
     V.staging = malloc((size_t) PSWEB_MAX_W * PSWEB_MAX_H * 4);
     V.staging_fresh = 0;
     V.ack_pending = 0;
+    V.force_full = 1;
     V.dropped = 0;
     V.flags = 0;
     V.pointer_mods = 0;
@@ -477,6 +833,7 @@ static void view_resize(int w, int h)
         return;
     V.w = w;
     V.h = h;
+    V.force_full = 1;               /* WEBGEM has a new, empty buffer */
     wpe_view_backend_dispatch_set_size(V.backend, (uint32_t) w, (uint32_t) h);
 }
 
@@ -539,6 +896,8 @@ static void input_pointer(int kind, int x, int y, int button, int ks)
         if (kind == 1) V.pointer_mods |= bit; else V.pointer_mods &= ~bit;
     }
     ev.modifiers = mods_from_kstate(ks) | V.pointer_mods;
+    TR("in pointer %s x=%d y=%d buttons=%x", kind == 0 ? "move" : kind == 1 ? "PRESS" : "RELEASE",
+       x, y, V.pointer_mods);
     wpe_view_backend_dispatch_pointer_event(V.backend, &ev);
 }
 
@@ -549,6 +908,7 @@ static void input_scroll(int dx, int dy, int x, int y, int flags)
 {
     if (!V.active)
         return;
+    TR("in scroll dx=%d dy=%d flags=%d", dx, dy, flags);
     struct wpe_input_axis_2d_event ev;
     memset(&ev, 0, sizeof ev);
     ev.base.time = (uint32_t) (now_us() / 1000.0);
@@ -671,6 +1031,12 @@ static void input_text(const char *s)
 static void setting(int key, int value, const char *str)
 {
     switch (key) {
+        case PSWEB_SET_LOG:
+            if (str) {
+                if (g_trace) TR("guest: %s", str);
+                else fprintf(stderr, "[guest] %s\n", str);
+            }
+            break;
         case PSWEB_SET_JAVASCRIPT:
             V.js_on = value ? 1 : 0;
             if (V.view)
@@ -708,6 +1074,15 @@ static void setting(int key, int value, const char *str)
 
 static void handle_cmd(const struct psweb_cmd *c, const char *str)
 {
+    switch (c->type) {              /* the user did something: full rate again */
+        case PSWEB_CMD_POINTER: case PSWEB_CMD_SCROLL: case PSWEB_CMD_KEY:
+        case PSWEB_CMD_TEXT: case PSWEB_CMD_NAV: case PSWEB_CMD_LOAD:
+        case PSWEB_CMD_ZOOM: case PSWEB_CMD_VIEW_SIZE: case PSWEB_CMD_VIEW_NEW:
+            g_still = 0;
+            break;
+        default:
+            break;
+    }
     switch (c->type) {
         case PSWEB_CMD_HELLO:
             fprintf(stderr, "[psweb] handshake: emulator speaks protocol %d, sending the surface %s (%zu bytes)\n",
@@ -1069,6 +1444,8 @@ static gboolean on_sigterm(gpointer user)
 int main(int argc, char **argv)
 {
     g_debug = getenv("PSWEB_DEBUG") != NULL;
+    g_trace = getenv("PSWEB_TRACE") != NULL && atoi(getenv("PSWEB_TRACE")) > 0;
+    g_trace_t0 = now_us();
     if (argc > 1 && strcmp(argv[1], "--compile-filter") == 0) {
         /* compile $PSWEB_FILTER into the store and exit: no socket, no view */
         g_compile_only = 1;
@@ -1082,7 +1459,20 @@ int main(int argc, char **argv)
     setenv("WEBKIT_SKIA_CPU_PAINTING_THREADS", "1", 0);   /* one core is all we have */
 
     wpe_loader_init("libWPEBackend-fdo-1.0.so");
-    if (!wpe_fdo_initialize_shm()) {
+    {
+        const char *e = getenv("PSWEB_GPU");
+        g_gpu = !(e && *e && atoi(e) == 0);     /* on unless PSWEB_GPU=0 */
+        e = getenv("PSWEB_GPU_FLIP");
+        g_gpu_flip = e && atoi(e) > 0;
+    }
+    if (g_gpu) {
+        setenv("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1", 0);
+        if (!gpu_init()) {
+            fprintf(stderr, "[psweb] gpu: falling back to the SHM path\n");
+            g_gpu = 0;
+        }
+    }
+    if (!g_gpu && !wpe_fdo_initialize_shm()) {
         fprintf(stderr, "[psweb] wpe_fdo_initialize_shm failed\n");
         return 1;
     }
@@ -1137,6 +1527,13 @@ int main(int argc, char **argv)
     {
         const char *e = getenv("PSWEB_IDLE_S");
         g_idle_s = (e && *e) ? atoi(e) : 600;
+        e = getenv("PSWEB_FPS");
+        int fps = (e && *e) ? atoi(e) : 20;
+        g_frame_us = fps > 0 ? 1e6 / fps : 0.0;
+        e = getenv("PSWEB_IDLE_FPS");
+        int ifps = (e && *e) ? atoi(e) : 5;
+        g_idle_frame_us = ifps > 0 ? 1e6 / ifps : 0.0;
+        DBG("frame cap %d fps, %d fps when nothing changes", fps, ifps);
         g_idle_since = g_get_monotonic_time();
     }
 
