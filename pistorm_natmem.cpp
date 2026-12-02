@@ -4760,6 +4760,7 @@ static void hw_bput_raw(uaecptr a, uae_u32 v)
 static FILE *g_iot;
 static long g_iot_left = -1;
 static int g_iot_depth;
+static uae_u32 g_iot_pc;
 static inline int iot_on(void)
 {
     if (__builtin_expect(g_iot_left == -1, 0)) {
@@ -4772,6 +4773,10 @@ static inline int iot_on(void)
             fprintf(stderr, "[IOTRACE] I/O accesses to %s (first %ld)\n", e, g_iot_left);
         }
     }
+    /* a bus error longjmps out of a hw_*_raw call and leaves the depth
+     * up: an access from another instruction is outermost again */
+    if (g_iot_depth && regs.instruction_pc != g_iot_pc)
+        g_iot_depth = 0;
     return g_iot_left > 0 && g_iot_depth == 0;
 }
 static void iot_line(int w, int size, uaecptr a, uae_u32 v)
@@ -4789,7 +4794,7 @@ static void iot_line(int w, int size, uaecptr a, uae_u32 v)
 static uae_u32 hw_##n(uaecptr a) \
 { \
     if (!iot_on()) return hw_##n##_raw(a); \
-    g_iot_depth++; uae_u32 v = hw_##n##_raw(a); g_iot_depth--; \
+    g_iot_pc = regs.instruction_pc; g_iot_depth++; uae_u32 v = hw_##n##_raw(a); g_iot_depth--; \
     iot_line(0, sz, a, v); return v; \
 }
 #define IOT_PUT(n, sz) \
@@ -4797,7 +4802,7 @@ static void hw_##n(uaecptr a, uae_u32 v) \
 { \
     if (!iot_on()) { hw_##n##_raw(a, v); return; } \
     iot_line(1, sz, a, v & (sz == 1 ? 0xFFu : sz == 2 ? 0xFFFFu : 0xFFFFFFFFu)); \
-    g_iot_depth++; hw_##n##_raw(a, v); g_iot_depth--; \
+    g_iot_pc = regs.instruction_pc; g_iot_depth++; hw_##n##_raw(a, v); g_iot_depth--; \
 }
 IOT_GET(lget, 4) IOT_GET(wget, 2) IOT_GET(bget, 1)
 IOT_PUT(lput, 4) IOT_PUT(wput, 2) IOT_PUT(bput, 1)
