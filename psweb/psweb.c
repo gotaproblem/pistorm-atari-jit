@@ -36,6 +36,8 @@
  *                               (0 = as many as the emulator takes)
  *   PSWEB_IDLE_FPS=5            the same once 10 frames in a row showed no
  *                               change, until input or a change (0 = off)
+ *   PSWEB_TRACE=1               a stamped line per input event, frame,
+ *                               publish, take and release
  *   PSWEB_DEBUG=1               chatter, and frame rate / pixels sent every 5 s
  *
  * Talks the protocol in platforms/atari/web/psweb_proto.h.
@@ -80,6 +82,14 @@
 
 static int g_debug;
 #define DBG(...) do { if (g_debug) { fprintf(stderr, "[psweb] " __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+/* PSWEB_TRACE=1: one line per input event, frame, publish, take and
+ * release, stamped in ms - to see where an interaction's time goes */
+static int g_trace;
+static double g_trace_t0;
+static double now_us(void);
+#define TR(fmt, ...) do { if (g_trace) fprintf(stderr, "[trace] %9.1f " fmt "\n", \
+                              (now_us() - g_trace_t0) / 1000.0, ##__VA_ARGS__); } while (0)
 
 static GMainLoop *g_loop;
 static int g_listen_fd = -1;
@@ -257,6 +267,9 @@ static void convert(const uint8_t *src, ptrdiff_t src_stride, int w, int h, int 
     }
 }
 
+static double g_pub_t;               /* when the last frame was published */
+static uint32_t g_taken;             /* last serial seen consumed, for the trace */
+
 /* the surface is free when the emulator has consumed what is in it */
 static int surface_free(void)
 {
@@ -359,6 +372,7 @@ static void publish(void)
         if (w == V.w && h == V.h)
             V.force_full = 0;
         stat_frame(w * h, w * h, 1);
+        TR("publish #%u: full frame %dx%d", g_surf->serial + 1, w, h);
     } else {
         static int32_t band[BANDS_MAX][4];          /* x0 y0 x1 y1, inclusive */
         int n = 0, overflow = 0;
@@ -398,6 +412,7 @@ static void publish(void)
             n--;
         }
         if (n == 0) {                               /* nothing moved */
+            TR("publish: no visible change, not sent");
             V.staging_fresh = 0;
             stat_frame(0, w * h, 0);
             return;
@@ -417,12 +432,14 @@ static void publish(void)
         }
         g_surf->n_damage = (uint32_t) n;
         stat_frame(px, w * h, 0);
+        TR("publish #%u: %d rects, %d px (%.0f%%)", g_surf->serial + 1, n, px, 100.0 * px / ((double) w * h));
     }
     g_surf->frames_dropped = V.dropped;
     g_surf->paint_us = (uint32_t) (now_us() - t);
     __sync_synchronize();
     g_surf->serial++;
     V.staging_fresh = 0;
+    g_pub_t = now_us();
 }
 
 /* a new frame from WebKit, either path: into the staging buffer */
@@ -430,6 +447,7 @@ static void stage_frame(const uint8_t *src, ptrdiff_t stride, int w, int h, int 
 {
     if (w > V.w) w = V.w;
     if (h > V.h) h = V.h;
+    TR("frame %dx%d staged%s", w, h, V.staging_fresh ? " (replaces one the guest never took)" : "");
     if (V.staging_fresh)
         V.dropped++;               /* the guest never saw the last one */
     V.staging_w = w;
@@ -553,12 +571,14 @@ static void on_export_fdo_egl_image(void *data, struct wpe_fdo_egl_exported_imag
                 /* the same picture again: nothing to convert or publish */
                 g_st.raw_same++;
                 stat_frame(0, w * h, 0);
+                TR("frame %dx%d same as the last (read %.1f ms)", w, h, (t1 - t0) / 1000.0);
             } else {
                 if (g_gpu_flip)
                     stage_frame(g_rb + (size_t) (h - 1) * w * 4, -(ptrdiff_t) w * 4, w, h, 1);
                 else
                     stage_frame(g_rb, (ptrdiff_t) w * 4, w, h, 1);
                 g_st.conv_us += now_us() - t1;
+                TR("  read %.1f ms, convert %.1f ms", (t1 - t0) / 1000.0, (now_us() - t1) / 1000.0);
                 uint8_t *t = g_rb_prev; g_rb_prev = g_rb; g_rb = t;
                 g_rb_w = w;
                 g_rb_h = h;
@@ -597,6 +617,10 @@ static gboolean on_tick(gpointer user)
     (void) user;
     if (!V.active)
         return G_SOURCE_CONTINUE;
+    if (g_trace && g_surf && g_surf->consumed != g_taken) {
+        g_taken = g_surf->consumed;
+        TR("guest took #%u, %.1f ms after publish", g_taken, (now_us() - g_pub_t) / 1000.0);
+    }
     if (V.staging_fresh && surface_free())
         publish();
     if (V.ack_pending && !V.staging_fresh) {
@@ -606,6 +630,7 @@ static gboolean on_tick(gpointer user)
             return G_SOURCE_CONTINUE;
         g_last_complete = t;
         V.ack_pending = 0;
+        TR("release: WebKit may draw the next frame");
         wpe_view_backend_exportable_fdo_dispatch_frame_complete(V.exportable);
     }
     return G_SOURCE_CONTINUE;
@@ -870,6 +895,8 @@ static void input_pointer(int kind, int x, int y, int button, int ks)
         if (kind == 1) V.pointer_mods |= bit; else V.pointer_mods &= ~bit;
     }
     ev.modifiers = mods_from_kstate(ks) | V.pointer_mods;
+    TR("in pointer %s x=%d y=%d buttons=%x", kind == 0 ? "move" : kind == 1 ? "PRESS" : "RELEASE",
+       x, y, V.pointer_mods);
     wpe_view_backend_dispatch_pointer_event(V.backend, &ev);
 }
 
@@ -880,6 +907,7 @@ static void input_scroll(int dx, int dy, int x, int y, int flags)
 {
     if (!V.active)
         return;
+    TR("in scroll dx=%d dy=%d flags=%d", dx, dy, flags);
     struct wpe_input_axis_2d_event ev;
     memset(&ev, 0, sizeof ev);
     ev.base.time = (uint32_t) (now_us() / 1000.0);
@@ -1409,6 +1437,8 @@ static gboolean on_sigterm(gpointer user)
 int main(int argc, char **argv)
 {
     g_debug = getenv("PSWEB_DEBUG") != NULL;
+    g_trace = getenv("PSWEB_TRACE") != NULL && atoi(getenv("PSWEB_TRACE")) > 0;
+    g_trace_t0 = now_us();
     if (argc > 1 && strcmp(argv[1], "--compile-filter") == 0) {
         /* compile $PSWEB_FILTER into the store and exit: no socket, no view */
         g_compile_only = 1;
