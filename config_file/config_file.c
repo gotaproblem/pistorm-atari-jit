@@ -1636,6 +1636,17 @@ struct emulator_config *load_config_file_section(char *filename,
     cfg->cpu_type = M68K_CPU_TYPE_68030 - 1;
   }
 
+  /* A TT always has its 68882, and TT TOS 3.06 needs it from the first
+   * instructions: startup.S does FRESTORE before it has a vector table
+   * (bios/startup.S, "#if TOSVERSION >= 0x306 FRESTORE(zero)"), so with
+   * no FPU that is a line-F trap through an unset vector - a halt. */
+  if (cfg->machine_set && cfg->machine_kind == 4 && !cfg->fpu)
+  {
+    printf ("[CFG] machine tt: FPU on - TT TOS 3.06 executes FRESTORE at "
+            "reset and halts without one\n");
+    cfg->fpu = true;
+  }
+
   /* a TT's screen is the TT Shifter's on the PSVIDEL renderer (tt_hw.c),
    * and it has no Videl or DSP to arm */
   if (cfg->machine_set && cfg->machine_kind == 4 && (cfg->psvidel || cfg->falcon_dsp))

@@ -4094,7 +4094,9 @@ static inline void stram_wb_io(uaecptr a, int wr)
 }
 
 static void hw_bput(uaecptr a, uae_u32 v);   /* tt_hw: $FF8262 -> $FF8260 */
-static uae_u32 hw_lget(uaecptr a)
+static uae_u32 hw_lget_raw(uaecptr a); static uae_u32 hw_wget_raw(uaecptr a); static uae_u32 hw_bget_raw(uaecptr a);
+static void hw_lput_raw(uaecptr a, uae_u32 v); static void hw_wput_raw(uaecptr a, uae_u32 v); static void hw_bput_raw(uaecptr a, uae_u32 v);
+static uae_u32 hw_lget_raw(uaecptr a)
 {
     PROF_IO_R(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4192,7 +4194,7 @@ static uae_u32 hw_lget(uaecptr a)
 #endif
 }
 
-static uae_u32 hw_wget(uaecptr a)
+static uae_u32 hw_wget_raw(uaecptr a)
 {
     PROF_IO_R(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4282,7 +4284,7 @@ static uae_u32 hw_wget(uaecptr a)
 #endif
 }
 
-static uae_u32 hw_bget(uaecptr a)
+static uae_u32 hw_bget_raw(uaecptr a)
 {
     PROF_IO_R(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4372,7 +4374,7 @@ static uae_u32 hw_bget(uaecptr a)
 #endif
 }
 
-static void hw_lput(uaecptr a, uae_u32 v)
+static void hw_lput_raw(uaecptr a, uae_u32 v)
 {
     PROF_IO_W(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4504,7 +4506,7 @@ static void hw_lput(uaecptr a, uae_u32 v)
 #endif
 }
 
-static void hw_wput(uaecptr a, uae_u32 v)
+static void hw_wput_raw(uaecptr a, uae_u32 v)
 {
     PROF_IO_W(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4630,7 +4632,7 @@ static void hw_wput(uaecptr a, uae_u32 v)
 #endif
 }
 
-static void hw_bput(uaecptr a, uae_u32 v)
+static void hw_bput_raw(uaecptr a, uae_u32 v)
 {
     PROF_IO_W(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4749,6 +4751,56 @@ static void hw_bput(uaecptr a, uae_u32 v)
     }
 #endif
 }
+
+/* PISTORM_IO_TRACE=<file>: every guest access to $FF8000-$FFFFFF, in
+ * Hatari's --trace io_read,io_write format ("IO read.b $ffff8e09 = $01
+ * pc=e00086"), so a run can be diffed line by line against Hatari's. The
+ * outermost access only (a long split into words logs once, as a long).
+ * Stops after PISTORM_IO_TRACE_MAX lines (default 400000). */
+static FILE *g_iot;
+static long g_iot_left = -1;
+static int g_iot_depth;
+static inline int iot_on(void)
+{
+    if (__builtin_expect(g_iot_left == -1, 0)) {
+        const char *e = getenv("PISTORM_IO_TRACE");
+        const char *m = getenv("PISTORM_IO_TRACE_MAX");
+        g_iot_left = 0;
+        if (e && *e && (g_iot = fopen(e, "w")) != NULL) {
+            setvbuf(g_iot, NULL, _IOLBF, 0);
+            g_iot_left = (m && *m) ? strtol(m, NULL, 0) : 400000;
+            fprintf(stderr, "[IOTRACE] I/O accesses to %s (first %ld)\n", e, g_iot_left);
+        }
+    }
+    return g_iot_left > 0 && g_iot_depth == 0;
+}
+static void iot_line(int w, int size, uaecptr a, uae_u32 v)
+{
+    static const char *fmt[] = { "", "$%02x", "$%04x", "", "$%08x" };
+    char val[16];
+    snprintf(val, sizeof val, fmt[size], (unsigned)v);
+    fprintf(g_iot, "IO %s.%c $%08x = %s pc=%x\n", w ? "write" : "read",
+            size == 1 ? 'b' : size == 2 ? 'w' : 'l',
+            (unsigned)(0xFF000000u | (a & 0x00FFFFFFu)), val,
+            (unsigned)(regs.instruction_pc & 0x00FFFFFFu));
+    if (--g_iot_left == 0) { fprintf(g_iot, "IOTRACE: limit reached\n"); fclose(g_iot); g_iot = NULL; }
+}
+#define IOT_GET(n, sz) \
+static uae_u32 hw_##n(uaecptr a) \
+{ \
+    if (!iot_on()) return hw_##n##_raw(a); \
+    g_iot_depth++; uae_u32 v = hw_##n##_raw(a); g_iot_depth--; \
+    iot_line(0, sz, a, v); return v; \
+}
+#define IOT_PUT(n, sz) \
+static void hw_##n(uaecptr a, uae_u32 v) \
+{ \
+    if (!iot_on()) { hw_##n##_raw(a, v); return; } \
+    iot_line(1, sz, a, v & (sz == 1 ? 0xFFu : sz == 2 ? 0xFFFFu : 0xFFFFFFFFu)); \
+    g_iot_depth++; hw_##n##_raw(a, v); g_iot_depth--; \
+}
+IOT_GET(lget, 4) IOT_GET(wget, 2) IOT_GET(bget, 1)
+IOT_PUT(lput, 4) IOT_PUT(wput, 2) IOT_PUT(bput, 1)
 
 static int hw_check(uaecptr a, uae_u32 sz) { return 0; }
 static uae_u8 *hw_xlate(uaecptr a) { return natmem_offset + a; }

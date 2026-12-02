@@ -120,13 +120,15 @@ the TT palette).
 [tt]
 machine tt
 cpu 68030
+fpu
 ttram 16M
 rom tos306.rom
 native_hdmi enabled
 ```
 
 Launched from STL, or directly:
-`sudo PISTORM_CPU_DIAG=1 ./emulator --config ../configs/psctrl.cfg --no-setup --build tt 2>&1 | tee ~/tt-phase1.log`
+`sudo PISTORM_CPU_DIAG=1 PISTORM_IO_TRACE=/home/pistorm/tt-io.log stdbuf -oL -eL ./emulator --config ../configs/psctrl.cfg --no-setup --build tt 2>&1 | tee ~/tt-phase1.log`
+(`PISTORM_IO_TRACE` writes every `$FF8000-$FFFFFF` access in Hatari's trace format, to diff against `io-ttmed.log`)
 - pass: the TOS 3.06 desktop on HDMI. With no `NEWDESK.INF` it comes up
   in an ST mode (on the ST monitor too); Options > Set Video > TT Medium
   then switches HDMI to 640x480, 16 colours (the ST monitor goes blank -
