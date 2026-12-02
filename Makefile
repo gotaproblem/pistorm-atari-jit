@@ -51,6 +51,7 @@ CFILES = config_file/config_file.c \
          platforms/atari/falcon/dsp56k.c \
          platforms/atari/falcon/falcon_hw.c \
          platforms/atari/falcon/falcon_tos.c \
+         platforms/atari/tt/tt_hw.c \
          platforms/atari/falcon/falcon_audio.c \
          platforms/atari/avrecord.c \
          platforms/atari/video/vidplane.c \

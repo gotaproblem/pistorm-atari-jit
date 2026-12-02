@@ -70,7 +70,7 @@ int  g_screenshot(const struct ss_screen *ss, const char *path);
 /* the icon says what the build is: an emulated ST / STE / Mega ST /
  * Falcon by its `machine`, and any metal build - the real machine itself -
  * a 68000 chip */
-enum { K_ST = 0, K_STE, K_MEGAST, K_FALCON, K_REAL, K_NKIND };
+enum { K_ST = 0, K_STE, K_MEGAST, K_FALCON, K_TT, K_REAL, K_NKIND };
 
 /* ---- stl_env.c ---------------------------------------------------- */
 #define MAX_ENV 16

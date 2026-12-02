@@ -1243,7 +1243,12 @@ struct emulator_config *load_config_file_section(char *filename,
            * believe they are on a Falcon - an experiment per build, not
            * a default. */
           cfg->machine_set = true;
-          if (strncasecmp(arg, "falcon", 6) == 0)
+          /* `tt`: TT TOS 3.0x on the ST board, its own chips answered on
+           * the Pi (platforms/atari/tt/tt_hw.c, doc/TT-DESIGN.md). TOS
+           * writes the TT _MCH itself; forcing the same value is a no-op */
+          if (strncasecmp(arg, "tt", 2) == 0)
+            { cfg->machine_mch = 0x00020000u; cfg->machine_kind = 4; }
+          else if (strncasecmp(arg, "falcon", 6) == 0)
             { cfg->machine_mch = 0x00030000u; cfg->machine_kind = 3; }
           else if (strncasecmp(arg, "megast", 6) == 0 ||
               strncasecmp(arg, "mst", 3) == 0)
@@ -1253,13 +1258,14 @@ struct emulator_config *load_config_file_section(char *filename,
           else if (strncasecmp(arg, "st", 2) == 0)
             { cfg->machine_mch = 0x00000000u; cfg->machine_kind = 0; }
           else { cfg->machine_set = false;
-                 printf ("[CFG] machine: unknown '%s' (st / ste / megast / falcon)\n", arg); break; }
+                 printf ("[CFG] machine: unknown '%s' (st / ste / megast / falcon / tt)\n", arg); break; }
           /* STE (and the Falcon, whose shifter registers are the STE's)
            * imply the STE shifter personality for the native mirror
            * unless the cfg set shifter explicitly */
           if (!cfg->shifter_set && (cfg->machine_kind == 1 || cfg->machine_kind == 3))
             cfg->shifter_ste = true;
           printf ("[CFG] Machine: %s - _MCH forced to 0x%08X%s\n",
+                  cfg->machine_kind == 4 ? "TT030 (TT TOS 3.0x)" :
                   cfg->machine_kind == 3 ? "Falcon (_MCH only)" :
                   cfg->machine_kind == 2 ? "Mega ST" :
                   cfg->machine_kind == 1 ? "STE" : "ST",
@@ -1617,14 +1623,28 @@ struct emulator_config *load_config_file_section(char *filename,
    * vector is set and halts. Below a 68030 there is no 32-bit bus for
    * TT-RAM/PSVIDEL. Whatever order the cpu and machine lines came in,
    * the build boots as a 68030. */
-  if (cfg->machine_set && cfg->machine_kind == 3 &&
+  if (cfg->machine_set && (cfg->machine_kind == 3 || cfg->machine_kind == 4) &&
       cfg->cpu_type != M68K_CPU_TYPE_68030 - 1)
   {
-    printf ("[CFG] machine falcon: cpu %s not allowed - Falcon TOS needs a "
+    /* TT TOS 3.06 as well: PMOVE to the TC and TTRs right after reset */
+    printf ("[CFG] machine %s: cpu %s not allowed - %s TOS needs a "
             "68030, forcing 68030\n",
+            cfg->machine_kind == 4 ? "tt" : "falcon",
             (cfg->cpu_type + 1 >= 0 && cfg->cpu_type + 1 < M68K_CPU_TYPES)
-              ? cpu_types[cfg->cpu_type + 1] : "?");
+              ? cpu_types[cfg->cpu_type + 1] : "?",
+            cfg->machine_kind == 4 ? "TT" : "Falcon");
     cfg->cpu_type = M68K_CPU_TYPE_68030 - 1;
+  }
+
+  /* a TT's screen is the TT Shifter's on the PSVIDEL renderer (tt_hw.c),
+   * and it has no Videl or DSP to arm */
+  if (cfg->machine_set && cfg->machine_kind == 4 && (cfg->psvidel || cfg->falcon_dsp))
+  {
+    printf ("[CFG] machine tt: %s%s%s ignored - a TT has no Videl or DSP\n",
+            cfg->psvidel ? "psvidel" : "", cfg->psvidel && cfg->falcon_dsp ? ", " : "",
+            cfg->falcon_dsp ? "falcon_dsp" : "");
+    cfg->psvidel = false;
+    cfg->falcon_dsp = false;
   }
 
   if (cfg->cpu_type < M68K_CPU_TYPE_68020 - 1)

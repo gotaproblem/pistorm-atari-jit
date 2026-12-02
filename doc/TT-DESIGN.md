@@ -12,8 +12,8 @@ on the ST board, its Falcon-only chips answered on the Pi
 TOS 3.06 (the user's `tos306.rom`, 512 KB, `$E00000`) run in Hatari 2.6.1
 (`--machine tt --memsize 4096 --ttram 16`, no disks) from reset to the
 desktop, with Hatari's I/O trace on (`--trace io_read,io_write`): every
-register read or written. Two runs, NVRAM in ST mid and in TT mid
-(`--tos-res ttmed`, 640x480); both reached the desktop and touched the same
+register read or written. Two runs, one left in ST mid and one in TT mid
+(`--tos-res ttmed`, 640x480, which Hatari gets by writing a desktop INF); both reached the desktop and touched the same
 registers, only the counts differ. Counts are from the ST-mid run (Hatari
 folds identical repeated lines, so large counts are lower bounds).
 
@@ -60,9 +60,16 @@ What the new blocks are used for there:
   clock, USART set up (UCR `$88`, RSR `$01`, TSR `$05`), IERA/IMRA `$1E` -
   the TT serial port's four USART interrupts. No TT MFP interrupt is
   actually taken on the way to the desktop.
-- **RTC.** NVRAM read and written; it holds the boot video mode, which is
-  how a TT comes up in TT mid. The Falcon defaults written by
-  `falcon_tos.c` are Falcon-format; the TT needs its own defaults file.
+- **RTC.** NVRAM read (time, then bytes 14-63 for the checksum) and
+  written. It does **not** hold the boot video mode: TOS 3.06 takes that
+  from the desktop INF (`NEWDESK.INF`) on the boot drive, which is how
+  Hatari's `--tos-res ttmed` works. With no INF the TT comes up in an ST
+  mode; Options > Set Video > TT Medium then Save Desktop makes it boot in
+  TT mid. The NVRAM defaults (`tt_nvram.bin`) only carry language,
+  keyboard and date format.
+- **SCU GPR1.** Read at `$E00086`, Hatari returns 1: it sets GPR1 = 1 on
+  every reset ("TOS v2 / v3 crash on MegaSTE / TT unless gen reg 1 has
+  this value"). `tt_hw.c` does the same.
 - **5380.** Probed once per SCSI ID (8 of them, `$E01C2E-$E01C62`), bus
   status polled until timeout: an empty bus, as `falcon_tos.c` gives.
 
@@ -78,9 +85,9 @@ the TT palette).
 | New piece | Where | Notes |
 |---|---|---|
 | `machine tt` | `config_file.c` | machine_kind 4; STE-class hardware; requires `cpu 68030`+; `ttram` recommended; no `_MCH` forcing |
-| SCU, SCC DMA window | new `platforms/atari/tt/tt_hw.c` | small register file; GPR1 0 at power-on, kept on a warm reset |
+| SCU, SCC DMA window | new `platforms/atari/tt/tt_hw.c` | small register file; GPR1 = 1 after every reset (as Hatari), GPR2 kept on a warm reset |
 | TT MFP | `tt_hw.c` | a 68901: registers, the four timers on the 2.4576 MHz clock with its prescalers (TOS's delay loop counts on Timer C), USART registers (no line yet). Interrupt delivery in phase 2 |
-| RTC, SCC, 5380 | `falcon_tos.c`, opened up to `machine tt` | TT NVRAM defaults in `tt_nvram.bin` (TT mid at boot) |
+| RTC, SCC, 5380 | `falcon_tos.c`, opened up to `machine tt` | TT NVRAM defaults in `tt_nvram.bin` (the boot video mode is in the desktop INF, not here) |
 | TT Shifter + palette | `tt_hw.c` + the PSVIDEL render path | mode `$FF8262`, bank `$FF8263`, palette `$FF8400`; frames drawn on HDMI through `psvidel_frame_t` (planar 1/2/4/8 bpp from ST-RAM, already there) with a TT palette format added |
 | STL | `stl_env.c`, `stl_gfx.c` | a TT icon and `machine tt` in the details line |
 
@@ -92,6 +99,11 @@ the TT palette).
    (640x480x16) drawn on HDMI. The ST monitor shows nothing useful in a TT
    mode. Host tests: the TT MFP timers against the 68901 data sheet, the
    SCU registers, a TT mid frame drawn from a known pattern.
+   Checked: `platforms/atari/tt/tests/run.sh` (all pass), and Hatari's TOS
+   3.06 TT I/O trace replayed through `tt_hw.c` + `falcon_tos.c`: every
+   TT register read matches except the DIP switches (`$FF00` here, no
+   HD floppy, vs `$BF00`), Timer C pending reads (the replay's own clock),
+   the RTC time and the NVRAM contents (different defaults).
 2. **Interrupts.** TT MFP vectored interrupts at level 6, ahead of the ST
    MFP (the two are daisy-chained on a TT, the TT MFP first), through
    `mfp_hub`'s virtual-channel path; the SCU masks applied to the real
@@ -115,7 +127,10 @@ native_hdmi enabled
 
 Launched from STL, or directly:
 `sudo PISTORM_CPU_DIAG=1 ./emulator --config ../configs/psctrl.cfg --no-setup --build tt 2>&1 | tee ~/tt-phase1.log`
-- pass: the TOS 3.06 desktop on HDMI in 640x480, 16 colours.
+- pass: the TOS 3.06 desktop on HDMI. With no `NEWDESK.INF` it comes up
+  in an ST mode (on the ST monitor too); Options > Set Video > TT Medium
+  then switches HDMI to 640x480, 16 colours (the ST monitor goes blank -
+  a TT mode has no ST picture).
 
 ## Reference material
 

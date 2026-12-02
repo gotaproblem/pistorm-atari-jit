@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* See falcon_tos.h. */
 #include "falcon_tos.h"
+#include "platforms/atari/tt/tt_hw.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,8 +25,14 @@ static int      g_loaded;
 static long     g_offset;          /* guest time - host time, seconds  */
 static uint8_t  g_set[10];         /* time fields written under SET    */
 
+/* the TT (TOS 3.06, `machine tt`) has the same chip at the same place,
+ * with its own NVRAM file */
 static const char *nv_path(void)
 {
+    if (emulator_tt()) {
+        const char *e = getenv("PISTORM_TT_NVRAM");
+        return (e && *e) ? e : "tt_nvram.bin";
+    }
     const char *e = getenv("PISTORM_FALCON_NVRAM");
     return (e && *e) ? e : "falcon_nvram.bin";
 }
@@ -62,7 +69,7 @@ static void rtc_init(void)
     FILE *f = fopen(nv_path(), "rb");
     if (f && fread(g_rtc + NV_FIRST, 1, 64 - NV_FIRST, f) == 64 - NV_FIRST) {
         fclose(f);
-        fprintf(stderr, "[FALCON] NVRAM from %s\n", nv_path());
+        fprintf(stderr, "[%s] NVRAM from %s\n", emulator_tt() ? "TT" : "FALCON", nv_path());
         return;
     }
     if (f)
@@ -75,12 +82,15 @@ static void rtc_init(void)
     g_rtc[24] = 0x20;                  /* boot delay                     */
     g_rtc[25] = 1;
     g_rtc[26] = 0xFF;
-    g_rtc[28] = 0x00;                  /* boot video mode $001A:         */
-    g_rtc[29] = 0x1A;                  /* VGA 640x480x16                 */
+    if (!emulator_tt()) {              /* the Falcon's video word; on a  */
+        g_rtc[28] = 0x00;              /* TT the desktop's INF holds the */
+        g_rtc[29] = 0x1A;              /* mode. boot video mode $001A:   */
+    }                                  /* VGA 640x480x16                 */
     g_rtc[30] = 0x87;                  /* SCSI id 7, no arbitration      */
     nv_checksum();
     nv_save();
-    fprintf(stderr, "[FALCON] NVRAM: Falcon defaults written to %s\n", nv_path());
+    fprintf(stderr, "[%s] NVRAM: %s defaults written to %s\n",
+            emulator_tt() ? "TT" : "FALCON", emulator_tt() ? "TT" : "Falcon", nv_path());
 }
 
 static struct tm *rtc_now(void)
@@ -313,7 +323,7 @@ static void ncr_write(int reg, uint8_t v)
 
 void falcon_tos_snoop(uint32_t a, uint32_t v, int size)
 {
-    if (!emulator_falcon_tos())
+    if (!emulator_falcon_tos())         /* the Falcon's DMA-chip route only */
         return;
     a &= 0x00FFFFFFu;
     if (size == 2 && a == 0xFF8606u)
@@ -328,14 +338,24 @@ static void scsi_note(void)
 {
     if (!g_scsi_logged) {
         g_scsi_logged = 1;
-        fprintf(stderr, "[FALCON] SCSI: NCR 5380 probed - empty bus "
-                        "(no targets), no ACSI traffic\n");
+        fprintf(stderr, "[%s] SCSI: NCR 5380 probed - empty bus "
+                        "(no targets), no ACSI traffic\n", emulator_tt() ? "TT" : "FALCON");
     }
 }
 
 /* ------------------------------------------------------------------ */
 int falcon_tos_owns(uint32_t a)
 {
+    if (emulator_tt()) {
+        /* the TT: the RTC and SCC where the Falcon has them, the 5380 on
+         * its own registers at $FF8781-$FF878F (odd bytes), and the HD
+         * floppy register a TT does not have but TOS 3.06 writes */
+        a &= 0x00FFFFFFu;
+        return (a >= 0xFF8960u && a < 0xFF8964u) ||
+               (a >= 0xFF8C80u && a < 0xFF8C88u) ||
+               (a >= 0xFF8780u && a < 0xFF8790u) ||
+               (a == 0xFF860Eu || a == 0xFF860Fu);
+    }
     if (!emulator_falcon_tos())
         return 0;
     a &= 0x00FFFFFFu;
@@ -347,6 +367,11 @@ int falcon_tos_owns(uint32_t a)
 
 static uint8_t read8(uint32_t a)
 {
+    if (a >= 0xFF8780u && a < 0xFF8790u) {               /* TT 5380      */
+        if (!(a & 1u)) return 0;
+        scsi_note();
+        return ncr_read((int)((a - 0xFF8781u) >> 1));
+    }
     if (a == 0xFF8604u) return 0;      /* high byte of the data word    */
     if (a == 0xFF8605u) { scsi_note(); return ncr_read(g_dmamode & 7); }
     if (a == 0xFF8961u) return g_idx;
@@ -357,6 +382,10 @@ static uint8_t read8(uint32_t a)
 
 static void write8(uint32_t a, uint8_t v)
 {
+    if (a >= 0xFF8780u && a < 0xFF8790u) {               /* TT 5380      */
+        if (a & 1u) { scsi_note(); ncr_write((int)((a - 0xFF8781u) >> 1), v); }
+        return;
+    }
     if (a == 0xFF8604u) return;
     if (a == 0xFF8605u) { scsi_note(); ncr_write(g_dmamode & 7, v); return; }
     if (a == 0xFF8961u) { g_idx = v & 63; return; }

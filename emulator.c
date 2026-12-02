@@ -39,6 +39,7 @@
 #include "platforms/atari/psvidel/psvidel.h"
 #include "platforms/atari/falcon/falcon.h"
 #include "platforms/atari/falcon/falcon_tos.h"
+#include "platforms/atari/tt/tt_hw.h"
 #include "sysdeps.h"
 #include "threaddep/thread.h"
 
@@ -1152,10 +1153,19 @@ static void *ipl_stats_task(void *)
  * memory from (bits 5, 4, 1; bits 3-2 = 01, two ROM wait states). */
 static int g_falcon_tos;
 int emulator_falcon_tos(void) { return g_falcon_tos; }
+/* TOS 3.0x on `machine tt`: the TT's own chips answered on the Pi
+ * (platforms/atari/tt/tt_hw.c, doc/TT-DESIGN.md) */
+static int g_tt;
+int emulator_tt(void) { return g_tt; }
 
 extern "C" uint32_t pistorm_stram_top(void);   /* pistorm_natmem.cpp */
 static void falcon_tos_arm(int cold)
 {
+  if (g_tt) {                          /* a TT: RTC, SCC, 5380 (falcon_tos) */
+    falcon_tos_reset();                /* and the TT's own (tt_hw)          */
+    tt_hw_reset(cold);
+    return;
+  }
   if (!g_falcon_tos)
     return;
   falcon_tos_reset();                  /* RTC interrupt bits, SCC pointers */
@@ -3173,6 +3183,14 @@ int main (int argc, char *argv[])
         const char *e = getenv("PISTORM_FALCON_TOS");
         if (e && *e)
           g_falcon_tos = (*e == '1');
+        /* TT TOS (3.0x) on `machine tt` */
+        g_tt = (emulator_config_machine_kind() == 4 && (ver & 0xFF00u) == 0x0300u);
+        if (emulator_config_machine_kind() == 4 && !g_tt)
+          printf ("[INIT] machine tt: TOS %u.%02X is not TT TOS (3.0x) - the TT's chips stay off\n",
+                  ver >> 8, ver & 0xFFu);
+        else if (g_tt)
+          printf ("[INIT] TT TOS %u.%02X: TT Shifter (HDMI), TT MFP, SCU, RTC, SCC and 5380 on the Pi\n",
+                  ver >> 8, ver & 0xFFu);
         if (g_falcon_tos)
           printf ("[INIT] Falcon TOS %u.%02X: Videl, DSP and sound matrix armed from reset\n",
                   ver >> 8, ver & 0xFFu);
@@ -3325,7 +3343,8 @@ int main (int argc, char *argv[])
   {
     extern int emulator_config_machine_kind(void);
     bool ste_class = (emulator_config_machine_kind() == 1 ||
-                      emulator_config_machine_kind() == 3);  /* STE, Falcon */
+                      emulator_config_machine_kind() == 3 ||  /* STE, Falcon, */
+                      emulator_config_machine_kind() == 4);   /* TT: its DMA sound */
     /* on with no line; `dma_sound disabled` turns it off on these two */
     want_dmasnd = ste_class && (!config->dma_sound_set || config->dma_sound);
     if (config->dma_sound && !ste_class)

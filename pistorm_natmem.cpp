@@ -42,6 +42,7 @@
 #include "platforms/atari/psvidel/psvidel.h"
 #include "platforms/atari/falcon/falcon.h"
 #include "platforms/atari/falcon/falcon_tos.h"
+#include "platforms/atari/tt/tt_hw.h"
 
 extern "C"
 {
@@ -4092,6 +4093,7 @@ static inline void stram_wb_io(uaecptr a, int wr)
     }
 }
 
+static void hw_bput(uaecptr a, uae_u32 v);   /* tt_hw: $FF8262 -> $FF8260 */
 static uae_u32 hw_lget(uaecptr a)
 {
     PROF_IO_R(a);
@@ -4102,6 +4104,9 @@ static uae_u32 hw_lget(uaecptr a)
     fc_data();
     stram_wb_io(a, 0);
     a = hw_fold_addr(a);
+    /* TT030 registers (tt_hw.c): a long touching one as two words */
+    if (tt_hw_owns(a, 0) || tt_hw_owns(a + 3, 0))
+        return (hw_wget(a) << 16) | (hw_wget(a + 2) & 0xFFFFu);
 
     if (fpu_in_regs(a) || nova_io_alias_addr(a))
         return 0;
@@ -4197,6 +4202,8 @@ static uae_u32 hw_wget(uaecptr a)
     fc_data();
     stram_wb_io(a, 0);
     a = hw_fold_addr(a);
+    if (tt_hw_owns(a, 0))                   /* TT030 registers (tt_hw.c) */
+        return tt_hw_read(a, 2);
     if (__builtin_expect(beam_timed_reg(a), 0))
         pistorm_gov_sync_read();
 
@@ -4285,6 +4292,8 @@ static uae_u32 hw_bget(uaecptr a)
     fc_data();
     stram_wb_io(a, 0);
     a = hw_fold_addr(a);
+    if (tt_hw_owns(a, 0))                   /* TT030 registers (tt_hw.c) */
+        return tt_hw_read(a, 1);
     if (__builtin_expect(beam_timed_reg(a), 0))
         pistorm_gov_sync_read();
 
@@ -4379,6 +4388,15 @@ static void hw_lput(uaecptr a, uae_u32 v)
     stram_memcfg_snoop(a, v, 4);
     v = pistorm_stram_memcfg_bus_value(a, v, 4);   /* the chip keeps the
                                                       board's own value */
+    /* TT030 registers (tt_hw.c): a long touching one as two words; the
+     * ST palette, which the TT shares, is snooped on its way to the chip */
+    if (tt_hw_owns(a, 1) || tt_hw_owns(a + 2, 1))
+    {
+        hw_wput(a, v >> 16);
+        hw_wput(a + 2, v & 0xFFFFu);
+        return;
+    }
+    tt_hw_snoop(a, v, 4);
     /* Falcon TOS: a long at $FF8604 is data then mode - as two words,
      * so the data byte reaches the 5380 register the old mode selects
      * and the mode word still goes to the real DMA chip */
@@ -4499,6 +4517,13 @@ static void hw_wput(uaecptr a, uae_u32 v)
     stram_memcfg_snoop(a, v, 2);   /* see hw_lput */
     v = pistorm_stram_memcfg_bus_value(a, v, 2);
     falcon_tos_snoop(a, v, 2);
+    tt_hw_snoop(a, v, 2);                   /* the ST palette, on a TT    */
+    if (tt_hw_owns(a, 1)) {                 /* TT030 registers (tt_hw.c)  */
+        int st = tt_hw_write(a, v & 0xFFFFu, 2);
+        if (st >= 0)                        /* an ST mode in $FF8262: the */
+            hw_bput(0x00FF8260u, (uae_u32)st);   /* ST Shifter shows it  */
+        return;
+    }
 
     if (fpu_in_regs(a))
         return;
@@ -4618,6 +4643,12 @@ static void hw_bput(uaecptr a, uae_u32 v)
     stram_memcfg_snoop(a, v, 1);   /* see hw_lput */
     v = pistorm_stram_memcfg_bus_value(a, v, 1);
     falcon_tos_snoop(a, v, 1);
+    if (tt_hw_owns(a, 1)) {                 /* TT030 registers (tt_hw.c)  */
+        int st = tt_hw_write(a, v & 0xFFu, 1);
+        if (st >= 0)
+            hw_bput(0x00FF8260u, (uae_u32)st);
+        return;
+    }
 
     if (fpu_in_regs(a))
         return;
@@ -6262,6 +6293,10 @@ extern "C" void jit_mem_init(void)
 
     /* PSVIDEL (cfg `psvidel`): the Videl registers are always emulated;
      * the 0xA0000000 window needs a 32-bit bus */
+    /* `machine tt`: the TT Shifter's modes are drawn on HDMI by the PSVIDEL
+     * renderer (no Videl, no video RAM window - tt_hw.c feeds it) */
+    if (emulator_config_machine_kind() == 4 && !emulator_config_psvidel_enabled())
+        psvidel_init_tt(natmem_offset, GUEST_RESERVE);
     if (emulator_config_psvidel_enabled())
     {
         if (psvidel_init(natmem_offset, GUEST_RESERVE, !pistorm_addr24))

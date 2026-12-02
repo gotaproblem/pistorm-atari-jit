@@ -86,6 +86,15 @@ uint32_t psvidel_vmalloc(uint32_t mode, uint32_t value); /* ct60_vmalloc */
 uint32_t psvidel_screen_alloc(uint32_t bytes);  /* Setscreen(0,0,3,mode) */
 uint32_t psvidel_info(uint32_t what);
 
+/* ---- the TT030 (`machine tt`, platforms/atari/tt/tt_hw.c) ---------------- */
+/* PSVIDEL's renderer without the Falcon: psvidel_init_tt() at start-up,
+ * then tt_hw hands over every TT Shifter mode ($FF8262: bits 0-2, hyper
+ * mono 4) and the 256 colours the renderer should index for it (already
+ * per bank / per mono rule). The base is snooped from $FF8201/03/0D as
+ * for the Falcon. */
+void psvidel_init_tt(uint8_t *st_ram, uint32_t st_limit);
+void psvidel_tt_set(uint8_t mode, const uint32_t xrgb[256]);
+
 /* ---- render thread ----------------------------------------------------- */
 typedef struct {
     uint32_t w, h;          /* output size                                */
@@ -96,6 +105,8 @@ typedef struct {
     uint32_t base;          /* guest address of the first line            */
     uint32_t ste_pal;       /* palette: 1 = STE registers, 0 = Falcon     */
     uint32_t gen;           /* bumps on any geometry / register change    */
+    uint32_t ydbl;          /* 1: each source line shown twice (a TT's ST
+                               low/mid on HDMI keep their shape)          */
 } psvidel_frame_t;
 
 #define PSV_FMT_PLANAR  0   /* Falcon interleaved bitplanes, 1..8 bpp */

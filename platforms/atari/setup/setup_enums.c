@@ -13,7 +13,7 @@ static const char *cpu[]     = { "68000", "68010", "68020", "68030",
 /* CONFITEM_MACHINE: st / ste / megast are the only hosts for the board;
  * falcon is the Falcon's _MCH on the STE hardware, for software that
  * insists on a Falcon (with psvidel + falcon_dsp) */
-static const char *machine[] = { "st", "ste", "megast", "falcon" };
+static const char *machine[] = { "st", "ste", "megast", "falcon", "tt" };
 /* CONFITEM_SHIFTER: strncasecmp(arg, "ste") decides, so two values */
 static const char *shifter[] = { "st", "ste" };
 /* CONFITEM_BLITTER: "real" = pass-through, else a boolean. No line =
@@ -434,18 +434,23 @@ const char *se_cpu_rule(const char *key, const char *cpu)
  * 68030 machine, so the 68000-only prefetch core means nothing to it.
  * It does have a blitter, Videl and the DSP, and Falcon TOS drives all
  * three from its first instructions, so choosing `falcon` switches them
- * on. Unlisted keys are allowed on every machine.
+ * on. A TT (TOS 3.06) has ACSI and DMA sound, no Videl or DSP.
+ * Unlisted keys are allowed on every machine.
  */
 static const struct { const char *key; const char *machines; const char *why; } mrule[] = {
-    { "acsi",           " st ste megast ", "no ACSI on a Falcon" },
-    { "cpu_compatible", " st ste megast ", "not on a Falcon (68030)" },
+    { "acsi",           " st ste megast tt ", "no ACSI on a Falcon" },
+    { "cpu_compatible", " st ste megast ", "not on a 68030 machine" },
     { "falcon_stram",   " falcon ",        "Falcon only" },
-    /* the emulator turns DMA sound on for these two only (emulator.c
+    /* the emulator turns DMA sound on for these only (emulator.c
      * want_dmasnd); a dma_sound line elsewhere does nothing */
-    { "dma_sound",      " ste falcon ",    "STE/Falcon only" },
+    { "dma_sound",      " ste falcon tt ", "STE/Falcon/TT only" },
     /* the LMC1992 shadow only sees Microwire writes through the DMA
      * sound bank (dmasnd_capture.c), so it follows dma_sound */
-    { "lmc",            " ste falcon ",    "STE/Falcon only (needs DMA sound)" },
+    { "lmc",            " ste falcon tt ", "STE/Falcon/TT only (needs DMA sound)" },
+    /* a TT's screen is the TT Shifter's, drawn by the same renderer
+     * (tt_hw.c); it has no Videl and no DSP */
+    { "psvidel",        " st ste megast falcon ", "not on a TT" },
+    { "falcon_dsp",     " st ste megast falcon ", "not on a TT" },
     /* emulator_config_shifter_ste(): the STE video personality exists
      * on machine ste only - on a Falcon the video is PSVIDEL's */
     { "shifter",        " ste ",           "STE only" },
@@ -477,10 +482,12 @@ static const struct { const char *machine, *key, *value; } mwants[] = {
      * from another machine is switched back on */
     { "ste",    "dma_sound",  "enabled" },
     { "falcon", "dma_sound",  "enabled" },
+    { "tt",     "dma_sound",  "enabled" },
     /* and the LMC1992 volume/tone shadow with it: an `lmc 0` left by the
      * ST rule (no DMA sound, no LMC) is switched back on */
     { "ste",    "lmc",        "1" },
     { "falcon", "lmc",        "1" },
+    { "tt",     "lmc",        "1" },
     { "ste",    "blitter",    "enabled" },
     { "megast", "blitter",    "enabled" },
     { "falcon", "blitter",    "enabled" },
@@ -504,7 +511,9 @@ int se_machine_wants(const char *machine, int i, const char **key, const char **
  * PMOVE on the 68030's MMU from reset - a 68040/060 halts there. */
 const char *se_machine_min_cpu(const char *machine)
 {
-    return !strcasecmp(machine_word(machine), "falcon") ? "68030" : NULL;
+    /* TT TOS 3.06 too: PMOVE to the TC and TTRs in its first instructions */
+    const char *m = machine_word(machine);
+    return (!strcasecmp(m, "falcon") || !strcasecmp(m, "tt")) ? "68030" : NULL;
 }
 
 /*
@@ -676,7 +685,7 @@ const char *se_default_word(const char *key, const char *machine)
     int on = se_absent_on(key);
     if (!strcasecmp(key, "dma_sound")) {        /* on for STE / Falcon */
         const char *m = machine_word(machine);
-        on = !strcasecmp(m, "ste") || !strcasecmp(m, "falcon");
+        on = !strcasecmp(m, "ste") || !strcasecmp(m, "falcon") || !strcasecmp(m, "tt");
     }
     const char *t = se_tick_value(key);
     if (on)

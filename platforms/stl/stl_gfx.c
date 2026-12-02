@@ -159,6 +159,18 @@ void g_icon(int x, int y, int kind)
         icon_wedge(x, y, C_TEXT, C_FACE, C_ACCENT);
         g_fill(x + 22, y + 5, 6, 1, C_ACCENT);    /* the badge                  */
         break;
+    case K_TT:                                    /* TT030: the tall case on   */
+        g_fill(x + 3, y + 0, 26, 9, C_FACE);      /* its keyboard, the vents  */
+        g_frame(x + 3, y + 0, 26, 9, C_TEXT);     /* down its side            */
+        for (int v = 0; v < 3; v++)
+            g_fill(x + 6, y + 2 + v * 2, 8, 1, C_TEXT);
+        g_fill(x + 18, y + 3, 8, 1, C_TEXT);      /* floppy slot              */
+        g_fill(x + 23, y + 6, 3, 1, C_ACCENT);    /* power light              */
+        g_fill(x + 1, y + 11, 30, 5, C_FACE);
+        g_frame(x + 1, y + 11, 30, 5, C_TEXT);
+        for (int k = 0; k < 8; k++)
+            g_fill(x + 4 + k * 3, y + 13, 2, 1, C_TEXT);
+        break;
     case K_REAL:                                  /* the real machine (metal):  */
     default:                                      /* a 68000, pins and all      */
         for (int p = 0; p < 8; p++) {
