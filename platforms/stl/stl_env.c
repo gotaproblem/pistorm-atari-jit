@@ -198,6 +198,11 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
         memset(e, 0, sizeof *e);
         snprintf(e->sec, sizeof e->sec, "%.15s", s);
         make_title(s, e->title, sizeof e->title);
+        {   /* a name given in STL (New, Duplicate, Rename), as typed */
+            const char *t = sc_get(c, s, "stl_title");
+            if (t && *t)
+                snprintf(e->title, sizeof e->title, "%.23s", t);
+        }
 
         const char *eng = sc_get(c, s, "engine");
         e->metal = eng && !strncasecmp(eng, "metal", 5);

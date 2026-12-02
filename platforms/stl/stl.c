@@ -60,9 +60,12 @@ static int safe_mode, no_board, hdmi_on, hdmi_only, h12, mdy;
 static int menu_open, menu_sel;
 enum { DLG_NONE, DLG_SHUTDOWN, DLG_MESSAGE, DLG_NAME, DLG_DELETE };
 static int name_rename;                       /* DLG_NAME: rename name_from    */
+static void name_slug(const char *in, char *out, size_t n);
 static int dlg, dlg_sel;
 static char dlg_text[2][64];
-static char name_buf[SC_SEC_LEN];             /* DLG_NAME: what is typed       */
+static char name_buf[24];                     /* DLG_NAME: what is typed - the
+                                                 name as shown, case kept   */
+static char name_sec[SC_SEC_LEN];             /* its section: name_buf slugged */
 static char name_from[SC_SEC_LEN];            /* "" = new and empty, else copy */
 static char name_err[64];
 
@@ -614,19 +617,29 @@ static void draw_dialog(void)
     if (dlg == DLG_NAME) {
         int w = 360, h = 62, x = (AW - w) / 2, y = (BAR_Y - h) / 2;
         char t[64], f[40];
-        snprintf(t, sizeof t, name_rename ? "Rename %.20s" :
-                 name_from[0] ? "Duplicate %.20s" : "New environment", name_from);
+        const char *shown = name_from;
+        for (int i = 0; i < nenv; i++)
+            if (!strcasecmp(envs[i].sec, name_from))
+                shown = envs[i].title;
+        snprintf(t, sizeof t, name_rename ? "Rename %.24s" :
+                 name_from[0] ? "Duplicate %.24s" : "New environment", shown);
         draw_window(x, y, w, h, t);
         g_text(x + 10, y + 16, "Name:", C_TEXT);
         snprintf(f, sizeof f, "%.30s_", name_buf);
         g_fill(x + 60, y + 15, w - 70, 10, C_WHITE);
         g_frame(x + 60, y + 15, w - 70, 10, C_ACCENT);
         g_text(x + 64, y + 16, f, C_TEXT);
-        /* My Machine is written afresh at the next start when it is missing */
-        const char *hint = name_rename && (!strcasecmp(name_from, NP_SECTION) ||
-                                           !strcasecmp(name_from, NP_SECTION_OLD))
-                         ? "a new My Machine is probed at the next start"
-                         : "letters, digits, - and _";
+        /* what it is kept as - and My Machine is written afresh at the
+         * next start when its section goes */
+        char sl[SC_SEC_LEN], hint[64];
+        name_slug(name_buf, sl, sizeof sl);
+        if (name_rename && sl[0] && strcasecmp(sl, name_from) &&
+            (!strcasecmp(name_from, NP_SECTION) || !strcasecmp(name_from, NP_SECTION_OLD)))
+            snprintf(hint, sizeof hint, "a new My Machine is probed at the next start");
+        else if (sl[0])
+            snprintf(hint, sizeof hint, "shown as typed; its section: [%s]", sl);
+        else
+            snprintf(hint, sizeof hint, "the name as it is shown on the desktop");
         g_textn(x + 10, y + 28, name_err[0] ? name_err : hint,
                 (w - 20) / 8, name_err[0] ? C_ACCENT : C_DIM);
         draw_button(x + w - 200, y + h - 16, 96, name_rename ? "Rename" : "Create", dlg_sel == 0);
@@ -925,7 +938,11 @@ static void ask_rename(const char *from)
 {
     ask_name(from);
     name_rename = 1;
-    snprintf(name_buf, sizeof name_buf, "%s", from);   /* edit the old name */
+    const char *shown = from;                   /* edit the name as shown */
+    for (int i = 0; i < nenv; i++)
+        if (!strcasecmp(envs[i].sec, from))
+            shown = envs[i].title;
+    snprintf(name_buf, sizeof name_buf, "%s", shown);
 }
 
 /* [psctrl] keys that name a build: a rename carries them over, a delete
@@ -935,25 +952,62 @@ static const char *const build_refs[] = { "stl_last", "stl_autolaunch", "boot", 
 
 
 /* the same rule as the page: lower case, letters digits - _, unique */
+/* The name is shown as typed ("STe", "Mega ST 4MB") and kept as
+ * `stl_title` in the build's section; the section itself is the name in
+ * lower case with spaces as '-' and anything but letters, digits, - and _
+ * left out ("ste", "mega-st-4mb"), 15 characters at most. */
+static void name_slug(const char *in, char *out, size_t n)
+{
+    size_t k = 0;
+    for (; *in && k + 1 < n && k < 15; in++) {
+        unsigned char c = (unsigned char)*in;
+        if (isalnum(c) || c == '-' || c == '_')
+            out[k++] = (char)tolower(c);
+        else if (c == ' ' && k && out[k - 1] != '-')
+            out[k++] = '-';
+    }
+    while (k && out[k - 1] == '-')
+        k--;
+    out[k] = '\0';
+}
+
+static void name_trim(void)
+{
+    size_t n = strlen(name_buf);
+    while (n && name_buf[n - 1] == ' ')
+        name_buf[--n] = '\0';
+    size_t s = 0;
+    while (name_buf[s] == ' ')
+        s++;
+    memmove(name_buf, name_buf + s, strlen(name_buf + s) + 1);
+}
+
 static int name_ok(void)
 {
+    name_trim();
     if (!name_buf[0]) { snprintf(name_err, sizeof name_err, "a name is needed"); return 0; }
-    for (char *p = name_buf; *p; p++) {
-        *p = (char)tolower((unsigned char)*p);
-        if (!isalnum((unsigned char)*p) && *p != '-' && *p != '_') {
+    for (char *p = name_buf; *p; p++)
+        if (*p == '#' || *p == '[' || *p == ']' || (unsigned char)*p < ' ') {
             snprintf(name_err, sizeof name_err, "'%c' cannot be in a name", *p);
             return 0;
         }
+    name_slug(name_buf, name_sec, sizeof name_sec);
+    if (!name_sec[0]) {
+        snprintf(name_err, sizeof name_err, "a name needs a letter or a digit");
+        return 0;
     }
-    if (!strcmp(name_buf, "psctrl") || !strcmp(name_buf, "stl")) {
+    if (!strcmp(name_sec, "psctrl") || !strcmp(name_sec, "stl") ||
+        !strcmp(name_sec, STL_PLAY_SECTION)) {
         snprintf(name_err, sizeof name_err, "that name is reserved");
         return 0;
     }
+    if (name_rename && !strcasecmp(name_sec, name_from))
+        return 1;                                /* only its case or spacing */
     char secs[64][SC_SEC_LEN];
     int n = sc_sections(&cfg, secs, 64);
     for (int i = 0; i < n; i++)
-        if (!strcasecmp(secs[i], name_buf)) {
-            snprintf(name_err, sizeof name_err, "there is already a [%.20s]", name_buf);
+        if (!strcasecmp(secs[i], name_sec)) {
+            snprintf(name_err, sizeof name_err, "there is already a [%.20s]", name_sec);
             return 0;
         }
     return 1;
@@ -963,15 +1017,18 @@ static void create_env(void)
 {
     if (!name_ok())
         return;
-    int r = name_from[0] ? sc_copy_section(&cfg, name_from, name_buf)
-                         : sc_add_section(&cfg, name_buf);
+    int r = name_from[0] ? sc_copy_section(&cfg, name_from, name_sec)
+                         : sc_add_section(&cfg, name_sec);
+    if (r == 0)
+        r = sc_set(&cfg, name_sec, "stl_title", name_buf);
     if (r != 0 || sc_save(&cfg, cfg_path) != 0) {
         snprintf(name_err, sizeof name_err, "could not save %.40s", cfg_path);
         return;
     }
-    printf("[STL] %s [%s]\n", name_from[0] ? "duplicated as" : "new environment", name_buf);
+    printf("[STL] %s [%s] \"%s\"\n", name_from[0] ? "duplicated as" : "new environment",
+           name_sec, name_buf);
     char made[SC_SEC_LEN];
-    snprintf(made, sizeof made, "%s", name_buf);
+    snprintf(made, sizeof made, "%s", name_sec);
     dlg = DLG_NONE;
     reload_envs(made);
     if (!strcasecmp(envs[sel].sec, made))
@@ -984,22 +1041,27 @@ static void rename_env(void)
         return;
     char old[SC_SEC_LEN];
     snprintf(old, sizeof old, "%s", name_from);
-    if (sc_rename_section(&cfg, old, name_buf) != 0) {
-        snprintf(name_err, sizeof name_err, "could not rename [%.15s]", old);
-        return;
-    }
-    for (unsigned k = 0; k < N_BUILD_REFS; k++) {
-        const char *v = sc_get(&cfg, "psctrl", build_refs[k]);
-        if (v && !strcasecmp(v, old))
-            sc_set(&cfg, "psctrl", build_refs[k], name_buf);
-    }
-    if (sc_save(&cfg, cfg_path) != 0) {
+    /* a new section only when the slug changes: "STE" -> "STe" is the
+     * same [ste], only its shown name */
+    if (strcasecmp(old, name_sec)) {
+        if (sc_rename_section(&cfg, old, name_sec) != 0) {
+            snprintf(name_err, sizeof name_err, "could not rename [%.15s]", old);
+            return;
+        }
+        for (unsigned k = 0; k < N_BUILD_REFS; k++) {
+            const char *v = sc_get(&cfg, "psctrl", build_refs[k]);
+            if (v && !strcasecmp(v, old))
+                sc_set(&cfg, "psctrl", build_refs[k], name_sec);
+        }
+    } else
+        snprintf(name_sec, sizeof name_sec, "%s", old);
+    if (sc_set(&cfg, name_sec, "stl_title", name_buf) != 0 || sc_save(&cfg, cfg_path) != 0) {
         snprintf(name_err, sizeof name_err, "could not save %.40s", cfg_path);
         return;
     }
-    printf("[STL] renamed [%s] to [%s]\n", old, name_buf);
+    printf("[STL] renamed [%s] to [%s] \"%s\"\n", old, name_sec, name_buf);
     char made[SC_SEC_LEN];
-    snprintf(made, sizeof made, "%s", name_buf);
+    snprintf(made, sizeof made, "%s", name_sec);
     dlg = DLG_NONE;
     reload_envs(made);
 }
@@ -1143,7 +1205,11 @@ static int on_key(struct si_event k, int *exit_code)
             if (n + 1 < sizeof name_buf) { name_buf[n] = k.ch; name_buf[n + 1] = '\0'; }
             name_err[0] = '\0';
             break;
-        case SI_BACKSPACE: if (n) name_buf[n - 1] = '\0'; break;
+        case SI_SPACE:
+            if (n + 1 < sizeof name_buf) { name_buf[n] = ' '; name_buf[n + 1] = '\0'; }
+            name_err[0] = '\0';
+            break;
+        case SI_BACKSPACE: if (n) name_buf[n - 1] = '\0'; name_err[0] = '\0'; break;
         case SI_TAB: dlg_sel ^= 1; break;
         case SI_ENTER: if (dlg_sel == 0) name_done(); else dlg = DLG_NONE; break;
         case SI_ESC: dlg = DLG_NONE; break;

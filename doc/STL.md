@@ -88,7 +88,13 @@ on a mono one, from the monitor sense line. Both use the same layout:
 - **Start menu:** *Files…*, *New environment…*, *Pi status…*, *My Machine…*, *HDMI display* (on / off / only),
   *STL settings…*, *Restart STL*, *Exit to console*, *Shut down…*. The environments themselves are on the desktop.
 - **Right-click on an icon:** *Launch*, *Settings…*, *Rename…*, *Duplicate…*,
-  *Delete…*. *Rename…* renames the section in place (its place on the
+  *Delete…*. A name typed in *New environment…*, *Duplicate…* or
+  *Rename…* is shown exactly as typed - capitals, spaces and all (`STe`,
+  `Mega ST 4MB`) - and kept as `stl_title` in the build's section; the
+  section itself is that name in lower case, spaces as `-`, only letters,
+  digits, `-` and `_`, at most 15 characters (`[ste]`, `[mega-st-4mb]`),
+  as the dialog shows while you type. A rename that only changes case or
+  spacing keeps the section and changes the shown name. *Rename…* renames the section in place (its place on the
   desktop and its comments stay) and moves `[psctrl]`'s `stl_last`,
   `stl_autolaunch`, `stl_play_env` and `boot` to the new name; renaming
   *My Machine* means a fresh *My Machine* is probed and written at the next
