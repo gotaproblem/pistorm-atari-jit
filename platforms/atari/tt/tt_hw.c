@@ -356,6 +356,26 @@ int tt_hw_write(uint32_t a, uint32_t v, int size)
 /* ST palette words written to the real Shifter: on a TT they are the
  * current bank's 16 TT entries (STE colour order: bit 3 is the low one).
  * A byte write changes nothing on a TT. */
+uint32_t tt_hw_bus_value(uint32_t a, uint32_t v, int size)
+{
+    static int told;
+    uint32_t m;
+    if (!emulator_tt())
+        return v;
+    /* the $FF820A sync bit within this access, as a mask */
+    if (size == 1 && a == 0xFF820Au)       m = 0x01u;
+    else if (size == 2 && a == 0xFF820Au)  m = 0x0100u;
+    else if (size == 4 && a == 0xFF8208u)  m = 0x0100u;
+    else if (size == 4 && a == 0xFF820Au)  m = 0x01000000u;
+    else return v;
+    if ((v & m) && !told) {
+        told = 1;
+        fprintf(stderr, "[TT] $FF820A: TOS sets the sync bit - kept off the "
+                        "board (on the ST GLUE it is external sync: no VBL)\n");
+    }
+    return v & ~m;
+}
+
 void tt_hw_snoop(uint32_t a, uint32_t v, int size)
 {
     if (!emulator_tt() || size < 2)

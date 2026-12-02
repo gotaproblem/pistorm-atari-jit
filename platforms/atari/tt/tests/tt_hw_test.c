@@ -213,6 +213,12 @@ int main(void)
               "ST mid on a TT: 640x400, each of its 200 lines twice");
     }
 
+    /* $FF820A: TOS 3.06's $01 must not reach the ST GLUE as external sync */
+    check(tt_hw_bus_value(0xFF820Au, 0x01, 1) == 0x00, "sync write $01 reaches the board as $00");
+    check(tt_hw_bus_value(0xFF820Au, 0x03, 1) == 0x02, "the 50 Hz bit passes");
+    check(tt_hw_bus_value(0xFF820Au, 0x0301, 2) == 0x0201, "word at $FF820A: high byte filtered");
+    check(tt_hw_bus_value(0xFF8208u, 0x12340100, 4) == 0x12340000, "long at $FF8208 covers $FF820A");
+    check(tt_hw_bus_value(0xFF8260u, 0x01, 1) == 0x01, "other registers untouched");
     printf(fails ? "FAILED: %d\n" : "ALL PASS\n", fails);
     return fails ? 1 : 0;
 }

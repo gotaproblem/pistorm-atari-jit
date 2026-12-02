@@ -67,6 +67,16 @@ What the new blocks are used for there:
   mode; Options > Set Video > TT Medium then Save Desktop makes it boot in
   TT mid. The NVRAM defaults (`tt_nvram.bin`) only carry language,
   keyboard and date format.
+- **Sync mode `$FF820A`.** TOS 3.06 writes `$01` at `$E000D2`
+  (startup.S, "set video sync"). On the ST board's GLUE bit 0 is
+  *external* sync: the GLUE stops making its own sync, no VBL or HBL
+  arrive, and TOS hangs in its first Vsync (seen on hardware: stuck at
+  `$E00D86` waiting on `_frclock`, only Timer C interrupts taken).
+  `tt_hw_bus_value` drops bit 0 on its way to the board; bit 1 (50 Hz)
+  passes.
+- **80 s boot wait.** Before the hard disk boot TOS 3.06 waits until
+  `_hz_200` reaches 16000 (80 s since power-on, `dmaboot` in startup.S)
+  for the disks to spin up; any key skips it. Not a hang.
 - **SCU GPR1.** Read at `$E00086`, Hatari returns 1: it sets GPR1 = 1 on
   every reset ("TOS v2 / v3 crash on MegaSTE / TT unless gen reg 1 has
   this value"). `tt_hw.c` does the same.

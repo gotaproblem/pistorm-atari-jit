@@ -4390,6 +4390,7 @@ static void hw_lput_raw(uaecptr a, uae_u32 v)
     stram_memcfg_snoop(a, v, 4);
     v = pistorm_stram_memcfg_bus_value(a, v, 4);   /* the chip keeps the
                                                       board's own value */
+    v = tt_hw_bus_value(a, v, 4);           /* TT: no external sync      */
     /* TT030 registers (tt_hw.c): a long touching one as two words; the
      * ST palette, which the TT shares, is snooped on its way to the chip */
     if (tt_hw_owns(a, 1) || tt_hw_owns(a + 2, 1))
@@ -4518,6 +4519,7 @@ static void hw_wput_raw(uaecptr a, uae_u32 v)
     a = hw_fold_addr(a);
     stram_memcfg_snoop(a, v, 2);   /* see hw_lput */
     v = pistorm_stram_memcfg_bus_value(a, v, 2);
+    v = tt_hw_bus_value(a, v, 2);           /* TT: no external sync       */
     falcon_tos_snoop(a, v, 2);
     tt_hw_snoop(a, v, 2);                   /* the ST palette, on a TT    */
     if (tt_hw_owns(a, 1)) {                 /* TT030 registers (tt_hw.c)  */
@@ -4644,6 +4646,7 @@ static void hw_bput_raw(uaecptr a, uae_u32 v)
     a = hw_fold_addr(a);
     stram_memcfg_snoop(a, v, 1);   /* see hw_lput */
     v = pistorm_stram_memcfg_bus_value(a, v, 1);
+    v = tt_hw_bus_value(a, v, 1);           /* TT: no external sync       */
     falcon_tos_snoop(a, v, 1);
     if (tt_hw_owns(a, 1)) {                 /* TT030 registers (tt_hw.c)  */
         int st = tt_hw_write(a, v & 0xFFu, 1);

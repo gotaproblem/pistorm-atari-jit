@@ -48,6 +48,11 @@ uint32_t tt_hw_read(uint32_t a, int size);
 int      tt_hw_write(uint32_t a, uint32_t v, int size);
 /* every guest write to $FF8240-$FF825F (it also goes to the real chip) */
 void     tt_hw_snoop(uint32_t a, uint32_t v, int size);
+/* A write on its way to the real chips, as the board must see it: TOS 3.06
+ * writes $01 to $FF820A (startup.S "set video sync"), which on the ST's
+ * GLUE is EXTERNAL sync - no VBL/HBL from then on and TOS hangs in its
+ * first Vsync. Bit 0 is dropped there; everything else passes as is. */
+uint32_t tt_hw_bus_value(uint32_t a, uint32_t v, int size);
 void     tt_hw_reset(int cold);             /* RESET line / power on         */
 
 /* for host tests: the MFP clock in ns, and a hook to replace it */
