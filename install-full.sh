@@ -842,6 +842,10 @@ Environment=PSWEB_CPUS=2
 Environment=PSWEB_IDLE_S=600
 Environment=PSWEB_DOWNLOADS=$ROOT/atari-share/Downloads
 Environment=WEBKIT_SKIA_CPU_PAINTING_THREADS=1
+# compositing runs on the V3D by default (needs the render group above);
+# PSWEB_GPU=0 for the software path, PSWEB_FPS / PSWEB_IDLE_FPS for the
+# frame caps, PSWEB_DEBUG=1 / PSWEB_TRACE=1 to see where time goes -
+# set them in a drop-in (systemctl edit psweb.service), not here
 CPUAffinity=1
 Nice=10
 CPUWeight=20
