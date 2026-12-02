@@ -11,7 +11,10 @@
  * the guest's fVDI pixel format and placed in a shared-memory surface; the
  * emulator's PSWEB NatFeat copies it into TT-RAM when the guest asks. One
  * frame in flight, ever: the next one is only released to WebKit once the
- * emulator has consumed the last, so the engine runs at the guest's pace.
+ * emulator has consumed the last, so the engine runs at the guest's pace,
+ * capped at PSWEB_FPS. Only the rows and columns that changed since the
+ * last frame are copied and reported as damage; an unchanged frame is
+ * not published at all.
  *
  *   psweb                       listens on $PSWEB_SOCK (default /tmp/psweb.sock),
  *                               or on the socket systemd hands it (LISTEN_FDS)
@@ -25,7 +28,9 @@
  *                               under psweb.socket the next connect restarts us
  *   PSWEB_CACHE=full            keep WebKit's desktop caching (old web processes
  *                               stay for back/forward); default is lean
- *   PSWEB_DEBUG=1               chatter
+ *   PSWEB_FPS=20                most frames per second WebKit is asked for
+ *                               (0 = as many as the emulator takes)
+ *   PSWEB_DEBUG=1               chatter, and frame rate / pixels sent every 5 s
  *
  * Talks the protocol in platforms/atari/web/psweb_proto.h.
  */
@@ -36,6 +41,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -93,6 +99,7 @@ static struct {
     int staging_w, staging_h, staging_stride;
     int staging_fresh;           /* a frame waits for the surface      */
     int ack_pending;             /* WebKit waits for frame_complete    */
+    int force_full;              /* the guest's buffer is new: send all */
     uint32_t dropped;
 
     uint32_t flags;
@@ -101,6 +108,19 @@ static struct {
 } V;
 
 static WebKitUserContentFilter *g_filter;   /* compiled blocker, or NULL */
+
+/* frame pacing (PSWEB_FPS): WebKit is only told a frame is done this often,
+ * so its compositor - Mesa in software on core 1 - runs at this rate at
+ * most while anything on the page moves. 0 = as fast as the guest takes them */
+static double g_frame_us;
+static double g_last_complete;
+
+/* what each frame cost, for PSWEB_DEBUG: printed every few seconds */
+static struct {
+    uint32_t frames, unchanged, full;
+    uint64_t px_sent, px_total;
+    double t0;
+} g_st;
 
 /* read buffer for commands */
 static uint8_t g_inbuf[sizeof(struct psweb_cmd) + PSWEB_STR_MAX + 16];
@@ -212,19 +232,153 @@ static int surface_free(void)
     return g_surf && g_surf->consumed == g_surf->serial;
 }
 
+/* First and last differing byte of two rows, or -1 when they are the same.
+ * Compares 8 bytes at a time from both ends. */
+static int row_diff(const uint8_t *a, const uint8_t *b, int n, int *last)
+{
+    int i = 0, j = n;
+    while (i + 8 <= n) {
+        uint64_t x, y;
+        memcpy(&x, a + i, 8);
+        memcpy(&y, b + i, 8);
+        if (x != y)
+            break;
+        i += 8;
+    }
+    while (i < n && a[i] == b[i])
+        i++;
+    if (i >= n)
+        return -1;
+    while (j - 8 >= i) {
+        uint64_t x, y;
+        memcpy(&x, a + j - 8, 8);
+        memcpy(&y, b + j - 8, 8);
+        if (x != y)
+            break;
+        j -= 8;
+    }
+    while (j > i && a[j - 1] == b[j - 1])
+        j--;
+    *last = j - 1;
+    return i;
+}
+
+/* Rows that changed are gathered into bands (a run of changed rows with the
+ * union of their changed columns); runs closer than BAND_GAP rows join, and
+ * if there are still more than the protocol's PSWEB_DAMAGE_MAX the closest
+ * pair is merged until they fit. */
+#define BAND_GAP    8
+#define BANDS_MAX   256
+
+static void stat_frame(int n_px, int total_px, int full)
+{
+    if (!g_debug)
+        return;
+    double t = now_us();
+    if (g_st.t0 == 0.0)
+        g_st.t0 = t;
+    g_st.frames++;
+    if (n_px == 0) g_st.unchanged++;
+    if (full) g_st.full++;
+    g_st.px_sent += (uint64_t) n_px;
+    g_st.px_total += (uint64_t) total_px;
+    if (t - g_st.t0 >= 5e6) {
+        double s = (t - g_st.t0) / 1e6;
+        DBG("frames %.1f/s (%u unchanged, %u full), sent %.1f%% of the pixels",
+            g_st.frames / s, g_st.unchanged, g_st.full,
+            g_st.px_total ? 100.0 * (double) g_st.px_sent / (double) g_st.px_total : 0.0);
+        memset(&g_st, 0, sizeof g_st);
+        g_st.t0 = t;
+    }
+}
+
+/* Hands the staged frame to the surface, copying only what differs from the
+ * frame already there (the emulator's copy of it is in the guest's buffer,
+ * which WEBGEM keeps). A frame with no change is not published at all. */
 static void publish(void)
 {
     double t = now_us();
-    g_surf->w = (uint32_t) V.staging_w;
-    g_surf->h = (uint32_t) V.staging_h;
-    g_surf->bpp = (uint32_t) V.bpp;
-    g_surf->stride = (uint32_t) V.staging_stride;
-    memcpy(g_pixels, V.staging, (size_t) V.staging_stride * V.staging_h);
-    g_surf->n_damage = 1;
-    g_surf->damage[0][0] = 0;
-    g_surf->damage[0][1] = 0;
-    g_surf->damage[0][2] = V.staging_w;
-    g_surf->damage[0][3] = V.staging_h;
+    int w = V.staging_w, h = V.staging_h, stride = V.staging_stride;
+    int bytes = V.bpp / 8;
+    int full = V.force_full ||
+               g_surf->w != (uint32_t) w || g_surf->h != (uint32_t) h ||
+               g_surf->bpp != (uint32_t) V.bpp || g_surf->stride != (uint32_t) stride;
+
+    if (full) {
+        g_surf->w = (uint32_t) w;
+        g_surf->h = (uint32_t) h;
+        g_surf->bpp = (uint32_t) V.bpp;
+        g_surf->stride = (uint32_t) stride;
+        memcpy(g_pixels, V.staging, (size_t) stride * h);
+        g_surf->n_damage = 1;
+        g_surf->damage[0][0] = 0;
+        g_surf->damage[0][1] = 0;
+        g_surf->damage[0][2] = w;
+        g_surf->damage[0][3] = h;
+        /* a frame from before a resize does not count: wait for one at
+         * the size the guest's new buffer has */
+        if (w == V.w && h == V.h)
+            V.force_full = 0;
+        stat_frame(w * h, w * h, 1);
+    } else {
+        static int32_t band[BANDS_MAX][4];          /* x0 y0 x1 y1, inclusive */
+        int n = 0, overflow = 0;
+        for (int y = 0; y < h && !overflow; y++) {
+            const uint8_t *s = V.staging + (size_t) y * stride;
+            const uint8_t *d = g_pixels + (size_t) y * stride;
+            int last, first = row_diff(s, d, w * bytes, &last);
+            if (first < 0)
+                continue;
+            int x0 = first / bytes, x1 = last / bytes;
+            if (n && y - band[n - 1][3] <= BAND_GAP) {
+                if (x0 < band[n - 1][0]) band[n - 1][0] = x0;
+                if (x1 > band[n - 1][2]) band[n - 1][2] = x1;
+                band[n - 1][3] = y;
+            } else if (n < BANDS_MAX) {
+                band[n][0] = x0; band[n][1] = y;
+                band[n][2] = x1; band[n][3] = y;
+                n++;
+            } else
+                overflow = 1;
+        }
+        if (overflow) {                             /* noise everywhere: send it all */
+            n = 1;
+            band[0][0] = 0; band[0][1] = 0;
+            band[0][2] = w - 1; band[0][3] = h - 1;
+        }
+        while (n > PSWEB_DAMAGE_MAX) {              /* join the closest pair */
+            int best = 0, gap = INT32_MAX;
+            for (int i = 0; i + 1 < n; i++) {
+                int g = band[i + 1][1] - band[i][3];
+                if (g < gap) { gap = g; best = i; }
+            }
+            if (band[best + 1][0] < band[best][0]) band[best][0] = band[best + 1][0];
+            if (band[best + 1][2] > band[best][2]) band[best][2] = band[best + 1][2];
+            band[best][3] = band[best + 1][3];
+            memmove(band[best + 1], band[best + 2], (size_t) (n - best - 2) * sizeof band[0]);
+            n--;
+        }
+        if (n == 0) {                               /* nothing moved */
+            V.staging_fresh = 0;
+            stat_frame(0, w * h, 0);
+            return;
+        }
+        int px = 0;
+        for (int i = 0; i < n; i++) {
+            int x0 = band[i][0], y0 = band[i][1];
+            int bw = band[i][2] - x0 + 1, bh = band[i][3] - y0 + 1;
+            size_t off = (size_t) y0 * stride + (size_t) x0 * bytes;
+            for (int r = 0; r < bh; r++, off += stride)
+                memcpy(g_pixels + off, V.staging + off, (size_t) bw * bytes);
+            g_surf->damage[i][0] = x0;
+            g_surf->damage[i][1] = y0;
+            g_surf->damage[i][2] = bw;
+            g_surf->damage[i][3] = bh;
+            px += bw * bh;
+        }
+        g_surf->n_damage = (uint32_t) n;
+        stat_frame(px, w * h, 0);
+    }
     g_surf->frames_dropped = V.dropped;
     g_surf->paint_us = (uint32_t) (now_us() - t);
     __sync_synchronize();
@@ -272,8 +426,8 @@ static void on_export_dmabuf_resource(void *data, struct wpe_view_backend_export
 }
 
 /* Runs every few ms. Hands a waiting frame to the surface once the emulator
- * has taken the previous one, and only then lets WebKit draw the next. That
- * is the whole pacing scheme. */
+ * has taken the previous one, and only then - and no sooner than PSWEB_FPS
+ * allows - lets WebKit draw the next. That is the whole pacing scheme. */
 static gboolean on_tick(gpointer user)
 {
     (void) user;
@@ -282,6 +436,10 @@ static gboolean on_tick(gpointer user)
     if (V.staging_fresh && surface_free())
         publish();
     if (V.ack_pending && !V.staging_fresh) {
+        double t = now_us();
+        if (g_frame_us > 0.0 && t - g_last_complete < g_frame_us)
+            return G_SOURCE_CONTINUE;
+        g_last_complete = t;
         V.ack_pending = 0;
         wpe_view_backend_exportable_fdo_dispatch_frame_complete(V.exportable);
     }
@@ -440,6 +598,7 @@ static int view_new(int w, int h, int bpp)
     V.staging = malloc((size_t) PSWEB_MAX_W * PSWEB_MAX_H * 4);
     V.staging_fresh = 0;
     V.ack_pending = 0;
+    V.force_full = 1;
     V.dropped = 0;
     V.flags = 0;
     V.pointer_mods = 0;
@@ -477,6 +636,7 @@ static void view_resize(int w, int h)
         return;
     V.w = w;
     V.h = h;
+    V.force_full = 1;               /* WEBGEM has a new, empty buffer */
     wpe_view_backend_dispatch_set_size(V.backend, (uint32_t) w, (uint32_t) h);
 }
 
@@ -1137,6 +1297,10 @@ int main(int argc, char **argv)
     {
         const char *e = getenv("PSWEB_IDLE_S");
         g_idle_s = (e && *e) ? atoi(e) : 600;
+        e = getenv("PSWEB_FPS");
+        int fps = (e && *e) ? atoi(e) : 20;
+        g_frame_us = fps > 0 ? 1e6 / fps : 0.0;
+        DBG("frame cap %d fps", fps);
         g_idle_since = g_get_monotonic_time();
     }
 
