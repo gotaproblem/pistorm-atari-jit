@@ -114,6 +114,12 @@ the TT palette).
    TT register read matches except the DIP switches (`$FF00` here, no
    HD floppy, vs `$BF00`), Timer C pending reads (the replay's own clock),
    the RTC time and the NVRAM contents (different defaults).
+   **Reached on hardware 2 Dec 2026** (Pi 4, `tt-emu` d4ad730): memory
+   test, desktop, Set Video > TT Medium on HDMI. TOS 3.06 has no hard
+   disk driver of its own: an ACSI disk is seen only if its root sector
+   boots a driver that runs on a TT (`dmaboot` reads sector 0 of IDs 0-7
+   with READ(6) and runs it when the checksum is `$1234`). An image
+   prepared for IDE (PP-prepared, word-swapped) is read and passed over.
 2. **Interrupts.** TT MFP vectored interrupts at level 6, ahead of the ST
    MFP (the two are daisy-chained on a TT, the TT MFP first), through
    `mfp_hub`'s virtual-channel path; the SCU masks applied to the real
