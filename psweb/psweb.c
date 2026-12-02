@@ -1030,6 +1030,12 @@ static void input_text(const char *s)
 static void setting(int key, int value, const char *str)
 {
     switch (key) {
+        case PSWEB_SET_LOG:
+            if (str) {
+                if (g_trace) TR("guest: %s", str);
+                else fprintf(stderr, "[guest] %s\n", str);
+            }
+            break;
         case PSWEB_SET_JAVASCRIPT:
             V.js_on = value ? 1 : 0;
             if (V.view)
