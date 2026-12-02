@@ -34,6 +34,8 @@
  *   PSWEB_DRI=/dev/dri/...      render node for PSWEB_GPU (renderD128)
  *   PSWEB_FPS=20                most frames per second WebKit is asked for
  *                               (0 = as many as the emulator takes)
+ *   PSWEB_IDLE_FPS=5            the same once 10 frames in a row showed no
+ *                               change, until input or a change (0 = off)
  *   PSWEB_DEBUG=1               chatter, and frame rate / pixels sent every 5 s
  *
  * Talks the protocol in platforms/atari/web/psweb_proto.h.
@@ -125,6 +127,14 @@ static WebKitUserContentFilter *g_filter;   /* compiled blocker, or NULL */
  * most while anything on the page moves. 0 = as fast as the guest takes them */
 static double g_frame_us;
 
+/* PSWEB_IDLE_FPS: after STILL_FRAMES frames in a row with nothing visible
+ * changed, WebKit is only asked this often (a page with a timer or an
+ * animation nobody sees keeps the compositor going); any input or any
+ * changed frame goes back to PSWEB_FPS at once */
+#define STILL_FRAMES 10
+static double g_idle_frame_us;
+static uint32_t g_still;            /* unchanged frames in a row */
+
 static int g_gpu;                   /* PSWEB_GPU: composite on the V3D */
 static int g_gpu_flip;              /* PSWEB_GPU_FLIP=1: readback is upside down */
 static double g_last_complete;
@@ -133,6 +143,8 @@ static double g_last_complete;
 static struct {
     uint32_t frames, unchanged, full;
     uint64_t px_sent, px_total;
+    uint32_t reads, raw_same;       /* GPU path: readbacks, and how many matched the last */
+    double read_us, conv_us;
     double t0;
 } g_st;
 
@@ -291,6 +303,10 @@ static int row_diff(const uint8_t *a, const uint8_t *b, int n, int *last)
 
 static void stat_frame(int n_px, int total_px, int full)
 {
+    if (n_px == 0) {
+        if (g_still < UINT32_MAX) g_still++;
+    } else
+        g_still = 0;
     if (!g_debug)
         return;
     double t = now_us();
@@ -306,6 +322,10 @@ static void stat_frame(int n_px, int total_px, int full)
         DBG("frames %.1f/s (%u unchanged, %u full), sent %.1f%% of the pixels",
             g_st.frames / s, g_st.unchanged, g_st.full,
             g_st.px_total ? 100.0 * (double) g_st.px_sent / (double) g_st.px_total : 0.0);
+        if (g_st.reads)
+            DBG("gpu: %u readbacks, %u same as the last; read %.1f ms, convert %.1f ms per frame",
+                g_st.reads, g_st.raw_same, g_st.read_us / g_st.reads / 1000.0,
+                (g_st.reads > g_st.raw_same) ? g_st.conv_us / (g_st.reads - g_st.raw_same) / 1000.0 : 0.0);
         memset(&g_st, 0, sizeof g_st);
         g_st.t0 = t;
     }
@@ -451,7 +471,8 @@ static EGLDisplay g_egl_dpy = EGL_NO_DISPLAY;
 static EGLContext g_egl_ctx = EGL_NO_CONTEXT;
 static struct gbm_device *g_gbm;
 static GLuint g_tex, g_fbo;
-static uint8_t *g_rb;                /* glReadPixels lands here */
+static uint8_t *g_rb, *g_rb_prev;    /* glReadPixels lands in g_rb; the last one */
+static int g_rb_w, g_rb_h;           /* size of g_rb_prev, 0 = none to compare */
 static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC p_glEGLImageTargetTexture2DOES;
 
 static int gpu_init(void)
@@ -496,7 +517,8 @@ static int gpu_init(void)
     glGenFramebuffers(1, &g_fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     g_rb = malloc((size_t) PSWEB_MAX_W * PSWEB_MAX_H * 4);
-    if (!g_rb)
+    g_rb_prev = malloc((size_t) PSWEB_MAX_W * PSWEB_MAX_H * 4);
+    if (!g_rb || !g_rb_prev)
         return 0;
     if (!wpe_fdo_initialize_for_egl_display(g_egl_dpy)) {
         fprintf(stderr, "[psweb] gpu: wpe_fdo_initialize_for_egl_display failed\n");
@@ -521,11 +543,26 @@ static void on_export_fdo_egl_image(void *data, struct wpe_fdo_egl_exported_imag
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_tex, 0);
         GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
         if (st == GL_FRAMEBUFFER_COMPLETE) {
+            double t0 = now_us();
             glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, g_rb);
-            if (g_gpu_flip)
-                stage_frame(g_rb + (size_t) (h - 1) * w * 4, -(ptrdiff_t) w * 4, w, h, 1);
-            else
-                stage_frame(g_rb, (ptrdiff_t) w * 4, w, h, 1);
+            double t1 = now_us();
+            g_st.reads++;
+            g_st.read_us += t1 - t0;
+            if (g_rb_w == w && g_rb_h == h && !V.force_full &&
+                memcmp(g_rb, g_rb_prev, (size_t) w * h * 4) == 0) {
+                /* the same picture again: nothing to convert or publish */
+                g_st.raw_same++;
+                stat_frame(0, w * h, 0);
+            } else {
+                if (g_gpu_flip)
+                    stage_frame(g_rb + (size_t) (h - 1) * w * 4, -(ptrdiff_t) w * 4, w, h, 1);
+                else
+                    stage_frame(g_rb, (ptrdiff_t) w * 4, w, h, 1);
+                g_st.conv_us += now_us() - t1;
+                uint8_t *t = g_rb_prev; g_rb_prev = g_rb; g_rb = t;
+                g_rb_w = w;
+                g_rb_h = h;
+            }
         } else {
             static int said;
             if (!said++)
@@ -564,7 +601,8 @@ static gboolean on_tick(gpointer user)
         publish();
     if (V.ack_pending && !V.staging_fresh) {
         double t = now_us();
-        if (g_frame_us > 0.0 && t - g_last_complete < g_frame_us)
+        double gap = (g_still >= STILL_FRAMES && g_idle_frame_us > g_frame_us) ? g_idle_frame_us : g_frame_us;
+        if (gap > 0.0 && t - g_last_complete < gap)
             return G_SOURCE_CONTINUE;
         g_last_complete = t;
         V.ack_pending = 0;
@@ -1001,6 +1039,15 @@ static void setting(int key, int value, const char *str)
 
 static void handle_cmd(const struct psweb_cmd *c, const char *str)
 {
+    switch (c->type) {              /* the user did something: full rate again */
+        case PSWEB_CMD_POINTER: case PSWEB_CMD_SCROLL: case PSWEB_CMD_KEY:
+        case PSWEB_CMD_TEXT: case PSWEB_CMD_NAV: case PSWEB_CMD_LOAD:
+        case PSWEB_CMD_ZOOM: case PSWEB_CMD_VIEW_SIZE: case PSWEB_CMD_VIEW_NEW:
+            g_still = 0;
+            break;
+        default:
+            break;
+    }
     switch (c->type) {
         case PSWEB_CMD_HELLO:
             fprintf(stderr, "[psweb] handshake: emulator speaks protocol %d, sending the surface %s (%zu bytes)\n",
@@ -1446,7 +1493,10 @@ int main(int argc, char **argv)
         e = getenv("PSWEB_FPS");
         int fps = (e && *e) ? atoi(e) : 20;
         g_frame_us = fps > 0 ? 1e6 / fps : 0.0;
-        DBG("frame cap %d fps", fps);
+        e = getenv("PSWEB_IDLE_FPS");
+        int ifps = (e && *e) ? atoi(e) : 5;
+        g_idle_frame_us = ifps > 0 ? 1e6 / ifps : 0.0;
+        DBG("frame cap %d fps, %d fps when nothing changes", fps, ifps);
         g_idle_since = g_get_monotonic_time();
     }
 
