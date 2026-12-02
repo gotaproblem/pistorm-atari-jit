@@ -120,6 +120,10 @@ the TT palette).
    boots a driver that runs on a TT (`dmaboot` reads sector 0 of IDs 0-7
    with READ(6) and runs it when the checksum is `$1234`). An image
    prepared for IDE (PP-prepared, word-swapped) is read and passed over.
+   The ICD Pro driver (6.5.5) reaches the TT's 5380 on the EVEN bytes
+   `$FF8780-$FF878E`, where TOS uses the odd ones: each byte pair is one
+   register (a word access is the register on both bytes). With only the
+   odd bytes decoded ICD waited forever for arbitration (ICR AIP).
 2. **Interrupts.** TT MFP vectored interrupts at level 6, ahead of the ST
    MFP (the two are daisy-chained on a TT, the TT MFP first), through
    `mfp_hub`'s virtual-channel path; the SCU masks applied to the real

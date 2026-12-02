@@ -348,7 +348,8 @@ int falcon_tos_owns(uint32_t a)
 {
     if (emulator_tt()) {
         /* the TT: the RTC and SCC where the Falcon has them, the 5380 on
-         * its own registers at $FF8781-$FF878F (odd bytes), and the HD
+         * its own registers at $FF8780-$FF878F (TOS uses the odd bytes,
+         * the ICD driver the even ones - each pair is one register), the HD
          * floppy register a TT does not have but TOS 3.06 writes */
         a &= 0x00FFFFFFu;
         return (a >= 0xFF8960u && a < 0xFF8964u) ||
@@ -368,9 +369,8 @@ int falcon_tos_owns(uint32_t a)
 static uint8_t read8(uint32_t a)
 {
     if (a >= 0xFF8780u && a < 0xFF8790u) {               /* TT 5380      */
-        if (!(a & 1u)) return 0;
-        scsi_note();
-        return ncr_read((int)((a - 0xFF8781u) >> 1));
+        scsi_note();                   /* either byte of the pair */
+        return ncr_read((int)((a - 0xFF8780u) >> 1));
     }
     if (a == 0xFF8604u) return 0;      /* high byte of the data word    */
     if (a == 0xFF8605u) { scsi_note(); return ncr_read(g_dmamode & 7); }
@@ -383,7 +383,8 @@ static uint8_t read8(uint32_t a)
 static void write8(uint32_t a, uint8_t v)
 {
     if (a >= 0xFF8780u && a < 0xFF8790u) {               /* TT 5380      */
-        if (a & 1u) { scsi_note(); ncr_write((int)((a - 0xFF8781u) >> 1), v); }
+        scsi_note();                   /* either byte of the pair */
+        ncr_write((int)((a - 0xFF8780u) >> 1), v);
         return;
     }
     if (a == 0xFF8604u) return;
@@ -397,6 +398,10 @@ uint32_t falcon_tos_read(uint32_t a, int size)
 {
     uint32_t v = 0;
     a &= 0x00FFFFFFu;
+    if (size == 2 && a >= 0xFF8780u && a < 0xFF8790u) {  /* one register */
+        uint32_t r = read8(a);                            /* on both bytes */
+        return (r << 8) | r;
+    }
     for (int i = 0; i < size; i++)
         v = (v << 8) | read8(a + (uint32_t)i);
     return v;
@@ -405,6 +410,10 @@ uint32_t falcon_tos_read(uint32_t a, int size)
 void falcon_tos_write(uint32_t a, uint32_t v, int size)
 {
     a &= 0x00FFFFFFu;
+    if (size == 2 && a >= 0xFF8780u && a < 0xFF8790u) {  /* one register: */
+        write8(a + 1u, (uint8_t)v);                       /* the low byte  */
+        return;
+    }
     for (int i = 0; i < size; i++)
         write8(a + (uint32_t)i, (uint8_t)(v >> (8 * (size - 1 - i))));
 }
