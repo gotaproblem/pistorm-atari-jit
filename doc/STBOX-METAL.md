@@ -135,6 +135,7 @@ checks.
   it reached the bus (`b` = in a burst) and the PC that made it;
 - `stboxmetal-frame-N.ppm` - the box's own picture of the frame, borders
   included: what the real monitor should show;
+- `stboxmetal-frame-N.ram` - the box's whole RAM at the capture;
 - `stboxmetal-frame-N-real.scr` - the 32000 bytes the real Shifter showed,
   read back from the real RAM.
 

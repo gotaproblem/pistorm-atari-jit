@@ -1103,6 +1103,13 @@ static void fc_report(void)
         }
         printf("[FRAME %d] the real ST's 32000 bytes there written to %s%s\n", FC.n, fn, f ? "" : " - FAILED");
     }
+    {   /* the box's whole RAM: the picture's source, the code that drew it */
+        char fn[64]; snprintf(fn, sizeof fn, "stboxmetal-frame-%d.ram", FC.n);
+        FILE *f = fopen(fn, "wb");
+        if (f) { fwrite(stbox_shared.ram, 1, g_ram_bytes, f); fclose(f); }
+        printf("[FRAME %d] the box's RAM ($000000-$%06X) written to %s%s\n", FC.n, g_ram_bytes - 1, fn,
+               f ? "" : " - FAILED");
+    }
     printf("[FRAME %d] line bytes vcnt   stale | writes on the line: cycle reg=value +late_ns (b = in a burst) @pc\n", FC.n);
     unsigned wi = 0;
     for (unsigned i = 0; i < FC.nl || wi < FC.nw; ) {
