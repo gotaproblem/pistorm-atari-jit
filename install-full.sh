@@ -681,12 +681,12 @@ fi
 #    take tty1 away from getty (appliance style).
 # --------------------------------------------------------------------------
 if ask SERVICE "Auto-start the emulator on boot (systemd)?" n; then
-  # psctrl.cfg brings the setup page up on the ST monitor (and HDMI) at
-  # every boot, with its countdown; `countdown 0` in [psctrl], or adding
-  # --no-setup to ExecStart, boots the last build with no page.
+  # psctrl.cfg through run-pistorm.sh boots into STL (doc/STL.md) when
+  # ./stl is built (make builds it), else the setup page with its
+  # countdown; Environment=PISTORM_STL=0 in the unit brings the page back.
   CFG="${PISTORM_CFG:-psctrl.cfg}"
-  # run-pistorm.sh (it reads psctrl.cfg) acts on the emulator's exit codes:
-  # 42 relaunch, 43 shut Linux down, 0 stop - as when started by hand
+  # run-pistorm.sh (it reads psctrl.cfg) acts on STL's and the emulator's
+  # exit codes: 42 relaunch, 43 shut Linux down, 0 stop - as by hand
   if [ "$CFG" = psctrl.cfg ] && [ -f "$HERE/run-pistorm.sh" ]; then
     EXEC="/bin/sh $HERE/run-pistorm.sh"
   else
@@ -1076,6 +1076,12 @@ if [ -x "$HERE/emulator" ]; then
   echo "  Emulator     : $HERE/emulator  (built)"
 else
   echo "  Emulator     : not built yet  ->  make -C \"$HERE\""
+fi
+if [ -x "$HERE/stl" ]; then
+  echo "  STL          : $HERE/stl  (built - the machine boots into it;"
+  echo "                 doc/STL.md)"
+else
+  echo "  STL          : not built yet  ->  make -C \"$HERE\" stl"
 fi
 if [ -x "$HERE/stboxmetal" ]; then
   echo "  stboxmetal   : $HERE/stboxmetal  (built - a psctrl.cfg build with"

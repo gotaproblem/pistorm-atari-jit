@@ -2,7 +2,7 @@
 # run.sh [variant] - build the raster test ROMs, run each through
 # harness-<variant> (default cur), check the frame against a real ST.
 # From anywhere:  tools/stbox-harness/build.sh cur && tools/stbox-harness/rasters/run.sh
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 V=${1:-cur}
 ./build.sh >/dev/null || exit 1
 mkdir -p out

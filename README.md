@@ -29,6 +29,7 @@ Everything beyond this README is in [`doc/`](doc/):
 | Document | What it covers |
 |---|---|
 | [INSTALL-README.md](doc/INSTALL-README.md) | the installer (`install-full.sh`), file layout, the setup page |
+| [STL.md](doc/STL.md) | STL, the ST Launcher the machine boots into: the desktop of builds, settings, file manager, *My Machine* |
 | [PSCTRL-CFG.md](doc/PSCTRL-CFG.md) | `psctrl.cfg`, key by key |
 | [PERF-TUNING.md](doc/PERF-TUNING.md) | performance tuning |
 | [GAME-TIMING.md](doc/GAME-TIMING.md) | Games and demos timed to the 68000: the `[games]` build, the governor, beam-timed raster handlers, diagnostics |
@@ -158,15 +159,15 @@ If the tests fail then there is no point in continuing until the hardware issues
 ### Step 2
 The configuration is one file, **../configs/psctrl.cfg** (the installer puts it there from `configs/psctrl.cfg.default`). It holds a `[psctrl]` block and one `[section]` per **build** - a build is a complete machine. Two come ready: `[gem]` (a plain TOS/EmuTOS desktop on the ST video) and `[apj-os]` (FreeMiNT + XaAES + fVDI on HDMI). The file is annotated.
 
-You do not have to edit it by hand: the **setup page** does that (Step 3), and shows every key the emulator accepts with its choices and ranges. **[doc/PSCTRL-CFG.md](doc/PSCTRL-CFG.md)** documents every key.
+You do not have to edit it by hand: **STL**'s settings window does that (Step 3), and shows every key the emulator accepts with its choices. **[doc/PSCTRL-CFG.md](doc/PSCTRL-CFG.md)** documents every key. The first start also adds **My Machine** (`[my-machine]`): your real ST, run on its own chips by stboxmetal ([doc/STBOX-METAL.md](doc/STBOX-METAL.md)).
 
 ### Step 3
 So the tests pass, run the emulator through its launcher (it asks for sudo itself and relaunches on a Restart from the taskbar)
 >sh run-pistorm.sh
 
-The **setup page** comes up first, on the ST monitor and on HDMI: a list of the builds, with a countdown on the one that booted last. Any key stops the countdown. `Enter` boots the build under the cursor, `E` opens it in the editor (seven tabs - Machine, Video, Sound, Input, Drives, Network, Tuning - every key a tick box), `N` makes a new build (empty, or a copy of another), `D` deletes one, `S` saves, `F12` (Help on the ST keyboard) dumps the screen to `../screendumps/`. Nothing is written until you save or boot.
+**STL** comes up first, on the ST monitor (and HDMI if you turn it on): a desktop with one icon per build. Double-click or `Enter` launches one full screen; Ctrl+Alt+Undo in the build comes back to STL. Right-click an icon (or `F2`) for its settings, rename, duplicate or delete; `F3` is a file manager for the Pi's folders and disk images; `F8` shows what the real machine is. **[doc/STL.md](doc/STL.md)** has it all. `make` builds STL with the emulator; without `./stl` (or with `PISTORM_STL=0 sh run-pistorm.sh`) the older **setup page** comes up instead ([doc/INSTALL-README.md](doc/INSTALL-README.md#the-setup-page)).
 
-To skip the page and boot the last build straight away: `sh run-pistorm.sh --no-setup`, or set `countdown 0` in the `[psctrl]` block. A flat single-machine .cfg (the old **atari.cfg** style) still works with `--config`, and has no page.
+Stopping the emulator (Ctrl+C, `sudo systemctl stop pistorm`) leaves a black screen on the ST and HDMI saying how to start it again. A flat single-machine .cfg (the old **atari.cfg** style) still works with `./emulator --config`, and has no page.
 
 And that is pretty much it... Over to you to enjoy
 

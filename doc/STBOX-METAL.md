@@ -18,9 +18,10 @@ machine, and `tools/beamtest/beamtest.c`, the beam lock and bus timing).
 
 ## Running it
 
-Normally from the setup page: a `psctrl.cfg` build with `engine metal`
-(see [PSCTRL-CFG.md](PSCTRL-CFG.md#engine---engine-metal)). Picking it
-makes the emulator exec, in the same console and with the same exit codes:
+Normally from STL (or the setup page): a `psctrl.cfg` build with `engine
+metal` (see [PSCTRL-CFG.md](PSCTRL-CFG.md#engine---engine-metal)), such as
+*My Machine*. Launching it makes the emulator exec, in the same console and
+with the same exit codes:
 
     ./stboxmetal --config ../configs/psctrl.cfg --build <section>
 
@@ -49,10 +50,10 @@ By hand (stop the service first):
 
 | key | |
 |---|---|
-| Ctrl+Alt+Undo | back to the setup page (exit 42); started by hand: a cold reset of the box |
+| Ctrl+Alt+Undo | back to STL (or the setup page) - exit 42; started by hand: a cold reset of the box |
 | Ctrl+Alt+F1..F10 | put disk 1..10 in drive A |
 | Ctrl+Alt+Help | capture the next frame (see below) |
-| Ctrl+Alt+Shift+Undo | quit (so does Ctrl+C) |
+| Ctrl+Alt+Shift+Undo | quit (so does Ctrl+C). Stopped, it leaves a black screen on the ST and HDMI saying how to start again |
 | the ST's reset button | stboxmetal stops, waits for the button to be let go and starts again: the same build boots afresh. Needs the RESET pin of CPLD firmware 1.0b; `PISTORM_RESET_PIN=0` turns it off |
 
 On a PC keyboard End or PgDn is Undo and PgUp is Help.
@@ -80,6 +81,11 @@ measure`) to measure again.
   screen first).
 - Colour runs closer together than the bus can take (a `movem` to the
   palette) are started early by their deficit, so the run ends on time.
+  A Pi bus write takes ~990 ns back to back against the 68000's 500, so
+  pictures that change the palette all along every line (Spectrum 512,
+  P. Putnik's loader pictures: 48 colours a line) are exact on the HDMI
+  mirror but not on the real monitor. Centring the runs instead was tried
+  and made the bus fall behind further down the picture.
 - A colour write more than 64 us late is dropped rather than shown on the
   wrong line.
 
@@ -159,4 +165,3 @@ registers, a loop histogram, MFP, ACIA and exceptions, and saves
 ## Not yet
 
 - The real floppy drive (disk images only).
-- STE.

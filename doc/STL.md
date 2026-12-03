@@ -9,11 +9,6 @@ ends you are back at the STL desktop.
 STL runs on the Pi with the 68k halted, like the setup page did. It runs no
 GEM or TOS programs itself: those only ever run inside a launched build.
 
-Branch `astos` (off `hybrid-stbox`, so `engine metal` builds work). This is
-**phase 0** of the design (`stl-design.md` in the Project, rev 5.3): boot into STL,
-launch full screen, come back. Phase 1 is the Pi status monitor, phase 2 the
-file manager, then HDMI and windows.
-
 ## Building and starting
 
 `make` builds `stl` with the emulator and stboxmetal (`make stl` alone).
@@ -190,7 +185,17 @@ of things. Each pane shows one **place**, picked from its drop-down list
 - *Disk images*, *Floppy images*, *ROMs*: `disk_path`, `fdd_path`, `rom_path`;
 - USB sticks and drives the Pi has mounted under `/media` (`USB: …`);
 - folders listed in `[psctrl] places` (comma separated);
-- *Pi home*: the pistorm user's home.
+- *Pi home*: the pistorm user's home;
+- SMB network shares (`Net: <name>`). *+ Add network share…*, the last line
+  of the list, asks for the share (`server/share`, e.g. `mac-mini/atari`),
+  a user and password (no user: a guest) and a name (taken from the share
+  until you type one). STL mounts it at `/mnt/stl/<name>` (`mount -t cifs`,
+  cifs-utils) in the background, at every start and when it is added, and
+  leaves it mounted when a build starts, so a build can use it as
+  `hostfs N /mnt/stl/<name>`. It is kept as `[psctrl] smb <name>
+  //server/share [user=…]`; the password only in `/etc/stl/smb-<name>.cred`
+  (root, 0600), never in psctrl.cfg. Delete or F8 on it in the list takes
+  it out and unmounts it.
 
 A pane lists up to 65536 entries of a folder (it says so if there are more); a name too long for the column shows its start, a `~` and its end. A pane never goes above its place. Folders come first, in natural order
 (FILE2 before FILE10); names starting with `.` are not listed. The pane
@@ -349,13 +354,14 @@ so moving an environment from ST to STE does not leave it without them.
 
 *New environment…* asks for a name and opens the new, empty environment's
 settings; *Duplicate…* copies one under a new name; *Delete…* asks first.
-Names follow the page's rule: lower case letters, digits, `-` and `_`.
+The name is shown as typed; its section follows the page's rule (lower case
+letters, digits, `-` and `_`) - see *Rename…* above.
 
 ## psctrl.cfg
 
 STL reads the builds from `psctrl.cfg` and keeps its own keys in the
-`[psctrl]` block, so the file still works with the setup page on other
-branches. The page's `countdown` and `boot` are not used by STL.
+`[psctrl]` block, so the same file still works with the setup page
+(`PISTORM_STL=0`). The page's `countdown` and `boot` are not used by STL.
 
 | key | |
 |---|---|
@@ -368,6 +374,9 @@ branches. The page's `countdown` and `boot` are not used by STL.
 | `places` | extra folders for *Files…*, comma separated |
 | `stl_play_env` | the build a double-clicked floppy plays on (default: the first `engine metal` build) |
 | `stl_mouse_speed` | USB/Bluetooth mouse speed in percent, 25-400 (default 100). The pointer also speeds up with fast movement (up to 3x); the ST's own mouse is 1:1 |
+| `smb` | a network share for *Files…*: `smb <name> //server/share [user=<user>] [opts=<mount options>]`, one line each. Written by *+ Add network share…* |
+| `stl_title` | (in a build's section) the name as typed, shown on the desktop. Written by STL |
+| `stl_icon` | (in a build's section) `col,row`: where its icon was dragged to. Written by STL |
 
 The emulator gained one switch for STL: `--build <section>` boots that
 build with no setup page (`run-pistorm.sh` passes it).
@@ -379,7 +388,7 @@ build with no setup page (`run-pistorm.sh` passes it).
 | 44 | runs `./emulator --no-setup --build <the build in /run/stl-launch>`, then STL again (43 from the build: shut down) |
 | 42 | STL again (Restart, the ST's reset button, power lost - STL waits for the power on the way up) |
 | 43 | shuts Linux down |
-| 0 | leaves you at the console |
+| 0 | leaves you at the console; the ST shows a black screen saying so and how to start again |
 | anything else | STL again; after 2 in a row with `--safe`; after 5 stops |
 
 **Safe mode** (`--safe`, Help at start-up, or two failures): no auto-launch,
@@ -412,6 +421,9 @@ nothing installed beyond gcc.
 | `platforms/stl/stl_fat.c` | FAT12/16/32 inside disk images: AHDI/ICD/XGM/MBR partitions, word-swapped images, long names |
 | `platforms/stl/stl_files.c` | the file manager: places, two panes, copy / move / rename / new folder / delete to `.trash` |
 | `platforms/stl/stl_sys.c` | Pi temperature, clock |
+| `platforms/stl/stl_status.c` | the *Pi status* window and the events log |
+| `platforms/stl/stl_hw.c` | what the real machine is, for *My Machine* (F8) |
+| `platforms/stl/stl_net.c` | SMB network shares for *Files…* |
 | `platforms/stl/stl_host_stub.c` | the no-board stubs for `stl-host` |
 
 From the setup page it reuses `shifter_setup.c` (RAM probe, Shifter bring-up,

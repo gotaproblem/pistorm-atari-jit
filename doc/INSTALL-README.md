@@ -356,11 +356,14 @@ is started by hand: 42 (Restart, Ctrl+Alt+Undo, the ST's reset) relaunches it,
 sound and Bluetooth are up - **not** after `multi-user.target`, which waits for
 NetworkManager and Samba: on a Pi 3A+ that was 28.6 s into userspace, against
 8.1 s now. Networking and the share come up while the emulator runs.
-It uses `../configs/psctrl.cfg`, so the **setup page** comes up on
-the ST monitor at every power-on and boots the last build after its countdown
-(see below). To boot with no page, set `countdown 0` in the `[psctrl]` block,
-or add `--no-setup` to `ExecStart` in the unit. `PISTORM_CFG=` at install
-time names a different file (a flat single-machine .cfg has no page).
+It uses `../configs/psctrl.cfg`. With `./stl` built (`make` builds it),
+the machine boots into **STL**, the ST Launcher ([STL.md](STL.md)): a
+desktop of the builds, and whatever it launches comes back to it. Without
+`./stl`, or with `Environment=PISTORM_STL=0` in the unit, the **setup page**
+comes up instead and boots the last build after its countdown (see below);
+`countdown 0` in `[psctrl]`, or `--no-setup` in `ExecStart`, boots with no
+page. `PISTORM_CFG=` at install time names a different file (a flat
+single-machine .cfg has no page and no STL).
 
 `~` in a .cfg (disk and floppy images, ROMs) means the home of the user
 whose tree this is, never `$HOME`: under `sudo` that is `$SUDO_USER`, and
@@ -515,6 +518,11 @@ sudo apt install nfs-common
 ---
 
 ## The setup page
+
+STL ([STL.md](STL.md)) has replaced the setup page as what the machine
+boots into; the page is what comes up when `./stl` is not built or
+`PISTORM_STL=0` is set (`PISTORM_STL=0 sh run-pistorm.sh`). Both read and
+write the same file.
 
 `configs/psctrl.cfg` is the one configuration file. It has a `[psctrl]` block
 (the page's own keys: `countdown`, `boot`, the `rom_path` / `disk_path` /
