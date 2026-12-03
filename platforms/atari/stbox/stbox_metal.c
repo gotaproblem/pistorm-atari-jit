@@ -80,6 +80,7 @@
  * images only).
  */
 #define BEAMTEST_NO_MAIN
+#include "platforms/atari/setup/shifter_setup.h"
 #include "../../../tools/beamtest/beamtest.c"
 
 #include <errno.h>
@@ -2292,5 +2293,8 @@ int main(int argc, char **argv)
         return 42;
     }
     if (g_relaunch) { printf("[METAL] Ctrl+Alt+Undo: back to the setup page (exit 42)\n"); return 42; }
+    /* stopped (Ctrl+C, systemctl stop, Ctrl+Alt+Shift+Undo): leave a
+     * clean screen on the ST and HDMI, not the lock's test pattern */
+    ss_goodbye("stboxmetal has stopped", "To start it again:  sudo systemctl restart pistorm");
     return 0;
 }

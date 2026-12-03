@@ -8,6 +8,8 @@
 #include "gpio/ps_protocol.h"
 #include "shifter_blank.h"
 #include "psfont8x8.h"
+#include <fcntl.h>
+#include <unistd.h>
 
 extern uint8_t fc;                        /* gpio/ps_protocol.c */
 
@@ -280,5 +282,38 @@ void ss_export_xrgb(const struct ss_screen *ss, uint32_t *out)
             }
             out[(unsigned long)yo * 640 + x] = rgb[c];
         }
+    }
+}
+
+void ss_goodbye(const char *line1, const char *line2)
+{
+    static struct ss_screen gs;           /* 64K: not on the stack */
+    /* black paper, white ink, grey for the second line; mono: colour 0
+     * bit 0 clear inverts the monitor, so 0 bits show black (as STL's
+     * exit screen) */
+    static const uint16_t pal[4] = { 0x0000, 0x0777, 0x0444, 0x0777 };
+    const int n1 = line1 ? (int)strlen(line1) : 0, n2 = line2 ? (int)strlen(line2) : 0;
+
+    ps_reset_state_machine();
+    ps_pulse_reset();
+    memset(&gs, 0, sizeof gs);
+    ss_bringup(&gs, SS_MODE_AUTO, 1);
+    if (gs.shifter) {
+        ss_palette(pal);
+        memset(gs.shadow, 0, sizeof gs.shadow);
+        if (n1) ss_puts(&gs, (SS_COLS - n1) / 2, 11, line1, 1, 0);
+        if (n2) ss_puts(&gs, (SS_COLS - n2) / 2, 13, line2, gs.mode == SS_MODE_MONO ? 1 : 2, 0);
+        ss_write_full(&gs, SS_W32);
+    }
+
+    /* HDMI: the console comes back on it when the process lets go of
+     * the display - cleared, the same two lines */
+    int fd = open("/dev/tty1", O_WRONLY | O_NOCTTY);
+    if (fd >= 0) {
+        char buf[512];
+        int k = snprintf(buf, sizeof buf, "\033[2J\033[H\n\n\n\n\n  %s\n\n  %s\n",
+                         line1 ? line1 : "", line2 ? line2 : "");
+        if (k > 0 && write(fd, buf, (size_t)k) < 0) { /* nothing to do */ }
+        close(fd);
     }
 }

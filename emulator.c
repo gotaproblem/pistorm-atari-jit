@@ -26,6 +26,7 @@
 #include "platforms/atari/setup/setup_cfg.h"
 #include "platforms/atari/setup/setup_page.h"
 #include "platforms/atari/setup/native_probe.h"
+#include "platforms/atari/setup/shifter_setup.h"
 #include "platforms/atari/setup/setup_input.h"
 #include "platforms/atari/setup/setup_hdmi.h"
 #include "platforms/atari/psctrl/psctrl_tunables.h"
@@ -2518,10 +2519,17 @@ void restore_tty(void)
   fcntl(STDIN_FILENO, F_SETFL, oldf);
 }
 
+/* what the ST and HDMI are left showing when nothing runs after us */
+#define GOODBYE_STOP1 "The emulator has stopped"
+#define GOODBYE_STOP2 "To start it again:  sudo systemctl restart pistorm"
+#define GOODBYE_HALT1 "The Pi is shutting down"
+#define GOODBYE_HALT2 "Switch the Atari off when the Pi's activity light stops"
+
 void sigint_handler(int sig_num)
 {
   (void) sig_num;
   orderly_teardown();
+  ss_goodbye(GOODBYE_STOP1, GOODBYE_STOP2);   /* Ctrl+C, systemctl stop */
   _exit(0);
 }
 
@@ -2542,6 +2550,10 @@ void sigint_handler(int sig_num)
 extern "C" void pistorm_request_exit(int mode)
 {
   orderly_teardown();
+  if (mode == 2)                  /* 43: Linux shuts down after us        */
+    ss_goodbye(GOODBYE_HALT1, GOODBYE_HALT2);
+  else if (mode == 0)             /* 0: the console (or STL, which draws  */
+    ss_goodbye(GOODBYE_STOP1, GOODBYE_STOP2);  /* over it straight away) */
   _exit(mode == 1 ? 42 : mode == 2 ? 43 : 0);
 }
 
