@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p out
-for s in tb_raster cnt_split borders rez_split midline midmovem ste_split; do
+for s in tb_raster cnt_split borders rez_split midline midmovem midlong ste_split; do
     m68k-linux-gnu-as -m68000 -o out/$s.o $s.s
     m68k-linux-gnu-ld -e 0xfc0000 -Ttext=0xfc0000 --oformat=binary -o out/$s.bin out/$s.o
     # pad to a 192 KB ROM

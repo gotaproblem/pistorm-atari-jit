@@ -106,6 +106,9 @@ against it:
   all used to land at the instruction's start). Spectrum-512 and
   Photochrome pictures - P. Putnik's loader pictures - set the palette
   that way. `tools/stbox-harness/rasters/midmovem.s` checks it.
+- **A long write** takes its instruction's last two bus cycles: the first
+  word lands at end - 8, the second at end - 4 (`MOVE.L (SP)+,(A0)+` to the
+  palette; `midlong.s`).
 
 The 68000 takes an interrupt only between instructions, so a long one
 (`movem.l` of 10 registers is 92 cycles, a `ror.l Dn` up to 38) delays a

@@ -1307,6 +1307,8 @@ static uint8_t  g_tb_cache_ok;
 /* Word writes the running instruction has made so far (stbox_bus_w8/w16
  * count, stbox_pc_hook clears). */
 static unsigned g_ins_wr;
+/* set while stbox_bus_w32 writes a long's first word */
+static int g_w32_first;
 
 /* Cycles from the running instruction's start to where the write being
  * made lands. Most instructions write at their end: the last bus cycle,
@@ -1315,13 +1317,18 @@ static unsigned g_ins_wr;
  * loop, so m68k_cycles_to_instr_end() is the fetch part alone there:
  * word k lands at fetch + 4k. Without it every colour of a MOVEM to the
  * palette landed at once, at the instruction's start - Spectrum-512 and
- * Photochrome pictures (P. Putnik's loader) drawn in smeared bands. */
+ * Photochrome pictures (P. Putnik's loader) drawn in smeared bands.
+ * A long write's two words likewise take the instruction's last two bus
+ * cycles: the first word lands at end - 8 (MOVE.L (SP)+,(A0)+ to the
+ * palette: even colours were 4 pixels late, a column of wrong pixels). */
 static inline int ins_write_cyc(void)
 {
     int c = m68k_cycles_to_instr_end() - 4;
     const unsigned ir = m68k_get_reg(NULL, M68K_REG_IR);
     if (((ir & 0xFF80) == 0x4880 || (ir & 0xFF80) == 0x48C0) && (ir & 0x38))
         c += 4 * (int)(g_ins_wr + 1);           /* MOVEM regs -> <ea> */
+    else if (g_w32_first)
+        c -= 4;            /* a long's first word: the bus cycle before */
     return c;
 }
 
@@ -2672,7 +2679,9 @@ static void bus_w16(unsigned int address, unsigned int value)
 
 void stbox_bus_w32(unsigned int address, unsigned int value)
 {
+    g_w32_first = 1;                   /* lands one bus cycle (4) earlier */
     stbox_bus_w16(address, value >> 16);
+    g_w32_first = 0;
     stbox_bus_w16(address + 2, value & 0xFFFF);
 }
 
