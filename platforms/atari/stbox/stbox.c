@@ -1304,11 +1304,32 @@ static uint8_t  g_tb_cache_ok;
  * charges cycles after the instruction, so from a bus callback the run
  * count is the instruction's start; its last bus cycle is ~4 before its
  * end. Outside m68k_execute (blitter, bookkeeping) it is the slice edge. */
+/* Word writes the running instruction has made so far (stbox_bus_w8/w16
+ * count, stbox_pc_hook clears). */
+static unsigned g_ins_wr;
+
+/* Cycles from the running instruction's start to where the write being
+ * made lands. Most instructions write at their end: the last bus cycle,
+ * end - 4. MOVEM register-to-memory writes one word per bus cycle after
+ * its fetches, and Musashi charges the per-register cycles only after the
+ * loop, so m68k_cycles_to_instr_end() is the fetch part alone there:
+ * word k lands at fetch + 4k. Without it every colour of a MOVEM to the
+ * palette landed at once, at the instruction's start - Spectrum-512 and
+ * Photochrome pictures (P. Putnik's loader) drawn in smeared bands. */
+static inline int ins_write_cyc(void)
+{
+    int c = m68k_cycles_to_instr_end() - 4;
+    const unsigned ir = m68k_get_reg(NULL, M68K_REG_IR);
+    if (((ir & 0xFF80) == 0x4880 || (ir & 0xFF80) == 0x48C0) && (ir & 0x38))
+        c += 4 * (int)(g_ins_wr + 1);           /* MOVEM regs -> <ea> */
+    return c;
+}
+
 static inline uint32_t beam_now(void)
 {
     if (!g_in_exec)
         return g_frame_cyc;
-    int c = m68k_cycles_to_instr_end() - 4;
+    int c = ins_write_cyc();
     return g_frame_cyc + (uint32_t)(c > 0 ? c : 0);
 }
 
@@ -1808,6 +1829,7 @@ static int wait4_on(void)
 void stbox_pc_hook(unsigned int pc)
 {
     stbox_pc_ring[stbox_pc_ring_idx++ & (STBOX_PC_RING - 1)] = pc;
+    g_ins_wr = 0;
     if (g_wait4 > 0) {
         int run = m68k_cycles_run();
         int pad = (g_hook_last - run) & 3;
@@ -2459,7 +2481,7 @@ static inline void metal_hw(uint32_t a, uint32_t v, int size)
     const uint32_t blk = a & 0xFFFF00;
     if (blk != 0xFF8200 && blk != 0xFF8800) return;
     uint64_t abs = g_total_cyc;
-    if (g_in_exec) { int c = m68k_cycles_to_instr_end() - 4; if (c > 0) abs += (uint64_t)c; }
+    if (g_in_exec) { int c = ins_write_cyc(); if (c > 0) abs += (uint64_t)c; }
     /* and where that is on the box's beam: line, cycle into it */
     uint32_t fc = beam_now(), ls = g_line_start;
     const uint32_t len = g_line_len ? g_line_len : 512u;
@@ -2595,7 +2617,13 @@ unsigned int stbox_bus_r32(unsigned int address)
     return (stbox_bus_r16(address) << 16) | stbox_bus_r16(address + 2);
 }
 
+static void bus_w8(unsigned int address, unsigned int value);
 void stbox_bus_w8(unsigned int address, unsigned int value)
+{
+    bus_w8(address, value);
+    g_ins_wr++;                                    /* one bus cycle used */
+}
+static void bus_w8(unsigned int address, unsigned int value)
 {
     uint32_t a = address & 0xFFFFFF;
     if (a < 0x400000) {
@@ -2615,7 +2643,13 @@ void stbox_bus_w8(unsigned int address, unsigned int value)
     m68k_pulse_bus_error();
 }
 
+static void bus_w16(unsigned int address, unsigned int value);
 void stbox_bus_w16(unsigned int address, unsigned int value)
+{
+    bus_w16(address, value);
+    g_ins_wr++;
+}
+static void bus_w16(unsigned int address, unsigned int value)
 {
     uint32_t a = address & 0xFFFFFF;
     if (a + 1 < 0x400000) {

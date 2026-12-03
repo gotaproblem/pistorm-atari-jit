@@ -100,6 +100,13 @@ against it:
 - **ACIA (6850)**: a keyboard byte that arrives before the previous one was
   read is lost and sets OVRN, as on the real chip.
 
+- **MOVEM to the video registers** lands word by word: word k of a
+  `movem` register-to-memory at the end of its fetches + 4k cycles
+  (Musashi charges a MOVEM's per-register cycles after its writes, so they
+  all used to land at the instruction's start). Spectrum-512 and
+  Photochrome pictures - P. Putnik's loader pictures - set the palette
+  that way. `tools/stbox-harness/rasters/midmovem.s` checks it.
+
 The 68000 takes an interrupt only between instructions, so a long one
 (`movem.l` of 10 registers is 92 cycles, a `ror.l Dn` up to 38) delays a
 raster interrupt. Games that change colours in the left border can show
@@ -150,5 +157,3 @@ registers, a loop histogram, MFP, ACIA and exceptions, and saves
 
 - The real floppy drive (disk images only).
 - STE.
-- Pera Putnik loader pictures (Jim Power): the left third shows garbage in
-  the box itself.
