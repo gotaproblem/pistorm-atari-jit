@@ -536,6 +536,17 @@ int main(int argc, char **argv)
     if (last_fatal_sec)
         snprintf(fatal, sizeof fatal, " last-fatal=vec%u@%06X(%us)",
                  last_fatal_vec, last_fatal_ppc, last_fatal_sec);
+    /* HARNESS_DIS=addr:n - disassemble n instructions from addr at the end */
+    if (getenv("HARNESS_DIS")) {
+        unsigned a = 0, n = 0;
+        sscanf(getenv("HARNESS_DIS"), "%x:%u", &a, &n);
+        for (unsigned k = 0; k < n; k++) {
+            char d[96]; d[0] = 0;
+            unsigned len = m68k_disassemble(d, a, M68K_CPU_TYPE_68000);
+            printf("DIS %06X  %s\n", a, d);
+            a += len ? len : 2;
+        }
+    }
     printf("VERDICT %-7s %s | %us guest in %.1fs host | bus=%u addr=%u ill=%u priv=%u trace=%u | "
            "screen last changed %us%s | vidbase=%06X res=%u\n",
            verdict, disk ? disk : "(no disk)", ran, host_s,

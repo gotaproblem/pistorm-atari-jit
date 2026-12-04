@@ -2171,7 +2171,16 @@ static uint32_t hw_read(uint32_t a, int size)
         uint32_t vc = video_counter_now() & 0xFFFFFF;
         if (a == 0xFF8205) return (vc >> 16) & 0xFF;
         if (a == 0xFF8207) return (vc >> 8) & 0xFF;
-        if (a == 0xFF8209) return vc & 0xFF;
+        if (a == 0xFF8209) {
+#ifdef STBOX_VREAD_LOG
+            {   uint32_t fc = beam_now(), ls = g_line_start; unsigned ln = g_line;
+                const uint32_t len = g_line_len ? g_line_len : 512u;
+                while (fc >= ls + len) { ls += len; ln++; }
+                printf("VR %u %02X line %u cyc %u pc %06X\n", stbox_shared.frame, vc & 0xFF, ln,
+                       fc - ls, m68k_get_reg(NULL, M68K_REG_PPC)); }
+#endif
+            return vc & 0xFF;
+        }
         return 0;                                  /* $FF8206/08: gaps */
     }
     if (a == 0xFF820A) return g_sync;

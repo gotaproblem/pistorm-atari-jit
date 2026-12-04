@@ -936,6 +936,7 @@ static void pistorm_governor(int sync)
 						r->late_ns = (int32_t)late_ns; r->shift_ns = (int32_t)shift;
 					}
 					rt_gov(late_ns, 2);
+					rt_beam_where(1, (uint64_t)t_irq, tk);
 					return;
 				}
 				pistorm_gov_beam_rej++;

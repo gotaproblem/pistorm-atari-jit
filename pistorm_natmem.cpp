@@ -3327,6 +3327,7 @@ static uae_u32 beam_lo_read(uaecptr a)
             last_t = t1;
             last_raw = raw;
             rt_beam_read(raw, v, (uint32_t)dur);
+            rt_beam_where(0, tg, ts);
             vcr_add(raw, v, 'B', behind, dur, adv);
             return v;
         }

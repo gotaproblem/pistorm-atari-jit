@@ -22,6 +22,16 @@ static inline void rt_beam_read(uint32_t raw, uint32_t given, uint32_t dur_ns)
     if (__builtin_expect(rt_on, 0))
         rt_vcount_slow(raw, given, dur_ns);
 }
+/* 'Y', where the beam model puts two times: what 0 = a back-dated counter
+ * read in a beam-timed handler (the guest's time, the bus read's sampling
+ * time); 1 = a handler put on the beam's clock (where its interrupt is
+ * taken to have started, and now) */
+void rt_beam_where_slow(int what, uint64_t tg, uint64_t ts);
+static inline void rt_beam_where(int what, uint64_t tg, uint64_t ts)
+{
+    if (__builtin_expect(rt_on, 0))
+        rt_beam_where_slow(what, tg, ts);
+}
 void rt_irq_vector_slow(unsigned vec);
 void rt_ipl_slow(int level);
 void rt_gov_slow(int64_t ns, int skipped);

@@ -357,6 +357,20 @@ void rt_vcount_slow(uint32_t raw, uint32_t given, uint32_t dur_ns)
     e->c = dur_ns;
 }
 
+void rt_beam_where_slow(int what, uint64_t tg, uint64_t ts)
+{
+    int l0, c0, l1, c1;
+    if (!bc_where(tg, &l0, &c0) || !bc_where(ts, &l1, &c1))
+        return;
+    rt_ev_t *q = rt_slot();
+    q->t = rt_ticks();
+    q->kind = 'Y';
+    q->a = (uint8_t)what;
+    q->v = (uint16_t)l0;
+    q->c = (uint32_t)(c0 & 0x3FF) | ((uint32_t)(c1 & 0x3FF) << 10) |
+           ((uint32_t)(l1 & 0x3FF) << 20);
+}
+
 void rt_sync_slow(uint32_t reg, uint32_t v, uint64_t t_a, uint64_t t_b)
 {
     rt_ev_t *e = rt_slot2();
@@ -457,6 +471,8 @@ void rt_dump(void)
             "#   S 0A|60 value pre_ns bus_ns (guest write to $FF820A / $FF8260, after the bus write)\n"
             "#   K guest_clocks pc           (follows I 6, V and S: the guest's 8 MHz clock count\n"
             "#                               (low 32 bits) and pc at that event)\n"
+               "#   Y guest line cyc, bus line cyc (follows a back-dated V: the beam model\n"
+               "#                               at the guest's time and at the bus read)\n"
                "#   Q line cyc -> line cyc     (follows S: the real beam, by the beam model,\n"
                "#                               when the bus write started and ended)\n"
                "#   H gap|syncwait ns pc        (CPU thread: time between two governor\n"
@@ -499,6 +515,10 @@ void rt_dump(void)
             fprintf(f, "%.1f S %02X %02X %.0f %.0f\n", us, e->a, e->v & 0xFFu,
                     (double)(e->c & 0xFFFFu) * 1e9 / (double)rt_hz(),
                     (double)(e->c >> 16) * 1e9 / (double)rt_hz());
+        else if (e->kind == 'Y')
+            fprintf(f, e->a ? "%.1f Y irq line %u cyc %u, now line %u cyc %u\n"
+                            : "%.1f Y guest line %u cyc %u, bus line %u cyc %u\n", us, e->v,
+                    e->c & 0x3FFu, (e->c >> 20) & 0x3FFu, (e->c >> 10) & 0x3FFu);
         else if (e->kind == 'Q')
             fprintf(f, "%.1f Q line %u cyc %u -> line %u cyc %u\n", us, e->v,
                     e->c & 0x3FFu, (e->c >> 20) & 0x3FFu, (e->c >> 10) & 0x3FFu);
