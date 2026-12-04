@@ -1476,12 +1476,14 @@ static int m_disk_irq(void)
 static uint32_t ra_addr;                     /* next byte to copy back    */
 static int      ra_read;                     /* the device -> RAM         */
 static uint16_t ra_mode;                     /* the real DMA mode         */
+static uint32_t ra_end;                      /* where the transfer stops  */
 
 static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
 {
     const uint8_t *ram = stbox_shared.ram;
     addr &= 0xFFFFFE;
     ra_addr = addr;
+    ra_end = addr + (uint32_t)count * 512u;
     ra_read = !(mode & 0x100);
     if (count) {
         /* the transfer's RAM, real = box, with nothing left to copy: a
@@ -1516,7 +1518,19 @@ static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
 static void ra_w(uint32_t a, uint32_t v, int size)
 {
     if (size == 1) ps_write_8(a, v & 0xFF); else ps_write_16(a, v & 0xFFFF);
-    if (a == 0xFF8606) ra_mode = (uint16_t)v;
+    /* the driver setting up its next transfer: copying back starts from
+     * the address it gives, up to the count it gives (3 Dec: the address
+     * for the next command, written while the last was still ours, was
+     * taken for a 35890-byte read and stale real RAM copied over TOS) */
+    if (a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D) {
+        const int sh = a == 0xFF8609 ? 16 : a == 0xFF860B ? 8 : 0;
+        ra_addr = (ra_addr & ~(0xFFu << sh)) | ((v & 0xFF) << sh);
+        ra_addr &= 0xFFFFFE;
+        ra_end = ra_addr;
+    } else if (a == 0xFF8604 && (ra_mode & 0x10)) {
+        ra_end = ra_addr + (v & 0xFF) * 512u;    /* the sector count     */
+    }
+    if (a == 0xFF8606) { ra_mode = (uint16_t)v; ra_read = !(v & 0x100); }
     else if (a == 0xFF8604 && (ra_mode & 0x18) == 0x08) {
         /* a command byte: give the device time to take it before the
          * driver's next look at GPIP5. The box runs ahead of real time,
@@ -1543,14 +1557,16 @@ static uint32_t ra_sync(void)
 {
     const uint32_t now = ((uint32_t)ps_read_8(0xFF8609) << 16) |
                          ((uint32_t)ps_read_8(0xFF860B) << 8) | ps_read_8(0xFF860D);
-    if (ra_read && now > ra_addr && now - ra_addr <= 0x40000u && now <= g_ram_bytes) {
+    uint32_t top = now < ra_end ? now : ra_end;      /* never past the count */
+    if (top > g_ram_bytes) top = g_ram_bytes;
+    if (ra_read && top > ra_addr) {
         uint8_t *ram = stbox_shared.ram;
-        for (uint32_t o = ra_addr; o + 1 < now; o += 2) {
+        for (uint32_t o = ra_addr; o + 1 < top; o += 2) {
             const uint16_t w = ps_read_16(o);
             ram[o] = (uint8_t)(w >> 8); ram[o + 1] = (uint8_t)w;
         }
         if (pst_dbg_acsi)
-            printf("[ACSI] real bus: %u bytes read into $%06X\n", now - ra_addr, ra_addr);
+            printf("[ACSI] real bus: %u bytes read into $%06X\n", top - ra_addr, ra_addr);
     }
     ra_addr = now;
     return now;
