@@ -1547,11 +1547,22 @@ static void ra_w(uint32_t a, uint32_t v, int size)
         }
         const uint64_t t0 = ticks();
         while ((double)(ticks() - t0) * NSPT < gap * 1000.0) ;
+        if (pst_dbg_acsi) {             /* did the device take it?       */
+            const uint64_t t1 = ticks();
+            int irq = 0;
+            while (!irq && (double)(ticks() - t1) * NSPT < 2e6)   /* 2 ms */
+                irq = !(ps_read_8(0xFFFA01) & 0x20);
+            printf("[ACSI] real bus: byte $%02X (mode $%04X): %s\n", v & 0xFF, ra_mode,
+                   irq ? "IRQ" : "no IRQ within 2 ms");
+        }
     }
 }
 static uint32_t ra_r(uint32_t a, int size)
 {
-    return size == 1 ? ps_read_8(a) : ps_read_16(a);
+    const uint32_t v = size == 1 ? ps_read_8(a) : ps_read_16(a);
+    if (pst_dbg_acsi && a == 0xFF8604 && (ra_mode & 0x18) == 0x08)
+        printf("[ACSI] real bus: status $%02X\n", v & 0xFF);
+    return v;
 }
 static uint32_t ra_sync(void)
 {
