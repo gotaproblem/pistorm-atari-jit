@@ -75,6 +75,14 @@ def main():
             for y in bad[:2]: print('   row %d: %s' % (y, rows.get(y)))
             return 1
         print('PASS %s' % test); return 0
+    elif test == 'racsi':
+        # colour 0 everywhere: green = sector read and checked, ID 2 timed out
+        names = {st(0x070): 'green', st(0x700): 'red: wrong data', st(0x007): 'blue: ID 1 timed out',
+                 st(0x770): 'yellow: ID 2 answered'}
+        got = {c for y in range(200) for (c, a, b) in rows.get(y, [])}
+        if got != {st(0x070)}:
+            print('FAIL racsi: %s' % [names.get(c, '%06X' % c) for c in got]); return 1
+        print('PASS racsi'); return 0
     elif test == 'ste_split':
         for y in range(100, 200): exp[y] = solid(ste(PAL16[15]), w)
     else:

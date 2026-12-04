@@ -192,6 +192,70 @@ static const char *vecname(uint32_t v)
                  case 8: return "PRIV"; default: return "?"; }
 }
 
+/* ---- --racsi: a fake device on the "real" DMA port at ACSI ID 1 ------
+ * Stands in for stboxmetal's real-bus ops (stbox_racsi): its own DMA
+ * address and "real" RAM; READ(6) fills sector k byte i with
+ * (k * 7 + i) & 255; every command byte raises the IRQ; any other ID never
+ * answers. Lets a test ROM run the whole pass-through on the host. */
+static struct {
+    uint8_t ram[4 << 20];
+    uint16_t mode, count; uint32_t addr, start;
+    uint8_t cdb[6]; int ncdb, dead, irq; uint8_t status;
+    unsigned cmds, sectors;
+} RA;
+static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
+{
+    RA.mode = mode; RA.addr = RA.start = addr & 0xFFFFFE; RA.count = count;
+    RA.ncdb = 0; RA.dead = 0; RA.irq = 0;
+    if (mode & 0x100)                     /* a write: the box's data to "real" RAM */
+        memcpy(RA.ram + RA.addr, stbox_shared.ram + RA.addr, (size_t)count * 512u);
+}
+static void ra_w(uint32_t a, uint32_t v, int size)
+{
+    (void)size;
+    if (a == 0xFF8606) { RA.mode = (uint16_t)v; return; }
+    if (a == 0xFF8609) { RA.addr = (RA.addr & 0x00FFFF) | ((v & 0xFF) << 16); return; }
+    if (a == 0xFF860B) { RA.addr = (RA.addr & 0xFF00FF) | ((v & 0xFF) << 8); return; }
+    if (a == 0xFF860D) { RA.addr = (RA.addr & 0xFFFF00) | (v & 0xFE); return; }
+    if (a != 0xFF8604) return;
+    if (RA.mode & 0x10) { RA.count = (uint16_t)v; return; }
+    if (!(RA.mode & 0x08) || RA.dead) return;
+    if ((RA.mode & 0x06) == 0) RA.ncdb = 0;
+    if (RA.ncdb == 0 && ((v >> 5) & 7) != 1) { RA.dead = 1; return; }
+    RA.cdb[RA.ncdb++] = (uint8_t)v;
+    RA.irq = 1;
+    if (RA.ncdb < 6) return;
+    RA.cmds++;
+    const uint8_t op = RA.cdb[0] & 0x1F;
+    if (op == 0x08) {
+        const uint32_t lba = ((RA.cdb[1] & 0x1F) << 16) | (RA.cdb[2] << 8) | RA.cdb[3];
+        const unsigned n = RA.cdb[4] ? RA.cdb[4] : 256;
+        for (unsigned k = 0; k < n; k++, RA.sectors++)
+            for (unsigned i = 0; i < 512; i++)
+                RA.ram[(RA.addr + k * 512 + i) & ((4 << 20) - 1)] = (uint8_t)((lba + k) * 7 + i);
+        RA.addr += n * 512;
+        RA.status = 0;
+    } else RA.status = op == 0x00 ? 0 : 2;
+}
+static uint32_t ra_r(uint32_t a, int size)
+{
+    (void)size;
+    if (a == 0xFF8604) { if (RA.mode & 0x10) return RA.count; RA.irq = 0; return RA.status; }
+    if (a == 0xFF8606) return 1;
+    if (a == 0xFF8609) return (RA.addr >> 16) & 0xFF;
+    if (a == 0xFF860B) return (RA.addr >> 8) & 0xFF;
+    return RA.addr & 0xFF;
+}
+static uint32_t ra_sync(void)
+{
+    if (!(RA.mode & 0x100) && RA.addr > RA.start)
+        memcpy(stbox_shared.ram + RA.start, RA.ram + RA.start, RA.addr - RA.start);
+    RA.start = RA.addr;
+    return RA.addr;
+}
+static int ra_irq(void) { return RA.irq; }
+static const stbox_racsi_ops_t ra_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq };
+
 int main(int argc, char **argv)
 {
     const char *tos = NULL, *disk = NULL;
@@ -209,6 +273,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
         else if (!strcmp(argv[i], "--dumpat") && i + 1 < argc) dumpat = argv[++i];
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_open(argv[++i]);
+        else if (!strcmp(argv[i], "--racsi")) stbox_racsi = &ra_ops;
         else { fprintf(stderr, "bad arg %s\n", argv[i]); return 2; }
     }
     if (!tos) { fprintf(stderr, "need --tos\n"); return 2; }
@@ -437,6 +502,8 @@ int main(int argc, char **argv)
     double host_s = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
     unsigned ran = stbox_shared.frame / 50;
 
+    if (stbox_racsi)
+        printf("RACSI %u commands, %u sectors read from the fake device\n", RA.cmds, RA.sectors);
     const char *verdict;
     if (halted) verdict = "HALT";
     else if (last_fatal_sec && last_change_sec <= last_fatal_sec + 1 &&

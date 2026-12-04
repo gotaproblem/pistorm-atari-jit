@@ -395,9 +395,26 @@ typedef struct {
     void     (*release)(void);
     void     (*fifo_reset)(void);
 } stbox_acsi_ops_t;
+/* METAL: real ACSI devices on the ST's own DMA port (an UltraSatan,
+ * ACSI2STM, a real drive). A command whose first byte is for an ID with no
+ * image is passed to the real DMA chip: begin() programs it with the
+ * box's DMA address, direction and sector count (and puts a write's data
+ * into real RAM first); from then on the DMA registers are the real ones
+ * (w / r) until a command goes to an image or the floppy is used; sync()
+ * copies what the real DMA has read into the box's RAM and returns the
+ * real DMA address; irq() is the real GPIP5 (1 = asserted). NULL in the
+ * emulator. */
+typedef struct {
+    void     (*begin)(uint16_t mode, uint32_t addr, uint16_t count);
+    void     (*w)(uint32_t a, uint32_t v, int size);
+    uint32_t (*r)(uint32_t a, int size);
+    uint32_t (*sync)(void);
+    int      (*irq)(void);
+} stbox_racsi_ops_t;
 extern uint32_t (*stbox_ide_read)(uint32_t a, int size);
 extern void     (*stbox_ide_write)(uint32_t a, uint32_t v, int size);
 extern const stbox_acsi_ops_t *stbox_acsi;
+extern const stbox_racsi_ops_t *stbox_racsi;
 extern int      (*stbox_disk_irq)(void);
 /* the box's DMA chip, for acsi.c */
 uint32_t stbox_dma_addr(void);

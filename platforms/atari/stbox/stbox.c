@@ -547,15 +547,25 @@ static void mfp_raise(int ch);
 uint32_t (*stbox_ide_read)(uint32_t a, int size);
 void     (*stbox_ide_write)(uint32_t a, uint32_t v, int size);
 const stbox_acsi_ops_t *stbox_acsi;
+const stbox_racsi_ops_t *stbox_racsi;
 int      (*stbox_disk_irq)(void);
 static int g_disk_irq_prev;
+static int g_racsi;                /* a command is on the real DMA port  */
+
+/* the real ACSI command is over: what its DMA read is in the box's RAM */
+static void racsi_end(void)
+{
+    if (!g_racsi) return;
+    fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;
+    g_racsi = 0;
+}
 
 /* GPIP5 is the FDC's and the hard disks' shared interrupt (active low):
  * follow the hard disks' level, an edge into the MFP when it rises */
 static void disk_irq_poll(void)
 {
-    if (!stbox_disk_irq) return;
-    const int l = stbox_disk_irq() != 0;
+    if (!stbox_disk_irq && !g_racsi) return;
+    const int l = (stbox_disk_irq && stbox_disk_irq()) || (g_racsi && stbox_racsi->irq());
     if (l && !g_disk_irq_prev) { mfp.gpip &= (uint8_t)~0x20; mfp_raise(MFP_CH_GPIP5); }
     else if (!l && g_disk_irq_prev) mfp.gpip |= 0x20;
     g_disk_irq_prev = l;
@@ -2033,7 +2043,8 @@ static inline void mfp_wait(void) { if (g_in_exec) m68k_use_cycles(MFP_WAIT); }
 static uint8_t mfp_read(uint32_t a)
 {
     switch (a & 0x3F) {
-        case 0x01: return (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
+        case 0x01: if (g_racsi) disk_irq_poll();  /* a real device's IRQ */
+                   return (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
         case 0x03: return mfp.aer;   case 0x05: return mfp.ddr;
         case 0x07: return mfp.iera;  case 0x09: return mfp.ierb;
         case 0x0B: return mfp.ipra;  case 0x0D: return mfp.iprb;
@@ -2241,6 +2252,13 @@ static uint32_t hw_read(uint32_t a, int size)
     }
 
     /* DMA/FDC */
+    if (a == 0xFF8604 && g_racsi && (fdc.dma_mode & 0x18)) {
+        const uint32_t v = stbox_racsi->r(a, 2);   /* a real device's    */
+        if (!(fdc.dma_mode & 0x10))                /* status: its data   */
+            fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;  /* is in RAM */
+        disk_irq_poll();
+        return v;
+    }
     if (a == 0xFF8604) {                           /* disk controller / count */
         if (fdc.dma_mode & 0x10)
             return (stbox_acsi && stbox_acsi->owns()) ? stbox_acsi->residual() : fdc.sector_count;
@@ -2252,6 +2270,7 @@ static uint32_t hw_read(uint32_t a, int size)
             }
             return 0xFF;                           /* nobody on the bus   */
         }
+        racsi_end();                               /* the floppy's again  */
         switch ((fdc.dma_mode >> 1) & 3) {
             case 0: {
                 /* status read releases INTRQ, like the real WD1772 */
@@ -2269,6 +2288,8 @@ static uint32_t hw_read(uint32_t a, int size)
             default: return fdc.data;
         }
     }
+    if (g_racsi && (a == 0xFF8606 || a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D))
+        return stbox_racsi->r(a, a == 0xFF8606 ? 2 : 1);
     if (a == 0xFF8606)                             /* DMA status */
         return 0x01 | (fdc.sector_count ? 0x02 : 0x00);
     if (a == 0xFF8609) return (fdc.dma_addr >> 16) & 0xFF;
@@ -2438,16 +2459,30 @@ static void hw_write(uint32_t a, uint32_t v, int size)
 
     /* DMA/FDC */
     if (a == 0xFF8604) {
-        if (fdc.dma_mode & 0x10) { fdc.sector_count = (uint16_t)v; return; }
-        if (fdc.dma_mode & 0x08) {                 /* ACSI command byte   */
-            if (stbox_acsi) {
-                /* TOS writes mode $88 for a CDB's first byte, $8A after */
-                stbox_acsi->cmd((uint8_t)v, (fdc.dma_mode & 0x06) == 0);
-                disk_irq_poll();
-            }
+        if (fdc.dma_mode & 0x10) {
+            fdc.sector_count = (uint16_t)v;
+            if (g_racsi) stbox_racsi->w(a, v, size);
             return;
         }
-        if (stbox_acsi) stbox_acsi->release();     /* the floppy's again  */
+        if (fdc.dma_mode & 0x08) {                 /* ACSI command byte   */
+            /* TOS writes mode $88 for a CDB's first byte, $8A after */
+            const bool first = (fdc.dma_mode & 0x06) == 0;
+            bool ours = false;
+            if (stbox_acsi) {
+                ours = stbox_acsi->cmd((uint8_t)v, first);
+                disk_irq_poll();
+            }
+            if (first && ours) racsi_end();        /* an image's command  */
+            else if (first && stbox_racsi) {       /* no image at this ID: */
+                racsi_end();                       /* the real bus's       */
+                g_racsi = 1;
+                stbox_racsi->begin(fdc.dma_mode, fdc.dma_addr, fdc.sector_count);
+            }
+            if (g_racsi && !ours) { stbox_racsi->w(a, v, size); disk_irq_poll(); }
+            return;
+        }
+        racsi_end();                               /* the floppy's again  */
+        if (stbox_acsi) stbox_acsi->release();
         switch ((fdc.dma_mode >> 1) & 3) {
             case 0: fdc_command((uint8_t)v); break;
             case 1: fdc.track  = (uint8_t)v; break;
@@ -2460,11 +2495,15 @@ static void hw_write(uint32_t a, uint32_t v, int size)
         if (stbox_acsi && ((fdc.dma_mode ^ v) & 0x100))
             stbox_acsi->fifo_reset();              /* direction toggle    */
         fdc.dma_mode = (uint16_t)v;
+        if (g_racsi) stbox_racsi->w(a, v, size);
         return;
     }
-    if (a == 0xFF8609) { fdc.dma_addr = (fdc.dma_addr & 0x00FFFF) | ((v & 0xFF) << 16); return; }
-    if (a == 0xFF860B) { fdc.dma_addr = (fdc.dma_addr & 0xFF00FF) | ((v & 0xFF) << 8); return; }
-    if (a == 0xFF860D) { fdc.dma_addr = (fdc.dma_addr & 0xFFFF00) | (v & 0xFF); return; }
+    if (a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D) {
+        const int sh = a == 0xFF8609 ? 16 : a == 0xFF860B ? 8 : 0;
+        fdc.dma_addr = (fdc.dma_addr & ~(0xFFu << sh)) | ((v & 0xFF) << sh);
+        if (g_racsi) stbox_racsi->w(a, v & 0xFF, 1);
+        return;
+    }
 
     /* PSG (Hatari psg.c). The YM sits on the high data byte and decodes
      * only address bit 1 (select / data) across $FF8800-$FF88FF, so
@@ -2922,6 +2961,7 @@ static void machine_cold_reset(void)
     acia.sr = 0x02;                   /* TDRE */
     acia.joy_event = 1;               /* real IKBD: on at power-up */
     memset(&fdc, 0, sizeof(fdc));
+    g_racsi = 0;
     fdc.status = diska.present ? 0x80 : 0x00;   /* media survives reset */
     g_psg_sel = 0; memset(g_psg_reg, 0, sizeof(g_psg_reg));
     g_memcfg = 0x0A;      /* power-on default: MMU maximal; TOS resizes */

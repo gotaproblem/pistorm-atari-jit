@@ -1466,6 +1466,98 @@ static int m_disk_irq(void)
 {
     return (g_ide_on && IDE_intrq_pending()) || (g_acsi_on && acsi_irq_active());
 }
+/* ---- real ACSI devices on the ST's DMA port ----------------------------
+ * The box owns the DMA chip for its floppy and its disk images; a command
+ * for any other ID is the real bus's (stbox.c, stbox_racsi). Those run on
+ * the real DMA chip, which moves data between the device and the REAL
+ * ST-RAM: a write's data is put there first, a read's is copied into the
+ * box's RAM when the driver reads the status. All of it inside a box
+ * slice, on this thread, like the emulated disks' file I/O. */
+static uint32_t ra_addr;                     /* next byte to copy back    */
+static int      ra_read;                     /* the device -> RAM         */
+static uint16_t ra_mode;                     /* the real DMA mode         */
+
+static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
+{
+    const uint8_t *ram = stbox_shared.ram;
+    addr &= 0xFFFFFE;
+    ra_addr = addr;
+    ra_read = !(mode & 0x100);
+    if (count) {
+        /* the transfer's RAM, real = box, with nothing left to copy: a
+         * write's data where the chip reads it, and no later copy of the
+         * box's RAM over what a read puts there before it is synced */
+        uint32_t lo = addr & ~3u, end = addr + (uint32_t)count * 512u;
+        if (end > g_ram_bytes) end = g_ram_bytes;
+        for (uint32_t o = lo; o < end && o + 3 < g_ram_bytes; o += 4) {
+            const uint64_t bit = 1ull << ((o >> 2) & 63);
+            if (!ra_read || (g_dirty[o >> 8] & bit))
+                ps_write_32(o, ((uint32_t)ram[o] << 24) | ((uint32_t)ram[o + 1] << 16) |
+                               ((uint32_t)ram[o + 2] << 8) | ram[o + 3]);
+            g_dirty[o >> 8] &= ~bit;
+        }
+    }
+    /* the DMA chip as the box has it: address (low byte last read by the
+     * chip, so as TOS writes it: low, mid, high), FIFO cleared by a
+     * direction toggle, the sector count, then the mode */
+    ps_write_8(0xFF860D, addr & 0xFF);
+    ps_write_8(0xFF860B, (addr >> 8) & 0xFF);
+    ps_write_8(0xFF8609, (addr >> 16) & 0xFF);
+    const uint16_t dir = mode & 0x100;
+    ps_write_16(0xFF8606, (uint16_t)((dir ^ 0x100) | 0x90));
+    ps_write_16(0xFF8606, (uint16_t)(dir | 0x90));
+    ps_write_16(0xFF8604, count);
+    ps_write_16(0xFF8606, mode);
+    ra_mode = mode;
+    if (pst_dbg_acsi)
+        printf("[ACSI] real bus: %s %u sectors at $%06X (mode $%04X)\n",
+               ra_read ? "read" : "write", count, addr, mode);
+}
+static void ra_w(uint32_t a, uint32_t v, int size)
+{
+    if (size == 1) ps_write_8(a, v & 0xFF); else ps_write_16(a, v & 0xFFFF);
+    if (a == 0xFF8606) ra_mode = (uint16_t)v;
+    else if (a == 0xFF8604 && (ra_mode & 0x18) == 0x08) {
+        /* a command byte: give the device time to take it before the
+         * driver's next look at GPIP5. The box runs ahead of real time,
+         * so its driver can poll within a microsecond and see the IRQ of
+         * the byte before; the emulator found the same with an RP2040
+         * HDC (atari_fdd.c: TOS 2.06 needs 20 us). PISTORM_ACSI_CDB_GAP_US
+         * as there, default 20. */
+        static int gap = -1;
+        if (gap < 0) {
+            const char *e = getenv("PISTORM_ACSI_CDB_GAP_US");
+            gap = e ? atoi(e) : 20;
+            if (gap < 0) gap = 0;
+            if (gap > 1000) gap = 1000;
+        }
+        const uint64_t t0 = ticks();
+        while ((double)(ticks() - t0) * NSPT < gap * 1000.0) ;
+    }
+}
+static uint32_t ra_r(uint32_t a, int size)
+{
+    return size == 1 ? ps_read_8(a) : ps_read_16(a);
+}
+static uint32_t ra_sync(void)
+{
+    const uint32_t now = ((uint32_t)ps_read_8(0xFF8609) << 16) |
+                         ((uint32_t)ps_read_8(0xFF860B) << 8) | ps_read_8(0xFF860D);
+    if (ra_read && now > ra_addr && now - ra_addr <= 0x40000u && now <= g_ram_bytes) {
+        uint8_t *ram = stbox_shared.ram;
+        for (uint32_t o = ra_addr; o + 1 < now; o += 2) {
+            const uint16_t w = ps_read_16(o);
+            ram[o] = (uint8_t)(w >> 8); ram[o + 1] = (uint8_t)w;
+        }
+        if (pst_dbg_acsi)
+            printf("[ACSI] real bus: %u bytes read into $%06X\n", now - ra_addr, ra_addr);
+    }
+    ra_addr = now;
+    return now;
+}
+static int ra_irq(void) { return !(ps_read_8(0xFFFA01) & 0x20); }
+static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq };
+
 static const stbox_acsi_ops_t m_acsi_ops = {
     acsi_cmd_byte, acsi_status_read, acsi_owns_dma, acsi_residual_count,
     acsi_release, acsi_dma_fifo_reset,
@@ -1809,6 +1901,7 @@ static void m_disks_on(void)
     }
     if (g_ide_on) { stbox_ide_read = m_ide_read; stbox_ide_write = m_ide_write; }
     if (g_acsi_on) stbox_acsi = &m_acsi_ops;
+    stbox_racsi = &m_racsi_ops;              /* real devices on the port  */
     if (g_ide_on || g_acsi_on) stbox_disk_irq = m_disk_irq;
 }
 

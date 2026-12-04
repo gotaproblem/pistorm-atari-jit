@@ -89,8 +89,20 @@ measure`) to measure again.
 - A colour write more than 64 us late is dropped rather than shown on the
   wrong line.
 
-Never: the MMU, MFP, FDC/DMA or ACIA - the box emulates them. The real IKBD
-is read and its bytes fed to the box's IKBD model.
+- Commands for a real ACSI device (an UltraSatan, ACSI2STM, a real drive)
+  on the DMA port: a command whose first byte is for an ID with no `acsi`
+  image goes to the real DMA chip, programmed with the box's DMA address,
+  direction and sector count; until a command goes to an image or the
+  floppy is used, the DMA registers are the real ones and GPIP5 follows
+  the real line. A write's data is put in the real RAM first, a read's is
+  copied into the box's RAM when the driver reads the status. Each command
+  byte is followed by a 20 us pause (`PISTORM_ACSI_CDB_GAP_US`), as the
+  emulator found real controllers need. `PISTORM_ACSI_DEBUG=1` logs each
+  transfer (`[ACSI] real bus: ...`).
+
+Never: the MMU, MFP, FDC or ACIA - the box emulates them (the DMA chip
+too, but for a real ACSI device's commands). The real IKBD is read and its
+bytes fed to the box's IKBD model.
 
 ## Timing model
 
