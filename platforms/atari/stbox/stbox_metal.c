@@ -1478,6 +1478,15 @@ static int m_disk_irq(void)
  * ST-RAM: a write's data is put there first, a read's is copied into the
  * box's RAM when the driver reads the status. All of it inside a box
  * slice, on this thread, like the emulated disks' file I/O. */
+#include <time.h>
+static double ra_t(void)                     /* seconds, as acsi.c's lines */
+{
+    static struct timespec t0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    if (!t0.tv_sec && !t0.tv_nsec) t0 = t;
+    return (double)(t.tv_sec - t0.tv_sec) + (double)(t.tv_nsec - t0.tv_nsec) * 1e-9;
+}
 static uint32_t ra_addr;                     /* next byte to copy back    */
 static int      ra_read;                     /* the device -> RAM         */
 static uint16_t ra_mode;                     /* the real DMA mode         */
@@ -1517,7 +1526,7 @@ static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
     ps_write_16(0xFF8606, mode);
     ra_mode = mode;
     if (pst_dbg_acsi)
-        printf("[ACSI] real bus: %s %u sectors at $%06X (mode $%04X)\n",
+        printf("[ACSI %8.3f] real bus: %s %u sectors at $%06X (mode $%04X)\n", ra_t(),
                ra_read ? "read" : "write", count, addr, mode);
 }
 static void ra_w(uint32_t a, uint32_t v, int size)
@@ -1557,7 +1566,7 @@ static void ra_w(uint32_t a, uint32_t v, int size)
             int irq = 0;
             while (!irq && (double)(ticks() - t1) * NSPT < 2e6)   /* 2 ms */
                 irq = !(ps_read_8(0xFFFA01) & 0x20);
-            printf("[ACSI] real bus: byte $%02X (mode $%04X): %s\n", v & 0xFF, ra_mode,
+            printf("[ACSI %8.3f] real bus: byte $%02X (mode $%04X): %s\n", ra_t(), v & 0xFF, ra_mode,
                    irq ? "IRQ" : "no IRQ within 2 ms");
         }
     }
@@ -1566,7 +1575,7 @@ static uint32_t ra_r(uint32_t a, int size)
 {
     const uint32_t v = size == 1 ? ps_read_8(a) : ps_read_16(a);
     if (pst_dbg_acsi && a == 0xFF8604 && (ra_mode & 0x18) == 0x08)
-        printf("[ACSI] real bus: status $%02X\n", v & 0xFF);
+        printf("[ACSI %8.3f] real bus: status $%02X\n", ra_t(), v & 0xFF);
     return v;
 }
 static uint32_t ra_sync(void)
@@ -1582,7 +1591,7 @@ static uint32_t ra_sync(void)
             ram[o] = (uint8_t)(w >> 8); ram[o + 1] = (uint8_t)w;
         }
         if (pst_dbg_acsi)
-            printf("[ACSI] real bus: %u bytes read into $%06X\n", top - ra_addr, ra_addr);
+            printf("[ACSI %8.3f] real bus: %u bytes read into $%06X\n", ra_t(), top - ra_addr, ra_addr);
     }
     ra_addr = now;
     return now;
