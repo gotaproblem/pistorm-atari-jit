@@ -388,6 +388,9 @@ static int cycles_to_add_remain;
  *   PISTORM_GOV_BEAM=0      no beam-timed Timer B handlers (see BEAM-TIMED
  *                           HANDLERS); PISTORM_GOV_BEAM_CYC=n moves their
  *                           start (cycles after the display end, default 28).
+ *   PISTORM_GOV_HND_LEAD_US=n  the most a handler may run ahead of real
+ *                           time before it is paced (default 32; 0 = no
+ *                           bound, the pre-Dec 2026 behaviour).
  *   A report steady near the target with audio/timing still wrong means
  *   the problem is not CPU speed (look at interrupt delivery instead).
  * ======================================================================== */
@@ -396,6 +399,22 @@ static evt_t gov_step = GOV_STEP;                /* PISTORM_GOV_STEP may overrid
 static const int64_t GOV_FORGIVE_NS = 50000000LL; /* debt beyond this = host stall */
 static const int64_t GOV_SPIN_NS    = 50000LL;    /* spin this much before a deadline */
 static const int64_t GOV_WAIT_MAX   = 1000000LL;  /* cap on any single wait */
+/* THE LEAD A HANDLER MAY BUILD. A handler is not paused (pistorm_handler_
+ * running, newcpu.cpp): a pause between its interrupt and its first bus
+ * write moved raster colours into the picture. But its window is 2000
+ * cycles (250 us of guest time), and the interpreter runs at ~2.5x an
+ * ST in it, so a game doing its main work inside a VBL or Timer B handler
+ * ran up to 250+ us (4 lines) AHEAD of the beam, then stood still while
+ * the lead was waited off after the RTE. Defender, 4 Dec 2026 (raster
+ * trace): its VBL and Timer B handlers draw the bottom third of the
+ * screen racing the beam; leads of 150-280 us inside them, then a 280 us
+ * freeze after the line-199 handler - parts of the landscape missing in
+ * every other frame on the ST's monitor. A raster write is a few dozen
+ * cycles after the interrupt, when the lead is a few us: inside a handler
+ * the guest now runs unpaced only until it is gov_hnd_lead_ns ahead, then
+ * at the target speed like any other code. */
+static int64_t gov_hnd_lead_ns = -1;
+unsigned long  pistorm_gov_hnd_paced;            /* [GOV] report */
 
 /* guest time: currcycle units -> ns at hz. 128-bit: cycles since the
  * anchor x 1e9 passes int64 after ~19 minutes at 8 MHz */
@@ -793,6 +812,9 @@ static void pistorm_governor(int sync)
 				if (pistorm_gov_beam_n)
 					fprintf(stderr, " | beam handlers ended by their RTE %lu, by the %lld-cycle cap %lu",
 					        pistorm_gov_beam_by_rte, (long long)GOV_BEAM_MAX_CYC, pistorm_gov_beam_by_cap);
+				if (pistorm_gov_hnd_paced)
+					fprintf(stderr, " | handler pauses past the %lld us lead %lu",
+					        (long long)(gov_hnd_lead_ns / 1000), pistorm_gov_hnd_paced);
 				if (pistorm_gov_lead_off)
 					fprintf(stderr, " | leads written off %lu (%lld us in all)",
 					        pistorm_gov_lead_off, (long long)(pistorm_gov_lead_off_ns / 1000));
@@ -1006,10 +1028,28 @@ static void pistorm_governor(int sync)
 			}
 		}
 	} else if (in_handler) {
-		/* inside an interrupt handler: no pause - it is paid back at the
-		 * next check outside. step_ns/step_cyc stay where they are, so
-		 * the catch-up cap there spans the handler too. */
-		if (ahead_ns > 0)
+		/* inside an interrupt handler: no pause while the lead is small -
+		 * it is paid back at the next check outside. step_ns/step_cyc stay
+		 * where they are, so the catch-up cap there spans the handler too.
+		 * Past gov_hnd_lead_ns (THE LEAD A HANDLER MAY BUILD) it is held
+		 * there: the excess is waited off now. */
+		if (gov_hnd_lead_ns < 0) {
+			const char *e = getenv("PISTORM_GOV_HND_LEAD_US");
+			gov_hnd_lead_ns = e ? atoll(e) * 1000LL : 32000LL;
+			if (gov_hnd_lead_ns < 0)
+				gov_hnd_lead_ns = 32000LL;
+			if (e)
+				fprintf(stderr, "[GOV] interrupt handlers run at most %lld us ahead%s\n",
+				        (long long)(gov_hnd_lead_ns / 1000),
+				        gov_hnd_lead_ns ? "" : " - no bound (off)");
+		}
+		if (gov_hnd_lead_ns && ahead_ns > gov_hnd_lead_ns) {
+			const int64_t over = ahead_ns - gov_hnd_lead_ns;
+			const int64_t w = over < GOV_WAIT_MAX ? over : GOV_WAIT_MAX;
+			rt_gov(w, 0);
+			now = gov_wait_until(now, now + w);
+			pistorm_gov_hnd_paced++;
+		} else if (ahead_ns > 0)
 			rt_gov(ahead_ns, 1);
 		gov_next = currcycle + gov_step * unit;
 		return;
