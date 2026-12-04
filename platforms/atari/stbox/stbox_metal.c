@@ -879,18 +879,20 @@ static void m_halt_report(void)
  * (Defender on the 3A+ froze ~15 s into its attract mode: no halt, no
  * exception, the box still slicing.) Where the CPU is going round, its
  * registers, the MFP's interrupt state and a RAM dump, once per stall. */
-static void m_stall_report(int sec)
+static void m_stall_report(int sec, const char *T)
 {
     static int ns;
-    g_dis_tag = "[STALL]";
+    g_dis_tag = T;
     const unsigned idx = stbox_pc_ring_idx;
     const uint32_t pc = m68k_get_reg(NULL, M68K_REG_PC), sr = m68k_get_reg(NULL, M68K_REG_SR);
-    printf("[STALL] %dm%02ds: the guest has made no video write and changed no RAM for 5 s - not halted;"
-           " pc %06X sr %04X (int mask %u), %u instructions since the last report\n",
-           sec / 60, sec % 60, pc & 0xFFFFFF, sr, (sr >> 8) & 7, idx - ns);
-    printf("[STALL]   d0-d7:");
+    printf("%s %dm%02ds: %s pc %06X sr %04X (int mask %u), %u instructions since the last report\n",
+           T, sec / 60, sec % 60,
+           strcmp(T, "[STALL]") ? "where the guest is (Ctrl+Alt+Help):" :
+           "the guest has made no video write and changed no RAM for 5 s - not halted;",
+           pc & 0xFFFFFF, sr, (sr >> 8) & 7, idx - ns);
+    printf("%s   d0-d7:", T);
     for (int r = M68K_REG_D0; r <= M68K_REG_D7; r++) printf(" %08X", m68k_get_reg(NULL, r));
-    printf("\n[STALL]   a0-a7:");
+    printf("\n%s   a0-a7:", T);
     for (int r = M68K_REG_A0; r <= M68K_REG_A7; r++) printf(" %08X", m68k_get_reg(NULL, r));
     printf(" usp %08X\n", m68k_get_reg(NULL, M68K_REG_USP));
     /* the loop: distinct PCs among the last 4096, with how often each ran */
@@ -910,34 +912,34 @@ static void m_stall_report(int sec)
                 uint32_t t = u[b]; u[b] = u[b - 1]; u[b - 1] = t;
                 unsigned tc = c[b]; c[b] = c[b - 1]; c[b - 1] = tc;
             }
-        printf("[STALL]   the last 4096 instructions ran at %d addresses%s:\n", nu, more ? " (and more)" : "");
+        printf("%s   the last 4096 instructions ran at %d addresses%s:\n", T, nu, more ? " (and more)" : "");
         for (int k = 0; k < nu; k++) {
             char buf[128];
             m68k_disassemble(buf, u[k], M68K_CPU_TYPE_68000);
-            printf("[STALL]     %06X %5u x  %s\n", u[k], c[k], buf);
+            printf("%s     %06X %5u x  %s\n", T, u[k], c[k], buf);
         }
     }
-    printf("[STALL]   MFP gpip..vr:");
+    printf("%s   MFP gpip..vr:", T);
     for (uint32_t a = 0xFFFA01; a <= 0xFFFA17; a += 2) printf(" %02X", stbox_bus_r8(a));
     printf("  tacr..tcdcr:");
     for (uint32_t a = 0xFFFA19; a <= 0xFFFA1D; a += 2) printf(" %02X", stbox_bus_r8(a));
     printf("  acia kbd %02X midi %02X\n", stbox_bus_r8(0xFFFC00), stbox_bus_r8(0xFFFC04));
-    printf("[STALL]   the 256 instructions before now:\n");
+    printf("%s   the 256 instructions before now:\n", T);
     {
         static uint32_t last[256];
         for (int i = 0; i < 256; i++) last[i] = stbox_pc_ring[(idx - 256 + i) & (STBOX_PC_RING - 1)];
         m_pcs(last, 256);
     }
-    printf("[STALL]   the last exceptions:\n");
+    printf("%s   the last exceptions:\n", T);
     for (int i = STBOX_EXC_RING; i > 0; i--)
         if (stbox_exc_count >= (unsigned)i)
             m_exc("last", &stbox_exc_ring[(stbox_exc_count - i) & (STBOX_EXC_RING - 1)]);
     char fn[64];
     static int nf;
-    snprintf(fn, sizeof fn, "stboxmetal-stall-%d.ram", ++nf);
+    snprintf(fn, sizeof fn, strcmp(T, "[STALL]") ? "stboxmetal-where-%d.ram" : "stboxmetal-stall-%d.ram", ++nf);
     FILE *f = fopen(fn, "wb");
     if (f) { fwrite(stbox_shared.ram, 1, g_ram_bytes, f); fclose(f); }
-    printf("[STALL]   RAM ($000000-$%06X) written to %s%s\n", g_ram_bytes - 1, fn, f ? "" : " - FAILED");
+    printf("%s   RAM ($000000-$%06X) written to %s%s\n", T, g_ram_bytes - 1, fn, f ? "" : " - FAILED");
     ns = idx;
     g_dis_tag = "[HALT]";
 }
@@ -1075,6 +1077,9 @@ static void fc_readback(void)
 }
 static void fc_report(void)
 {
+    /* where the CPU is going round, as a stall report has it: a capture
+     * taken while the machine seems to wait shows what it waits on */
+    m_stall_report(0, "[WHERE]");
     FC.n++;
     unsigned stale_lines = 0, stale_longs = 0, late = 0;
     for (unsigned i = 0; i < FC.nl; i++) if (FC.l[i].stale > 0) { stale_lines++; stale_longs += FC.l[i].stale; }
@@ -1265,7 +1270,7 @@ static void *reporter(void *arg)
             static uint64_t s_w, s_f; static uint32_t s_fr; static int stalled;
             const int quiet_5s = M.writes == s_w && M.flushed == s_f;
             const int now_st = quiet_5s && stbox_shared.frame - s_fr > 200 && !stbox_core_halted() && sec > 10;
-            if (now_st && !stalled) { m_stall_report(sec); stalled = 1; }
+            if (now_st && !stalled) { m_stall_report(sec, "[STALL]"); stalled = 1; }
             else if (!quiet_5s && stalled) { printf("[STALL] %dm%02ds: the guest is moving again\n", sec / 60, sec % 60); stalled = 0; }
             s_w = M.writes; s_f = M.flushed; s_fr = stbox_shared.frame;
         }
