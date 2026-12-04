@@ -43,6 +43,7 @@
 #include <string.h>
 
 #include "platforms/atari/raster_trace.h"
+#include "platforms/atari/video/beam_clock.h"
 
 uint8_t ps_read_8(uint32_t address);          /* gpio/ps_protocol.c */
 
@@ -372,6 +373,22 @@ void rt_sync_slow(uint32_t reg, uint32_t v, uint64_t t_a, uint64_t t_b)
     e->v = (uint16_t)v;
     e->c = (uint32_t)pre | ((uint32_t)bus << 16);
     rt_k(e + 1, e->t);
+    /* 'Q': where the real beam was (the beam model, no bus read) when the
+     * bus write started and when it was over - for border switches */
+    {
+        int l0, c0, l1, c1;
+        if (bc_where(t_b, &l0, &c0) && bc_where(e->t, &l1, &c1)) {
+            rt_ev_t *q = rt_slot();
+            if (q) {
+                q->t = e->t;
+                q->kind = 'Q';
+                q->a = 0;
+                q->v = (uint16_t)l0;
+                q->c = (uint32_t)(c0 & 0x3FF) | ((uint32_t)(c1 & 0x3FF) << 10) |
+                       ((uint32_t)(l1 & 0x3FF) << 20);
+            }
+        }
+    }
 }
 
 void rt_mfp_read_slow(uint32_t addr, uint32_t val)
@@ -440,6 +457,8 @@ void rt_dump(void)
             "#   S 0A|60 value pre_ns bus_ns (guest write to $FF820A / $FF8260, after the bus write)\n"
             "#   K guest_clocks pc           (follows I 6, V and S: the guest's 8 MHz clock count\n"
             "#                               (low 32 bits) and pc at that event)\n"
+               "#   Q line cyc -> line cyc     (follows S: the real beam, by the beam model,\n"
+               "#                               when the bus write started and ended)\n"
                "#   H gap|syncwait ns pc        (CPU thread: time between two governor\n"
                "#                               checks over 20 us / a beam-sync wait\n"
                "#                               over 2 us)\n"
@@ -480,6 +499,9 @@ void rt_dump(void)
             fprintf(f, "%.1f S %02X %02X %.0f %.0f\n", us, e->a, e->v & 0xFFu,
                     (double)(e->c & 0xFFFFu) * 1e9 / (double)rt_hz(),
                     (double)(e->c >> 16) * 1e9 / (double)rt_hz());
+        else if (e->kind == 'Q')
+            fprintf(f, "%.1f Q line %u cyc %u -> line %u cyc %u\n", us, e->v,
+                    e->c & 0x3FFu, (e->c >> 20) & 0x3FFu, (e->c >> 10) & 0x3FFu);
         else if (e->kind == 'K')
             fprintf(f, "%.1f K %u %06X\n", us, e->c, ((uint32_t)e->a << 16) | e->v);
         else if (e->kind == 'L')

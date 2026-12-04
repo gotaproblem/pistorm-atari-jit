@@ -455,6 +455,23 @@ double bc_cpu_hz(void)
     return frame_cycles(L_cls) * bc_tick_hz() / L_P;
 }
 
+int bc_where(uint64_t t, int *line, int *cyc)
+{
+    double O, k;
+    int cls;
+    if (!model(t, &O, &k, &cls))
+        return 0;
+    const double lc = cls == 50 ? 512.0 : 508.0;
+    double c = ((double)t - O) / k;                  /* cycles into the frame */
+    const double fc = frame_cycles(cls);
+    while (c < 0.0) c += fc;
+    while (c >= fc) c -= fc;
+    const double L = floor(c / lc);
+    *line = (int)L;
+    *cyc = (int)(c - L * lc);
+    return 1;
+}
+
 int bc_de_end(uint64_t t, double *de, double *tc)
 {
     double O, k;

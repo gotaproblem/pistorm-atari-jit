@@ -71,6 +71,10 @@ int bc_de_end(uint64_t t, double *de, double *tc);
  * reload in between, or more than two lines apart */
 int bc_counter_advance(uint64_t t0, uint64_t t1);
 
+/* where the real beam is at tick t: line of the frame (display enable on
+ * 63..262 / 34..233, as above) and ST cycle into it. 0 = no model */
+int bc_where(uint64_t t, int *line, int *cyc);
+
 /* 50 / 60 when locked, else 0 */
 int bc_locked_hz(void);
 /* the board's 68000 clock in Hz, measured: cycles per frame (160256 at

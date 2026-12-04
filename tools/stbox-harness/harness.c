@@ -254,8 +254,18 @@ static uint32_t ra_sync(void)
 static int ra_irq(void) { return RA.irq; }
 static const stbox_racsi_ops_t ra_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq };
 
+/* HARNESS_SYNCLOG=1: each guest write to $FF820A / $FF8260 with the box
+ * beam's line and cycle into it (stbox_metal_hw hook) */
+static void hw_log(uint64_t abs, uint32_t a, uint32_t v, int size, unsigned line, int lcyc)
+{
+    (void)abs; (void)size;
+    if (a == 0xFF820A || a == 0xFF8260)
+        printf("HW %u %06X=%02X line %u cyc %d\n", stbox_shared.frame, a, v & 0xFF, line, lcyc);
+}
 int main(int argc, char **argv)
 {
+    if (getenv("HARNESS_SYNCLOG")) stbox_metal_hw = hw_log;
+
     const char *tos = NULL, *disk = NULL;
     int ste = 0, secs = 60, ram_kb = 1024, keys = 1, verbose = 0;
     const char *dump = NULL;     /* --dump PREFIX: PREFIX.ppm + PREFIX.rows at the end */
@@ -330,6 +340,19 @@ int main(int argc, char **argv)
         while (stbox_shared.frame < target) {
             stbox_slice(now);
             now += TICKS_PER_CALL * (unsigned)burst;
+            /* HARNESS_FRAMES=S:N with --dump P: every frame from second S
+             * for N frames, as P-fNNNNN.ppm (flicker hunts) */
+            if (dump && getenv("HARNESS_FRAMES")) {
+                static unsigned fs = 0, fn = 0, last_f = 0;
+                if (!fs) sscanf(getenv("HARNESS_FRAMES"), "%u:%u", &fs, &fn);
+                const unsigned f = stbox_shared.frame;
+                if (f != last_f && f >= fs * 50 && f < fs * 50 + fn) {
+                    char pf[512]; snprintf(pf, sizeof pf, "%s-f%05u", dump, f);
+                    dump_frame(pf);
+                    printf("FRAME %u vidbase %06X\n", f, stbox_shared.video_base);
+                }
+                last_f = f;
+            }
             wav_pump(now);
             {
                 unsigned wi = stbox_watch_idx;
