@@ -112,6 +112,11 @@ against it:
   all used to land at the instruction's start). Spectrum-512 and
   Photochrome pictures - P. Putnik's loader pictures - set the palette
   that way. `tools/stbox-harness/rasters/midmovem.s` checks it.
+- **STE video counter writes** take effect where they land: before the
+  line's display it starts from the new address, during it the rest of
+  the line is fetched from there (a word every 4 cycles), after it the
+  next line starts there. A Timer B split (`ste_split.s`) writes the
+  counter 28-68 cycles into the first panel line, as Hatari times it.
 - **A long write** takes its instruction's last two bus cycles: the first
   word lands at end - 8, the second at end - 4 (`MOVE.L (SP)+,(A0)+` to the
   palette; `midlong.s`).

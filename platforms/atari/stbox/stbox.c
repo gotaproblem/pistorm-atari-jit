@@ -1572,8 +1572,11 @@ static void line_end(void)
     uint16_t pal0[16];
     memcpy(pal0, g_ls_pal, sizeof pal0);
     const uint8_t hs0 = g_ls_hs, lw0 = g_ls_lw;
-    int cnt_w = 0;
-    uint32_t cnt_v = g_vcnt;
+    /* STE video counter writes on this line, applied after it is
+     * decided: one before or during the display changes where the rest
+     * of the line is fetched from (the Shifter reads on from the counter
+     * as written); one after it, the next line's start */
+    uint32_t cw_c[8]; uint8_t cw_sh[8], cw_v[8]; int ncw = 0;
 
     while (g_vev_r != g_vev_w) {
         const vev_t *e = &g_vev[g_vev_r & (VEV_N - 1)];
@@ -1598,13 +1601,12 @@ static void line_end(void)
             break;
         case VK_HS:  g_ls_hs = (uint8_t)e->v; break;
         case VK_LW:  g_ls_lw = (uint8_t)e->v; break;
-        case VK_CNT: {
-            const int sh = 16 - 8 * e->i;
-            if (!cnt_w) cnt_v = g_vcnt;
-            cnt_v = (cnt_v & ~(0xFFu << sh)) | ((uint32_t)(e->v & 0xFF) << sh);
-            cnt_w = 1;
+        case VK_CNT:
+            if (ncw < 8) {
+                cw_c[ncw] = c; cw_sh[ncw] = (uint8_t)(16 - 8 * e->i);
+                cw_v[ncw] = (uint8_t)e->v; ncw++;
+            }
             break;
-        }
         }
         g_vev_r++;
     }
@@ -1626,6 +1628,27 @@ static void line_end(void)
 #else
     (void)left_in;
 #endif
+
+    /* where each part of the line is fetched from: seg_b[k] is the first
+     * byte of part k, seg_a[k] the counter value byte 0 would have had
+     * (byte p of part k comes from seg_a[k] + p). The display fetches a
+     * word every 4 cycles from l.fstart. */
+    const uint32_t line_nb = (g_vde && l.bytes) ? (uint32_t)l.bytes + l.extra : 0u;
+    uint32_t seg_b[9], seg_a[9]; int nseg = 1;
+    seg_b[0] = 0; seg_a[0] = g_vcnt;
+    int cw_late = 0;                    /* first write past the display */
+    if (line_nb) {
+        const uint32_t de_end = (uint32_t)l.fstart + 2u * line_nb;
+        for (; cw_late < ncw && cw_c[cw_late] < de_end; cw_late++) {
+            const uint32_t c = cw_c[cw_late];
+            const uint32_t b = c <= (uint32_t)l.fstart ? 0u
+                             : ((c - (uint32_t)l.fstart) / 4u) * 2u;
+            uint32_t now = seg_a[nseg - 1] + b;          /* the counter */
+            now = (now & ~(0xFFu << cw_sh[cw_late])) | ((uint32_t)cw_v[cw_late] << cw_sh[cw_late]);
+            if (seg_b[nseg - 1] == b) seg_a[nseg - 1] = now - b;
+            else if (nseg < 9) { seg_b[nseg] = b; seg_a[nseg] = now - b; nseg++; }
+        }
+    }
 
     if (stbox_metal_line && g_vde && l.bytes) {
         /* g_total_cyc is where g_frame_cyc is; the line began g_line_start */
@@ -1656,21 +1679,28 @@ static void line_end(void)
             if (nb > STBOX_CAP_PITCH) nb = STBOX_CAP_PITCH;
             if (nb) {
                 const uint32_t mask = stbox_shared.ram_size - 1u;   /* pow2 */
-                const uint32_t addr = g_vcnt & mask;
                 uint8_t *d = cp->pix + (size_t)row * STBOX_CAP_PITCH;
-                if (addr + nb <= stbox_shared.ram_size)
-                    memcpy(d, stbox_shared.ram + addr, nb);
-                else
-                    for (uint32_t i = 0; i < nb; i++)
-                        d[i] = stbox_shared.ram[(addr + i) & mask];
+                for (int k = 0; k < nseg; k++) {
+                    const uint32_t b0 = seg_b[k] < nb ? seg_b[k] : nb;
+                    const uint32_t b1 = k + 1 < nseg ? (seg_b[k + 1] < nb ? seg_b[k + 1] : nb) : nb;
+                    const uint32_t addr = (seg_a[k] + b0) & mask;
+                    if (addr + (b1 - b0) <= stbox_shared.ram_size)
+                        memcpy(d + b0, stbox_shared.ram + addr, b1 - b0);
+                    else
+                        for (uint32_t i = 0; i < b1 - b0; i++)
+                            d[b0 + i] = stbox_shared.ram[(addr + i) & mask];
+                }
             }
         }
         if (l.bytes) {
             if (!g_tb_done) { g_tb_done = 1; mfp_timerb_event(); }  /* late */
-            g_vcnt += (uint32_t)l.bytes + l.extra + (g_ste ? 2u * lw0 : 0u);
+            g_vcnt = seg_a[nseg - 1] + (uint32_t)l.bytes + l.extra + (g_ste ? 2u * lw0 : 0u);
         }
     }
-    if (cnt_w) g_vcnt = cnt_v;
+    /* writes past the display (or on a line with none) set the counter
+     * the next line starts from */
+    for (int k = cw_late; k < ncw; k++)
+        g_vcnt = (g_vcnt & ~(0xFFu << cw_sh[k])) | ((uint32_t)cw_v[k] << cw_sh[k]);
 
     /* vertical DE for the next line, decided at cycle 502 */
     const int vpos = len >= 503 ? 502 : len - 10;
