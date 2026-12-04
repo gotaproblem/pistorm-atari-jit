@@ -29,7 +29,6 @@ Shadow of the Beast II, Robocop 2 and Defender of the Crown were the test set.
 | Interrupt cost | An ST's interrupt costs its IACK cycle as well: 56 cycles for the MFP, 54..63 for HBL/VBL (the E-clock wait), as Hatari counts them, not the generic 44 | `cpu/newcpu.cpp` |
 | The lead at an interrupt | A handler starts from real time: whatever lead the guest had over the clock is parked at the outermost interrupt's entry and waited out after the handler. Turrican II's lower border failed in the frames that started 24-56 us ahead | `cpu/events.cpp` |
 | Beam-timed Timer B handlers | A Timer B in event-count mode fires a fixed time after a line's display ends; the handler's clock is set to where a real 68000 would be (28 cycles after the display end) and its accesses to the Shifter wait for their moment. A late read is answered with the counter as it stood at the guest's time; a poll of the same register is put on real time. The handler is on that clock until its own RTE (or 40000 cycles). Defender's bottom border opened in 2 of 2775 frames before this | `cpu/events.cpp`, `pistorm_natmem.cpp` |
-| A handler's lead | A handler is not paused near its start (a pause there moved raster colours into the picture), but it may run at most 32 us ahead of real time: past that it is paced like any other code. Games that do their main work inside a VBL or Timer B handler ran up to 280 us (4 lines) ahead of the beam and then stood still - Defender's attract-mode landscape went missing in every other frame | `cpu/events.cpp` |
 | Lead write-off | A lead over 1 ms is no lead a 68000 can have - it is an accounting fault, written off and reported with where it came from | `cpu/events.cpp` |
 | IPL while idle | While the CPU thread waits for an interrupt (STOP, a wait loop), the IPL lines are looked at every 1 us instead of every 15 | `emulator.c` |
 | The tickless kernel | Keeps the kernel's 250 Hz tick off the emulator's cores; Defender's bottom lines jittered until it was in. See INSTALL-README.md | `tools/nohz-kernel/` |
@@ -72,7 +71,6 @@ All are for diagnosis; the defaults are the tested ones.
 | `PISTORM_GOV_PARK=0` | on | no parking of the lead at an interrupt |
 | `PISTORM_GOV_BEAM=0` | on | no beam-timed Timer B handlers |
 | `PISTORM_GOV_BEAM_CYC=n` | 28 | where the handler starts, in cycles after the display end (0..200) |
-| `PISTORM_GOV_HND_LEAD_US=n` | 32 | the most an interrupt handler may run ahead before it is paced, in us; 0 = no bound |
 | `PISTORM_GOV_LEAD_MAX_US=n` | 1000 | the largest lead kept, in us; 0 = never write one off |
 | `PISTORM_GOV_STEP=n` | 32 | guest cycles between governor checks (8..2000) |
 | `PISTORM_GOV_CATCHUP=x` | 2 | catch-up cap as a multiple of the rate; 0 = none |
