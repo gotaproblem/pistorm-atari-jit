@@ -29,8 +29,6 @@
 
 volatile int stbox_errand_active;              /* real-FDC bridge: absent */
 
-/* disk loaders (.ST raw, .MSA) verbatim from stbox_host.c */
-#include "diskload.inc"
 
 #define CNTFRQ 54000000ull
 #define TICKS_PER_CALL 431            /* ~64 guest cycles at 8.021248 MHz */
@@ -295,7 +293,7 @@ int main(int argc, char **argv)
     }
     if (disk) {
         uint32_t dsz = 0;
-        uint8_t *img = disk_load(disk, &dsz);
+        uint8_t *img = stbox_disk_load(disk, &dsz);
         if (!img) { fprintf(stderr, "disk load failed\n"); return 2; }
         stbox_core_disk_insert(img, dsz);          /* engine parked: synchronous */
     }

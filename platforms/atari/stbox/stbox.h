@@ -57,6 +57,9 @@ int  stbox_running(void);
 /* Load a .ST or .MSA image (host path) and insert it as drive A. Safe
  * while the box runs; a following stbox_reset() boots it. */
 int  stbox_disk_insert_path(const char *path);
+/* stbox_diskimg.c: a .ST / .MSA file (name matched case-insensitively if
+ * the exact one is missing) as a raw image, malloc'd; NULL on error */
+uint8_t *stbox_disk_load(const char *path, uint32_t *out_size);
 
 /* GEM front-end geometry in GUEST DESKTOP pixels (what a GEM app knows);
  * the render thread maps them through the presenter's integer-scaled,

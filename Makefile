@@ -90,6 +90,7 @@ CFILES += platforms/atari/psctrl/psctrl_tunables.c \
           config_file/config_file_save.c \
           platforms/atari/stbox/stbox.c \
           platforms/atari/stbox/stbox_host.c \
+          platforms/atari/stbox/stbox_diskimg.c \
           platforms/atari/stbox/stbox_render.c \
           platforms/atari/stbox/stbox_psg.c \
           platforms/atari/stbox/stbox_realfdc.c \
@@ -484,10 +485,8 @@ METAL_SRC = platforms/atari/stbox/stbox_metal.c platforms/atari/stbox/stbox.c \
             platforms/atari/disk_order.c platforms/atari/fdd/acsi.c platforms/atari/setup/setup_cfg.c \
             platforms/atari/stbox/stbox_render.c platforms/atari/et4000/et4000_drm.c \
             platforms/atari/stbox/stbox_psg.c platforms/atari/stbox/stbox_dmasnd.c \
-            platforms/atari/setup/native_probe.c \
+            platforms/atari/stbox/stbox_diskimg.c platforms/atari/setup/native_probe.c \
             platforms/atari/audio/dmasnd_hdmi.c platforms/atari/audio/emu2149.c
-platforms/atari/stbox/stbox_metal_diskload.inc: platforms/atari/stbox/stbox_host.c
-	awk '/^static FILE \*fopen_ci/,/^int stbox_disk_insert_path/' $< | sed '$$d' > $@
 # stboxmetal and stl link the emulator's own object files for the sources
 # they share with it (Musashi, stbox, IDE, setup, gpio...): those compile to
 # the same code either way - the extra -I paths and -DPISTORM_REAL_SDL3 change
@@ -502,8 +501,6 @@ METAL_OBJ = $(METAL_OWN:%.c=obj/metal/%.o) $(patsubst %.c,%.o,$(filter-out $(MET
 obj/metal/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(METAL_CFLAGS) -MMD -MP -c -o $@ $<
-# generated, and #included by stbox_metal.c: made before it compiles
-obj/metal/platforms/atari/stbox/stbox_metal.o: platforms/atari/stbox/stbox_metal_diskload.inc
 stboxmetal: $(METAL_OBJ)
 	$(CC) $(METAL_OBJ) -o $@ $(CFLAGS) -lm -ldrm $(SDL3_LIBS) -lmpg123 -ldl -lpthread
 
