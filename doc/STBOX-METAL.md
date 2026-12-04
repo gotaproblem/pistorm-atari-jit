@@ -99,6 +99,12 @@ measure`) to measure again.
   byte is followed by a 20 us pause (`PISTORM_ACSI_CDB_GAP_US`), as the
   emulator found real controllers need. `PISTORM_ACSI_DEBUG=1` logs each
   transfer (`[ACSI] real bus: ...`).
+  AHDI 6.06 takes tens of seconds to find the drives at 8 MHz (47 s on
+  one machine) on a real ST as well as here: its 10 ms wait after a
+  command jumps back to its `add.l _hz_200,d0` instead of its `cmp`, so it
+  waits until D0 overflows. AHDI 6.061 (17 Jul 1993) changes only that
+  branch (`6C F6` -> `6C FA`); use 6.061 or another driver. The JIT
+  emulator runs the loop fast enough to hide it.
 
 Never: the MMU, MFP, FDC or ACIA - the box emulates them (the DMA chip
 too, but for a real ACSI device's commands). The real IKBD is read and its
