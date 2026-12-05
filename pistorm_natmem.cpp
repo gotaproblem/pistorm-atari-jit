@@ -4038,6 +4038,30 @@ static void psvidel_ste_mirror(uaecptr a, uae_u32 v, int size)
  * access (video counter, sync, resolution) - see pistorm_gov_sync(). */
 extern "C" void pistorm_gov_sync(void);
 extern "C" void pistorm_gov_sync_read(void);   /* the same, before a read */
+/* A PALETTE WRITE IN A BEAM-TIMED HANDLER goes out at the guest's time too
+ * (PISTORM_GOV_BEAM_PAL=0: as soon as the CPU thread gets to it). The
+ * handler's clock is the beam's (cpu/events.cpp, BEAM-TIMED HANDLERS), so
+ * a colour written N cycles into it lands where a real ST's would - the
+ * same place every frame. Without this it landed wherever the interpreter
+ * got to: No Second Prize (5 Dec 2026, raster trace): 23 Timer B handlers
+ * a frame, each 292-296 cycles of work before its two colour writes; the
+ * CPU thread got there 25-58 us after the line ended, a different amount
+ * each frame - the sky's colour bands jumped up and down by lines. A write
+ * the CPU thread reaches after its time still goes at once. */
+extern "C" int pistorm_gov_beam_live(void);    /* cpu/events.cpp */
+static int g_beam_pal = -1;
+static inline void beam_pal_sync(uaecptr a)
+{
+    a &= 0x00FFFFFFu;
+    if (a < 0x00FF8240u || a >= 0x00FF8260u)
+        return;
+    if (__builtin_expect(g_beam_pal < 0, 0)) {
+        const char *e = getenv("PISTORM_GOV_BEAM_PAL");
+        g_beam_pal = !(e && *e == '0');
+    }
+    if (g_beam_pal && pistorm_gov_beam_live())
+        pistorm_gov_sync();
+}
 static inline int beam_timed_reg(uaecptr a)
 {
     a &= 0x00FFFFFFu;
@@ -4436,6 +4460,7 @@ static void hw_lput(uaecptr a, uae_u32 v)
              * race the beam need single-shot writes - the shifter output is
              * the reference display for those. */
         {
+            beam_pal_sync(a);
             const uint64_t rta = rt_tick();
             st_video_snoop32(a, (uint32_t)v);
             psvidel_video_snoop(a, (uint32_t)v, 4);
@@ -4550,6 +4575,8 @@ static void hw_wput(uaecptr a, uae_u32 v)
             psvidel_video_snoop(a, v & 0xFFFFu, 2);
             if (__builtin_expect(beam_timed_reg(a), 0))
                 pistorm_gov_sync();
+            else
+                beam_pal_sync(a);
         {
             const uint64_t rtb = rt_tick();
             hw_bus_wput(a, v);
@@ -4666,6 +4693,8 @@ static void hw_bput(uaecptr a, uae_u32 v)
             psvidel_video_snoop(a, v & 0xFFu, 1);
             if (__builtin_expect(beam_timed_reg(a), 0))
                 pistorm_gov_sync();
+            else
+                beam_pal_sync(a);
         {
             const uint64_t rtb = rt_tick();
             hw_bus_bput(a, v);

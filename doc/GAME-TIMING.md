@@ -71,6 +71,7 @@ All are for diagnosis; the defaults are the tested ones.
 | `PISTORM_GOV_PARK=0` | on | no parking of the lead at an interrupt |
 | `PISTORM_GOV_BEAM=0` | on | no beam-timed Timer B handlers |
 | `PISTORM_GOV_BEAM_CYC=n` | 28 | where the handler starts, in cycles after the display end (0..200) |
+| `PISTORM_GOV_BEAM_PAL=0` | on | a palette write in a beam-timed Timer B handler goes out as soon as the CPU thread reaches it, instead of at the guest's time on the beam's clock |
 | `PISTORM_BEAM_MODEL_READ=0` | on | a back-dated video counter read in a beam-timed handler stays raw minus the bytes fetched since the guest's time, instead of the beam model's value at the guest's time |
 | `PISTORM_GOV_LEAD_MAX_US=n` | 1000 | the largest lead kept, in us; 0 = never write one off |
 | `PISTORM_GOV_STEP=n` | 32 | guest cycles between governor checks (8..2000) |
