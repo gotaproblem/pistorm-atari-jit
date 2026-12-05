@@ -364,6 +364,12 @@ on the wrong board stops at start-up and says which one it needs, instead of
 driving a bus it cannot reach. The `[pi4]` / `[pi5]` sections of `config.txt`
 already pick each board's kernel (the tickless kernel is Pi 4 only).
 
+**Metal (`engine metal`, stboxmetal) is Pi 4 only.** It times its writes to
+the real Shifter to one 500 ns bus slot; through the Pi 5's RP1 a bus write
+takes 2.7-6.8 us (`beamtest`, 5 Dec 2026), so its calibration cannot succeed.
+On a Pi 5, STL says so instead of launching a metal build, and the emulator
+and `stboxmetal` refuse one at start-up. Every emulator build runs.
+
 ### Auto-start on boot (systemd)
 
 Installs `/etc/systemd/system/pistorm.service`, which launches the emulator on

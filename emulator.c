@@ -3065,6 +3065,16 @@ int main (int argc, char *argv[])
         if (sc_load(&probe, config_file) == 0 &&
             (eng = sc_get(&probe, boot_section, "engine")) &&
             !strncasecmp(eng, "metal", 5)) {
+#ifdef PI5
+          /* metal is Pi 4 only: it times its writes to the real Shifter
+           * to one 500 ns bus slot, and through the Pi 5's RP1 a bus
+           * write takes 2.7-6.8 us (beamtest, 5 Dec 2026). Exit 1: under
+           * STL that is "ended", and STL comes back. */
+          fprintf(stderr, "[CFG] *** [%s] is a metal build: metal runs on a Pi 4 only "
+                          "(the Pi 5's GPIO is too slow for its bus timing). Use an "
+                          "emulator build on this Pi. ***\n", boot_section);
+          return 1;
+#endif
           char self[512], prog[600];
           ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
           if (n > 0) {

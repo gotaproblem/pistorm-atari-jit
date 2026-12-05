@@ -1692,9 +1692,17 @@ static void play_ask(struct pane *p, const struct ent *e)
     }
     use_nenv = env_load(&c, use_env, MAX_ENV);
     const char *want = sc_get(&c, "psctrl", "stl_play_env");
+#ifdef PI5
+    const int metal_ok = 0;             /* metal is Pi 4 only */
+#else
+    const int metal_ok = 1;
+#endif
     for (int i = 0; want && i < use_nenv; i++)
-        if (!strcasecmp(use_env[i].sec, want)) { play_confirm(i); return; }
-    for (int i = 0; i < use_nenv; i++)
+        if (!strcasecmp(use_env[i].sec, want) && (metal_ok || !use_env[i].metal)) {
+            play_confirm(i);
+            return;
+        }
+    for (int i = 0; metal_ok && i < use_nenv; i++)
         if (use_env[i].metal) { play_confirm(i); return; }
     ch_n = 0;
     for (int i = 0; i < use_nenv && ch_n < CH_MAX; i++)

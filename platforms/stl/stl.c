@@ -808,6 +808,13 @@ static int launch(int i)
 {
     if (i < 0 || i >= nenv)
         return 0;
+#ifdef PI5
+    if (envs[i].metal) {
+        message("Metal builds run on a Pi 4 only.",
+                "The Pi 5's GPIO is too slow for metal's timing.");
+        return 0;
+    }
+#endif
     if (envs[i].metal && access("./stboxmetal", X_OK) != 0 && !no_board) {
         message("stboxmetal is not built.", "Run make on the Pi first.");
         return 0;

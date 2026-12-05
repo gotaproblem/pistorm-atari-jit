@@ -1984,6 +1984,15 @@ int main(int argc, char **argv)
         }
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
+#ifdef PI5
+    /* Pi 4 only: the writes are timed to one 500 ns bus slot, and a bus
+     * write through the Pi 5's RP1 takes 2.7-6.8 us (beamtest, 5 Dec 2026):
+     * the calibration cannot succeed and the borders cannot open. */
+    fprintf(stderr, "stboxmetal runs on a Pi 4 only: the Pi 5's GPIO is too slow "
+                    "for its bus timing. Use an emulator build on this Pi.\n");
+    (void) cal_secs; (void) core; (void) hdmi_arg;
+    return 1;
+#endif
     psctrl_tunables_init();                    /* PISTORM_IDE_TRACE, PISTORM_ACSI_DEBUG, ... */
     if (cfg || build) {
         if (!cfg || !build) { printf("--config and --build go together\n"); return 2; }
