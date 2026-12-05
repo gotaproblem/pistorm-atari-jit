@@ -619,6 +619,13 @@ static void rp1_setup_pins ( void )
 
   *rio_oe_set = PS_OUT_PINS;
 }
+
+/* jit_glue.cpp / newcpu.cpp ask this to pick the Pi 3's IACK defaults;
+ * a Pi 5 is not one */
+int ps_host_is_bcm2837 ( void )
+{
+  return 0;
+}
 #else
 /* Peripheral base from the device tree, so one build serves every board.
  * /proc/device-tree/soc/ranges is big-endian cells:
