@@ -221,7 +221,8 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
                       !m                                           ? K_ST :
                       !strcasecmp(m, "ste")                        ? K_STE :
                       !strcasecmp(m, "megast") || !strcasecmp(m, "mst") ? K_MEGAST :
-                      !strcasecmp(m, "falcon")                     ? K_FALCON : K_ST;
+                      !strcasecmp(m, "falcon")                     ? K_FALCON :
+                      !strcasecmp(m, "tt")                         ? K_TT : K_ST;
         }
 
         /* details panel: Machine (+ TOS), Memory, CPU, Blitter, IDE, ACSI,
@@ -232,7 +233,8 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
         const char *mname = e->metal && !mach ? "the board's" :
                             !strcasecmp(mw, "ste") ? "Atari STE" :
                             !strcasecmp(mw, "megast") || !strcasecmp(mw, "mst") ? "Atari Mega ST" :
-                            !strcasecmp(mw, "falcon") ? "Atari Falcon" : "Atari ST";
+                            !strcasecmp(mw, "falcon") ? "Atari Falcon" :
+                            !strcasecmp(mw, "tt") ? "Atari TT030" : "Atari ST";
         const char *rom = sc_get(c, s, "rom");
         char tos[32];
         rom_text(c, rom, tos, sizeof tos);
@@ -284,7 +286,7 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
         else if (bl && switch_word(bl, &blw) && !blw)
             bt = "none";
         else
-            bt = strcasecmp(mw, "st") ? "emulated (default)" : "none (default)";
+            bt = strcasecmp(mw, "st") && strcasecmp(mw, "tt") ? "emulated (default)" : "none (default)";
         snprintf(e->line[3], sizeof e->line[3], "Blitter %s", bt);
 
         bus_line(c, s, "ide", "hdd", "IDE     ", e->line[4], sizeof e->line[4]);

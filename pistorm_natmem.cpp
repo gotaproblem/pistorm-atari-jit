@@ -42,6 +42,7 @@
 #include "platforms/atari/psvidel/psvidel.h"
 #include "platforms/atari/falcon/falcon.h"
 #include "platforms/atari/falcon/falcon_tos.h"
+#include "platforms/atari/tt/tt_hw.h"
 
 extern "C"
 {
@@ -4136,7 +4137,10 @@ static inline void stram_wb_io(uaecptr a, int wr)
     }
 }
 
-static uae_u32 hw_lget(uaecptr a)
+static void hw_bput(uaecptr a, uae_u32 v);   /* tt_hw: $FF8262 -> $FF8260 */
+static uae_u32 hw_lget_raw(uaecptr a); static uae_u32 hw_wget_raw(uaecptr a); static uae_u32 hw_bget_raw(uaecptr a);
+static void hw_lput_raw(uaecptr a, uae_u32 v); static void hw_wput_raw(uaecptr a, uae_u32 v); static void hw_bput_raw(uaecptr a, uae_u32 v);
+static uae_u32 hw_lget_raw(uaecptr a)
 {
     PROF_IO_R(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4146,6 +4150,9 @@ static uae_u32 hw_lget(uaecptr a)
     fc_data();
     stram_wb_io(a, 0);
     a = hw_fold_addr(a);
+    /* TT030 registers (tt_hw.c): a long touching one as two words */
+    if (tt_hw_owns(a, 0) || tt_hw_owns(a + 3, 0))
+        return (hw_wget(a) << 16) | (hw_wget(a + 2) & 0xFFFFu);
 
     if (fpu_in_regs(a) || nova_io_alias_addr(a))
         return 0;
@@ -4231,7 +4238,7 @@ static uae_u32 hw_lget(uaecptr a)
 #endif
 }
 
-static uae_u32 hw_wget(uaecptr a)
+static uae_u32 hw_wget_raw(uaecptr a)
 {
     PROF_IO_R(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4241,6 +4248,8 @@ static uae_u32 hw_wget(uaecptr a)
     fc_data();
     stram_wb_io(a, 0);
     a = hw_fold_addr(a);
+    if (tt_hw_owns(a, 0))                   /* TT030 registers (tt_hw.c) */
+        return tt_hw_read(a, 2);
     if (__builtin_expect(beam_timed_reg(a), 0))
         pistorm_gov_sync_read();
 
@@ -4319,7 +4328,7 @@ static uae_u32 hw_wget(uaecptr a)
 #endif
 }
 
-static uae_u32 hw_bget(uaecptr a)
+static uae_u32 hw_bget_raw(uaecptr a)
 {
     PROF_IO_R(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4329,6 +4338,8 @@ static uae_u32 hw_bget(uaecptr a)
     fc_data();
     stram_wb_io(a, 0);
     a = hw_fold_addr(a);
+    if (tt_hw_owns(a, 0))                   /* TT030 registers (tt_hw.c) */
+        return tt_hw_read(a, 1);
     if (__builtin_expect(beam_timed_reg(a), 0))
         pistorm_gov_sync_read();
 
@@ -4407,7 +4418,7 @@ static uae_u32 hw_bget(uaecptr a)
 #endif
 }
 
-static void hw_lput(uaecptr a, uae_u32 v)
+static void hw_lput_raw(uaecptr a, uae_u32 v)
 {
     PROF_IO_W(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4423,6 +4434,16 @@ static void hw_lput(uaecptr a, uae_u32 v)
     stram_memcfg_snoop(a, v, 4);
     v = pistorm_stram_memcfg_bus_value(a, v, 4);   /* the chip keeps the
                                                       board's own value */
+    v = tt_hw_bus_value(a, v, 4);           /* TT: no external sync      */
+    /* TT030 registers (tt_hw.c): a long touching one as two words; the
+     * ST palette, which the TT shares, is snooped on its way to the chip */
+    if (tt_hw_owns(a, 1) || tt_hw_owns(a + 2, 1))
+    {
+        hw_wput(a, v >> 16);
+        hw_wput(a + 2, v & 0xFFFFu);
+        return;
+    }
+    tt_hw_snoop(a, v, 4);
     /* Falcon TOS: a long at $FF8604 is data then mode - as two words,
      * so the data byte reaches the 5380 register the old mode selects
      * and the mode word still goes to the real DMA chip */
@@ -4531,7 +4552,7 @@ static void hw_lput(uaecptr a, uae_u32 v)
 #endif
 }
 
-static void hw_wput(uaecptr a, uae_u32 v)
+static void hw_wput_raw(uaecptr a, uae_u32 v)
 {
     PROF_IO_W(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4543,7 +4564,15 @@ static void hw_wput(uaecptr a, uae_u32 v)
     a = hw_fold_addr(a);
     stram_memcfg_snoop(a, v, 2);   /* see hw_lput */
     v = pistorm_stram_memcfg_bus_value(a, v, 2);
+    v = tt_hw_bus_value(a, v, 2);           /* TT: no external sync       */
     falcon_tos_snoop(a, v, 2);
+    tt_hw_snoop(a, v, 2);                   /* the ST palette, on a TT    */
+    if (tt_hw_owns(a, 1)) {                 /* TT030 registers (tt_hw.c)  */
+        int st = tt_hw_write(a, v & 0xFFFFu, 2);
+        if (st >= 0)                        /* an ST mode in $FF8262: the */
+            hw_bput(0x00FF8260u, (uae_u32)st);   /* ST Shifter shows it  */
+        return;
+    }
 
     if (fpu_in_regs(a))
         return;
@@ -4652,7 +4681,7 @@ static void hw_wput(uaecptr a, uae_u32 v)
 #endif
 }
 
-static void hw_bput(uaecptr a, uae_u32 v)
+static void hw_bput_raw(uaecptr a, uae_u32 v)
 {
     PROF_IO_W(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4664,7 +4693,14 @@ static void hw_bput(uaecptr a, uae_u32 v)
     a = hw_fold_addr(a);
     stram_memcfg_snoop(a, v, 1);   /* see hw_lput */
     v = pistorm_stram_memcfg_bus_value(a, v, 1);
+    v = tt_hw_bus_value(a, v, 1);           /* TT: no external sync       */
     falcon_tos_snoop(a, v, 1);
+    if (tt_hw_owns(a, 1)) {                 /* TT030 registers (tt_hw.c)  */
+        int st = tt_hw_write(a, v & 0xFFu, 1);
+        if (st >= 0)
+            hw_bput(0x00FF8260u, (uae_u32)st);
+        return;
+    }
 
     if (fpu_in_regs(a))
         return;
@@ -4767,6 +4803,73 @@ static void hw_bput(uaecptr a, uae_u32 v)
     }
 #endif
 }
+
+/* PISTORM_IO_TRACE=<file>: every guest access to $FF8000-$FFFFFF, in
+ * Hatari's --trace io_read,io_write format ("IO read.b $ffff8e09 = $01
+ * pc=e00086"), so a run can be diffed line by line against Hatari's. The
+ * outermost access only (a long split into words logs once, as a long).
+ * Stops after PISTORM_IO_TRACE_MAX lines (default 400000). */
+static FILE *g_iot;
+static long g_iot_left = -1;
+static int g_iot_depth;
+static uae_u32 g_iot_pc;
+static inline int iot_on(void)
+{
+    if (__builtin_expect(g_iot_left == -1, 0)) {
+        const char *e = getenv("PISTORM_IO_TRACE");
+        const char *m = getenv("PISTORM_IO_TRACE_MAX");
+        g_iot_left = 0;
+        if (e && *e && (g_iot = fopen(e, "w")) != NULL) {
+            setvbuf(g_iot, NULL, _IOLBF, 0);
+            g_iot_left = (m && *m) ? strtol(m, NULL, 0) : 400000;
+            fprintf(stderr, "[IOTRACE] I/O accesses to %s (first %ld)\n", e, g_iot_left);
+        }
+    }
+    /* a bus error longjmps out of a hw_*_raw call and leaves the depth
+     * up: an access from another instruction is outermost again */
+    if (g_iot_depth && regs.instruction_pc != g_iot_pc)
+        g_iot_depth = 0;
+    return g_iot_left > 0 && g_iot_depth == 0;
+}
+static void iot_line(int w, int size, uaecptr a, uae_u32 v)
+{
+    /* identical consecutive lines fold into "N repeats of: <line>", as
+     * Hatari's trace does (a polled register would fill any cap); a
+     * long run is flushed every 100000 so a hang in a poll still shows */
+    static const char *fmt[] = { "", "$%02x", "$%04x", "", "$%08x" };
+    static char last[96];
+    static unsigned long reps;
+    char val[16], line[96];
+    snprintf(val, sizeof val, fmt[size], (unsigned)v);
+    snprintf(line, sizeof line, "IO %s.%c $%08x = %s pc=%x", w ? "write" : "read",
+             size == 1 ? 'b' : size == 2 ? 'w' : 'l',
+             (unsigned)(0xFF000000u | (a & 0x00FFFFFFu)), val,
+             (unsigned)(regs.instruction_pc & 0x00FFFFFFu));
+    if (!strcmp(line, last)) {
+        if (++reps >= 100000) { fprintf(g_iot, "%lu repeats of: %s\n", reps, last); reps = 0; }
+        return;
+    }
+    if (reps) { fprintf(g_iot, "%lu repeats of: %s\n", reps, last); reps = 0; }
+    strcpy(last, line);
+    fprintf(g_iot, "%s\n", line);
+    if (--g_iot_left == 0) { fprintf(g_iot, "IOTRACE: limit reached\n"); fclose(g_iot); g_iot = NULL; }
+}
+#define IOT_GET(n, sz) \
+static uae_u32 hw_##n(uaecptr a) \
+{ \
+    if (!iot_on()) return hw_##n##_raw(a); \
+    g_iot_pc = regs.instruction_pc; g_iot_depth++; uae_u32 v = hw_##n##_raw(a); g_iot_depth--; \
+    iot_line(0, sz, a, v); return v; \
+}
+#define IOT_PUT(n, sz) \
+static void hw_##n(uaecptr a, uae_u32 v) \
+{ \
+    if (!iot_on()) { hw_##n##_raw(a, v); return; } \
+    iot_line(1, sz, a, v & (sz == 1 ? 0xFFu : sz == 2 ? 0xFFFFu : 0xFFFFFFFFu)); \
+    g_iot_pc = regs.instruction_pc; g_iot_depth++; hw_##n##_raw(a, v); g_iot_depth--; \
+}
+IOT_GET(lget, 4) IOT_GET(wget, 2) IOT_GET(bget, 1)
+IOT_PUT(lput, 4) IOT_PUT(wput, 2) IOT_PUT(bput, 1)
 
 static int hw_check(uaecptr a, uae_u32 sz) { return 0; }
 static uae_u8 *hw_xlate(uaecptr a) { return natmem_offset + a; }
@@ -6311,6 +6414,10 @@ extern "C" void jit_mem_init(void)
 
     /* PSVIDEL (cfg `psvidel`): the Videl registers are always emulated;
      * the 0xA0000000 window needs a 32-bit bus */
+    /* `machine tt`: the TT Shifter's modes are drawn on HDMI by the PSVIDEL
+     * renderer (no Videl, no video RAM window - tt_hw.c feeds it) */
+    if (emulator_config_machine_kind() == 4 && !emulator_config_psvidel_enabled())
+        psvidel_init_tt(natmem_offset, GUEST_RESERVE);
     if (emulator_config_psvidel_enabled())
     {
         if (psvidel_init(natmem_offset, GUEST_RESERVE, !pistorm_addr24))

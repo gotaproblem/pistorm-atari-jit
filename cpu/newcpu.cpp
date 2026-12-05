@@ -5102,6 +5102,19 @@ extern "C" void pistorm_exit_state_dump(void)
 		fprintf(stderr, " %08X", m68k_areg(regs, i));
 	fprintf(stderr, "\n");
 	pistorm_dump_stack_longs("ssp", regs.s ? m68k_areg(regs, 7) : regs.isp);
+	fprintf(stderr, "[EXIT]   cacr=%08X vbr=%08X\n", (unsigned)regs.cacr, (unsigned)regs.vbr);
+	/* PISTORM_EXIT_RAMDUMP=<file>: ST-RAM ($000000-$3FFFFF) as the guest
+	 * left it, to disassemble a hang the PC alone cannot explain */
+	{
+		const char *fn = getenv("PISTORM_EXIT_RAMDUMP");
+		if (fn && *fn && natmem_offset) {
+			FILE *f = fopen(fn, "wb");
+			size_t n = f ? fwrite(natmem_offset, 1, 0x400000u, f) : 0;
+			if (f) fclose(f);
+			fprintf(stderr, "[EXIT]   ST-RAM $000000-$3FFFFF -> %s%s\n", fn,
+				n == 0x400000u ? "" : " - FAILED");
+		}
+	}
 	void pistorm_exc_ring_dump(void);
 	pistorm_exc_ring_dump();
 #if CPU_PC_RING

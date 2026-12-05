@@ -1036,8 +1036,8 @@ void sp_shifter_follow(struct sc_cfg *c, const char *sec, const char *key,
     const char *m  = sc_get(c, sec, "machine");
     int mi = (m && *m) ? se_index("machine", m) : 0;      /* absent = st */
     const char *mw = se_choice("machine", mi < 0 ? 0 : mi);
-    if (!mw || !strcasecmp(mw, "falcon"))
-        return;
+    if (!mw || !strcasecmp(mw, "falcon") || !strcasecmp(mw, "tt"))
+        return;                         /* their video is not the STE's */
     int ste = !strcasecmp(mw, "ste");
     const char *sh = sc_get(c, sec, "shifter");
     int is_ste = sh && se_index("shifter", sh) >= 0 &&
