@@ -373,8 +373,10 @@ int libxsvf_svf(struct libxsvf_host *h)
 		}
 
 		if (!strtokencmp(p, "FREQUENCY")) {
+			/* Accepts 100000, 1E5 and Quartus's 1.00E+05 (stock libxsvf
+			 * stopped at the '.' and gave a syntax error). */
 			unsigned long number = 0;
-			int exp = 0;
+			int exp = 0, frac = 0, neg = 0;
 			p += strtokenskip(p);
 			if (*p < '0' || *p > '9')
 				goto syntax_error;
@@ -382,15 +384,28 @@ int libxsvf_svf(struct libxsvf_host *h)
 				number = number*10 + (*p - '0');
 				p++;
 			}
+			if (*p == '.') {
+				p++;
+				while (*p >= '0' && *p <= '9') {
+					number = number*10 + (*p - '0');
+					frac++;
+					p++;
+				}
+			}
 			if(*p == 'E' || *p == 'e') {
 				p++;
+				if (*p == '+' || *p == '-')
+					neg = *p++ == '-';
 				while (*p >= '0' && *p <= '9') {
 					exp = exp*10 + (*p - '0');
 					p++;
 				}
-				for(i=0; i<exp; i++)
-					number *= 10;
 			}
+			exp = (neg ? -exp : exp) - frac;
+			for (i = 0; i < exp; i++)
+				number *= 10;
+			for (i = 0; i > exp; i--)
+				number /= 10;
 			while (*p == ' ') {
 				p++;
 			}
