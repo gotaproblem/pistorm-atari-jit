@@ -751,17 +751,16 @@ static void setup_gpclk ( void )
   fgets ( junk, sizeof (junk), fp );
   pclose ( fp );
 
+  /* Hz does not fit an int on a Pi 5 (2.4 GHz > 2^31): read it 64-bit */
   ptr = strchr ( junk, '=' );
-  sscanf ( (ptr + 1), "%d", &cpuf );
-  cpuf /= 1000000;
+  { long long hz = 0; if ( ptr ) sscanf ( (ptr + 1), "%lld", &hz ); cpuf = (int)(hz / 1000000); }
 
   fp = popen ( "vcgencmd measure_clock core", "r" );
   fgets ( junk, sizeof (junk), fp );
   pclose ( fp );
 
   ptr = strchr ( junk, '=' );
-  sscanf ( (ptr + 1), "%d", &coref );
-  coref /= 1000000;
+  { long long hz = 0; if ( ptr ) sscanf ( (ptr + 1), "%lld", &hz ); coref = (int)(hz / 1000000); }
 
   printf ( "[INIT] CPU clock is %d MHz\n", cpuf );
   printf ( "[INIT] CORE clock is %d MHz\n", coref );

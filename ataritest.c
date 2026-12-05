@@ -91,6 +91,7 @@ int mfpIrq = 0;
 int mfpIack = 0;
 uint32_t mfpCount = 100000;
 int cmdPoke = 0;
+int cmdVideo = 0;
 int cmdMem = 0;
 int cmdDump = 0;
 int cmdClear = 0;
@@ -205,6 +206,29 @@ int check_emulator ()
 }
 
 
+
+/* --video: is the ST's video side alive, and do I/O writes reach it?
+ * Video base and the three video counter bytes, three times (a running
+ * counter = the MMU is fetching for the Shifter), sync mode, resolution,
+ * background colour. Then the background colour is written as a WORD
+ * ($0777 white) and read back - the palette reads back on an ST. */
+static void video_check ( void )
+{
+    for ( int i = 0; i < 3; i++ )
+    {
+        printf ( "base %02X%02X00  counter %02X%02X%02X  sync $FF820A=%02X  res $FF8260=%02X  colour0 $FF8240=%04X\n",
+                 read8 ( 0xFF8201 ), read8 ( 0xFF8203 ),
+                 read8 ( 0xFF8205 ), read8 ( 0xFF8207 ), read8 ( 0xFF8209 ),
+                 read8 ( 0xFF820A ), read8 ( 0xFF8260 ), read16 ( 0xFF8240 ) );
+        usleep ( 7000 );
+    }
+    write16 ( 0xFF8240, 0x0777 );
+    printf ( "wrote colour0 $0777 (word): reads back %04X\n", read16 ( 0xFF8240 ) );
+    write8 ( 0xFF820A, 0x02 );
+    printf ( "wrote sync $02 (50 Hz): reads back %02X\n", read8 ( 0xFF820A ) );
+    fflush ( stdout );
+}
+
 int main ( int argc, char *argv[] ) 
 {
     uint32_t test_size = 2 * SIZE_KILO;
@@ -309,6 +333,9 @@ int main ( int argc, char *argv[] )
                 duration, ( ( 1.0 / (float)duration ) * testSize ) );
 
         }
+
+        if ( cmdVideo )
+            video_check ();
 
         if ( cmdPoke )
         {
@@ -2537,6 +2564,12 @@ int parser ( int argc, char **argv )
         if ( strcmp ( cmdptr, "hardware" ) == 0 )
         {
             cmdHWTEST = 1;
+            valid = 1;
+        }
+
+        if ( strcmp ( cmdptr, "video" ) == 0 )
+        {
+            cmdVideo = 1;
             valid = 1;
         }
 
