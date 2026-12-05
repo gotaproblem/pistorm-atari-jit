@@ -108,6 +108,17 @@ __attribute__((constructor)) static void rt_init(void)
         fprintf(stderr, "[RASTER] no memory for the trace - off\n");
         return;
     }
+    /* Every page touched now. calloc hands back untouched zero pages, and
+     * the first event into each new 4 KB page took a page fault in the
+     * thread that logged it - several us, every 256 events. Defender
+     * (5 Dec 2026): its 50 Hz border write measured 7-25 us instead of
+     * 0.7 in 2.7% of frames, in the trace's own bookkeeping around it. */
+    {
+        volatile uint8_t *p = (volatile uint8_t *)rt_buf;
+        const size_t n = (size_t)RT_MAX * sizeof *rt_buf;
+        for (size_t o = 0; o < n; o += 4096)
+            p[o] = 0;
+    }
     {
         const char *v = getenv("PISTORM_RASTER_VCOUNT");
         rt_vc = v && *v == '1';
