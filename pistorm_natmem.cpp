@@ -3283,6 +3283,8 @@ extern "C" void pistorm_vcr_dump(void)
     }
 }
 extern int pistorm_gov_running;             /* events.cpp */
+/* PISTORM_BEAM_MODEL_READ=0: back-dated reads stay raw - advance */
+static int pistorm_beam_model_reads = -1;
 static inline int64_t beam_ns(void)
 {
     struct timespec ts;
@@ -3297,6 +3299,8 @@ static uae_u32 beam_lo_read(uaecptr a)
     if (on < 0) {
         const char *e = getenv("PISTORM_BEAM_BACKDATE");
         on = !(e && *e == '0');
+        e = getenv("PISTORM_BEAM_MODEL_READ");
+        pistorm_beam_model_reads = !(e && *e == '0');
     }
     const int64_t t0 = beam_ns();
     const uae_u8 raw = ps_read_8(a);
@@ -3324,6 +3328,21 @@ static uae_u32 beam_lo_read(uaecptr a)
         const int adv = bc_counter_advance(tg, ts);
         if (adv >= 0) {
             v = (uae_u8)(raw - (uae_u8)adv);
+            /* raw - adv carries the error of when the bus sampled (ts):
+             * +-4 bytes, frame to frame (Defender, 4 Dec 2026: its beam
+             * lock's first read, always in line 262's left border where
+             * the counter stands at $60, was given $5E-$62; the second
+             * $6C-$78; the bottom border opened in some frames only). The
+             * counter at the guest's time is the model's value outright -
+             * the base's low byte is 0 on an ST - when it agrees with
+             * raw - adv within that error; else (an STE base low byte, a
+             * line-length trick) raw - adv stays. */
+            const int m = bc_counter_lo(tg);
+            if (m >= 0 && pistorm_beam_model_reads) {
+                const int d = (int)(int8_t)(uae_u8)(m - v);
+                if (d >= -12 && d <= 12)
+                    v = (uae_u8)m;
+            }
             last_t = t1;
             last_raw = raw;
             rt_beam_read(raw, v, (uint32_t)dur);

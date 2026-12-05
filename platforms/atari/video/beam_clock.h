@@ -71,6 +71,12 @@ int bc_de_end(uint64_t t, double *de, double *tc);
  * reload in between, or more than two lines apart */
 int bc_counter_advance(uint64_t t0, uint64_t t1);
 
+/* the low byte of the video counter's offset from the screen base at tick
+ * t by the nominal geometry, as a 68000 read at t sees it (the counter of
+ * 8 cycles before the access - Hatari, Video_CalculateAddress). -1 = no
+ * model, or t before this frame's first line */
+int bc_counter_lo(uint64_t t);
+
 /* where the real beam is at tick t: line of the frame (display enable on
  * 63..262 / 34..233, as above) and ST cycle into it. 0 = no model */
 int bc_where(uint64_t t, int *line, int *cyc);

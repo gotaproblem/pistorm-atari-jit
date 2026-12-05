@@ -505,6 +505,18 @@ static double de_cycles_to(double c, int cls)
     return d;
 }
 
+int bc_counter_lo(uint64_t t)
+{
+    double O, k;
+    int cls;
+    if (!model(t, &O, &k, &cls))
+        return -1;
+    const double c = ((double)t - O) / k - 8.0;
+    if (c < 0.0)
+        return -1;
+    return (2 * (int)floor(de_cycles_to(c, cls) / 4.0)) & 0xFF;
+}
+
 int bc_counter_advance(uint64_t t0, uint64_t t1)
 {
     double O, k;
