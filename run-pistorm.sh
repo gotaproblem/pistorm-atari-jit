@@ -59,6 +59,27 @@ if [ "$(id -u)" -ne 0 ]; then
 	keep=$(env | grep '^PISTORM_[A-Z0-9_]*=' | tr '\n' ' ')
 	exec sudo -- env $keep /bin/sh "$self" "$@"
 fi
+# ---- Pi 5 ----------------------------------------------------------------
+# One card, both boards. The bus code is built for one GPIO block: this
+# checkout's for the Pi 4 / Pi 3 (make), and a second checkout beside it,
+# ../pistorm-atari-jit-pi5, for the Pi 5's RP1 (make PIMODEL=PI5). On a
+# Pi 5 this script hands over to that one's run-pistorm.sh - same configs,
+# ROMs and disks (../configs, ~/roms, ~/dkimages). PISTORM_PI5_TREE=dir
+# points elsewhere.
+if grep -q bcm2712 /proc/device-tree/compatible 2>/dev/null; then
+	p5=${PISTORM_PI5_TREE:-$self_dir/../pistorm-atari-jit-pi5}
+	if [ "$(cd "$p5" 2>/dev/null && pwd)" != "$self_dir" ]; then
+		if [ -x "$p5/emulator" ] && [ -f "$p5/run-pistorm.sh" ]; then
+			echo "[run-pistorm] Pi 5: starting $p5/run-pistorm.sh"
+			exec /bin/sh "$p5/run-pistorm.sh" "$@"
+		fi
+		echo "[run-pistorm] this is a Pi 5, and $p5 has no Pi 5 build:"
+		echo "[run-pistorm]   git clone https://github.com/gotaproblem/pistorm-atari-jit.git $p5"
+		echo "[run-pistorm]   cd $p5 && make PIMODEL=PI5 -j2"
+		exit 1
+	fi
+fi
+
 # ---- STL ---------------------------------------------------------------
 if [ -x ./stl ] && [ "${PISTORM_STL:-1}" != "0" ]; then
 	cfg=../configs/psctrl.cfg

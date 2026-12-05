@@ -805,8 +805,49 @@ static void setup_gpclk ( void )
 }
 
 
+/* The bus code is built for one GPIO block: the BCM2711/2837 GPIO (PI4,
+ * PI3) or the Pi 5's RP1 (PI5). Run on the other board it drove nothing:
+ * Pi 4 build on a Pi 5 (5 Dec 2026), every cycle "STUCK ~50 ms", firmware
+ * rev read as garbage, a black screen. Say so and stop instead. The
+ * board's own name, from the device tree (bcm2712 = Pi 5). */
+static int ps_board_is_pi5 ( void )
+{
+  char buf [256];
+  int fd = open ( "/proc/device-tree/compatible", O_RDONLY );
+  if ( fd < 0 )
+    return -1;
+  ssize_t n = read ( fd, buf, sizeof buf - 1 );
+  close ( fd );
+  if ( n <= 0 )
+    return -1;
+  for ( ssize_t i = 0; i < n; i++ )
+    if ( buf [i] == 0 )
+      buf [i] = ' ';
+  buf [n] = 0;
+  return strstr ( buf, "bcm2712" ) != NULL;
+}
+
 void ps_setup_protocol ( void ) 
 {
+  {
+    const int pi5 = ps_board_is_pi5 ();
+#ifdef PI5
+    if ( pi5 == 0 )
+    {
+      fprintf ( stderr, "[GPIO] this is the Pi 5 build (PIMODEL=PI5) but the board is not a Pi 5 - "
+                        "run the Pi 4 build (~/pistorm-atari-jit; run-pistorm.sh picks it)\n" );
+      exit ( 1 );
+    }
+#else
+    if ( pi5 == 1 )
+    {
+      fprintf ( stderr, "[GPIO] this build is for the Pi 4 / Pi 3 GPIO but the board is a Pi 5 "
+                        "(RP1) - build ~/pistorm-atari-jit-pi5 with make PIMODEL=PI5 "
+                        "(run-pistorm.sh starts it on a Pi 5)\n" );
+      exit ( 1 );
+    }
+#endif
+  }
   create_dev_mem_mapping ();
   setup_gpclk ();
 

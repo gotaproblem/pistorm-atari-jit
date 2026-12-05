@@ -345,6 +345,25 @@ make -C pistorm-atari-jit PIMODEL=PI5      # Pi 5 - its GPIO is the RP1 chip, a 
 The build stops early with a list of any missing `-dev` packages rather than
 burying you in compiler errors.
 
+#### One SD card for a Pi 4 and a Pi 5
+
+The two builds cannot share a binary - the bus code is compiled for one GPIO
+block - but they can share a card. Keep the Pi 4 build where it is and put a
+second checkout, built for the Pi 5, beside it:
+
+```bash
+git clone https://github.com/gotaproblem/pistorm-atari-jit.git ~/pistorm-atari-jit-pi5
+make -C ~/pistorm-atari-jit-pi5 PIMODEL=PI5 -j2
+```
+
+`pistorm.service` still starts `~/pistorm-atari-jit/run-pistorm.sh`; on a Pi 5
+that script hands over to `~/pistorm-atari-jit-pi5/run-pistorm.sh`
+(`PISTORM_PI5_TREE=dir` for another place). Both use the same `configs/`,
+ROMs and disk images. Keep the two checkouts on the same commit. A build run
+on the wrong board stops at start-up and says which one it needs, instead of
+driving a bus it cannot reach. The `[pi4]` / `[pi5]` sections of `config.txt`
+already pick each board's kernel (the tickless kernel is Pi 4 only).
+
 ### Auto-start on boot (systemd)
 
 Installs `/etc/systemd/system/pistorm.service`, which launches the emulator on
