@@ -63,7 +63,9 @@
 #define PIN_TDO 25
 #define PIN_TCK 26
 #define PIN_TDI 27
-#define HALF_NS 2000L
+/* TCK half period: 2 us (about 250 kHz) unless the SVF asks for slower */
+#define HALF_NS_MIN 2000L
+static long half_ns = HALF_NS_MIN;
 
 static int is_rp1;
 
@@ -161,7 +163,7 @@ static void io_setup(void)
 		pin_fsel_bcm(PIN_TCK, 1);
 		pin_fsel_bcm(PIN_TDI, 1);
 	}
-	wait_ns(HALF_NS);
+	wait_ns(half_ns);
 }
 
 static void io_shutdown(void)
@@ -191,9 +193,9 @@ static void io_tdi(int val)
 
 static void io_tck(int val)
 {
-	wait_ns(HALF_NS);
+	wait_ns(half_ns);
 	set_pin(PIN_TCK, val);
-	wait_ns(HALF_NS);
+	wait_ns(half_ns);
 }
 
 static void io_sck(int val)
@@ -341,7 +343,10 @@ static void h_set_trst(struct libxsvf_host *h, int v)
 
 static int h_set_frequency(struct libxsvf_host *h, int v)
 {
-	fprintf(stderr, "WARNING: Setting JTAG clock frequency to %d ignored!\n", v);
+	/* FREQUENCY is the fastest TCK the file allows */
+	long ns = v > 0 ? 500000000L / v : HALF_NS_MIN;
+	half_ns = ns > HALF_NS_MIN ? ns : HALF_NS_MIN;
+	fprintf(stderr, "JTAG clock %ld kHz (SVF FREQUENCY %d Hz)\n", 500000L / half_ns, v);
 	return 0;
 }
 
