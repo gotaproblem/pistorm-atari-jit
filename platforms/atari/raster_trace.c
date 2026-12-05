@@ -357,16 +357,6 @@ void rt_vcount_slow(uint32_t raw, uint32_t given, uint32_t dur_ns)
     e->c = dur_ns;
 }
 
-void rt_acia_rescue_slow(int trigger, int deferred)
-{
-    rt_ev_t *q = rt_slot();
-    q->t = rt_ticks();
-    q->kind = 'A';
-    q->a = (uint8_t)trigger;
-    q->v = (uint16_t)deferred;
-    q->c = 0;
-}
-
 void rt_beam_where_slow(int what, uint64_t tg, uint64_t ts)
 {
     int l0, c0, l1, c1;
@@ -481,9 +471,6 @@ void rt_dump(void)
             "#   S 0A|60 value pre_ns bus_ns (guest write to $FF820A / $FF8260, after the bus write)\n"
             "#   K guest_clocks pc           (follows I 6, V and S: the guest's 8 MHz clock count\n"
             "#                               (low 32 bits) and pc at that event)\n"
-               "#   A rescue trigger [deferred] (ipl_task's keyboard ACIA rescue: a bus hand-off,\n"
-               "#                               an IPI to the CPU thread's core; 1 latch, 2 host call,\n"
-               "#                               3 masked line)\n"
                "#   Y guest line cyc, bus line cyc (follows a back-dated V: the beam model\n"
                "#                               at the guest's time and at the bus read)\n"
                "#   Q line cyc -> line cyc     (follows S: the real beam, by the beam model,\n"
@@ -528,8 +515,6 @@ void rt_dump(void)
             fprintf(f, "%.1f S %02X %02X %.0f %.0f\n", us, e->a, e->v & 0xFFu,
                     (double)(e->c & 0xFFFFu) * 1e9 / (double)rt_hz(),
                     (double)(e->c >> 16) * 1e9 / (double)rt_hz());
-        else if (e->kind == 'A')
-            fprintf(f, "%.1f A rescue %u%s\n", us, e->a, e->v ? " deferred (beam handler)" : "");
         else if (e->kind == 'Y')
             fprintf(f, e->a ? "%.1f Y irq line %u cyc %u, now line %u cyc %u\n"
                             : "%.1f Y guest line %u cyc %u, bus line %u cyc %u\n", us, e->v,

@@ -32,15 +32,6 @@ static inline void rt_beam_where(int what, uint64_t tg, uint64_t ts)
     if (__builtin_expect(rt_on, 0))
         rt_beam_where_slow(what, tg, ts);
 }
-/* 'A': ipl_task's keyboard ACIA rescue (a bus hand-off, an IPI to the
- * CPU thread's core): trigger 1 pending latch, 2 host call, 3 masked
- * line; deferred = 1 when it was put off for a beam-timed handler */
-void rt_acia_rescue_slow(int trigger, int deferred);
-static inline void rt_acia_rescue(int trigger, int deferred)
-{
-    if (__builtin_expect(rt_on, 0))
-        rt_acia_rescue_slow(trigger, deferred);
-}
 void rt_irq_vector_slow(unsigned vec);
 void rt_ipl_slow(int level);
 void rt_gov_slow(int64_t ns, int skipped);
