@@ -123,6 +123,7 @@ bool tt_ram_available;
 
 /* FDD setup */
 extern "C" void *fdd_vbl_thread(void *arg);
+extern "C" int pistorm_gov_beam_busy(void);   /* cpu/events.cpp: a beam-timed handler is running */
 extern "C" void fdd_vbl(void);
 
 /* JIT statistics dump (C++ linkage, jit/arm/compemu_support_arm.cpp) */
@@ -1385,6 +1386,21 @@ static void *ipl_task(void *)
    * 250 us is still safe: a byte is taken within 250 us of the trigger,
    * and the next cannot complete for 1.28 ms. */
   const uint64_t acia_poll_ticks   = psctrl_cntfrq / 4000u;       /* 250 us */
+  /* ...but not while a BEAM-TIMED HANDLER runs (cpu/events.cpp), for up
+   * to 1 ms: the hand-off's IPI stops the CPU thread for several us, and
+   * inside a beam-locked border routine that moves its next register
+   * write. Defender, 5 Dec 2026: Timer C pending behind its level-6
+   * Timer B handlers held the line at 6, the masked-line trigger fired
+   * every 250 us, and in ~2% of frames one landed between its 60 Hz and
+   * 50 Hz writes - 8 us late, bottom border shut, the landscape cut at
+   * line 200. A byte is still taken within 1.25 ms of the trigger, inside
+   * one ACIA character (1.28 ms). PISTORM_ACIA_RESCUE_BEAM=1: as before. */
+  const uint64_t acia_beam_max_ticks = psctrl_cntfrq / 1000u;     /* 1 ms   */
+  int acia_beam_defer;
+  {
+    const char *e = getenv("PISTORM_ACIA_RESCUE_BEAM");
+    acia_beam_defer = !(e && *e == '1');
+  }
   uint64_t l6_since = 0;                /* confirmed line entered 6    */
   /* THIRD TRIGGER: the CPU thread inside one host call for 250 us. A
    * byte arriving while the guest is already INSIDE its keyboard
@@ -1481,8 +1497,18 @@ static void *ipl_task(void *)
         if (pend == 6 && kn - kick_latch_tick > acia_rescue_ticks &&
             kn - acia_polled >= acia_poll_ticks)
         {
-          acia_polled = kn;
-          (void)ps_acia_kbd_rescue();
+          /* due since the later of: the latch's 250 us, the rate limit */
+          const uint64_t due = (kick_latch_tick + acia_rescue_ticks > acia_polled + acia_poll_ticks)
+                             ? kick_latch_tick + acia_rescue_ticks : acia_polled + acia_poll_ticks;
+          if (acia_beam_defer && pistorm_gov_beam_busy() &&
+              kn - due < acia_beam_max_ticks)
+            rt_acia_rescue(1, 1);
+          else
+          {
+            acia_polled = kn;
+            rt_acia_rescue(1, 0);
+            (void)ps_acia_kbd_rescue();
+          }
         }
       }
       if (kick_armed && tl_on == 1 && stall_ticks &&
@@ -1552,6 +1578,7 @@ static void *ipl_task(void *)
               cn - acia_polled >= acia_poll_ticks)
           {
             acia_polled = cn;
+            rt_acia_rescue(2, 0);
             if (ps_acia_kbd_rescue())
               pistorm_ipl_rescue_incall++;
           }
@@ -1905,9 +1932,28 @@ static void *ipl_task(void *)
       else if (ln - l6_since > acia_rescue_ticks &&
                ln - acia_polled >= acia_poll_ticks)
       {
-        acia_polled = ln;
-        if (ps_acia_kbd_rescue() && g_irq_mask >= 6)
-          pistorm_ipl_rescue_masked++;
+        /* due since the later of: the line's 250 us, the rate limit */
+        const uint64_t due = (l6_since + acia_rescue_ticks > acia_polled + acia_poll_ticks)
+                           ? l6_since + acia_rescue_ticks : acia_polled + acia_poll_ticks;
+        if (acia_beam_defer && pistorm_gov_beam_busy() &&
+            ln - due < acia_beam_max_ticks)
+        {
+          /* put off: a beam-timed handler is running (see above) - but
+           * only once per 250 us, so the trace is not flooded */
+          static uint64_t said;
+          if (ln - said >= acia_poll_ticks)
+          {
+            said = ln;
+            rt_acia_rescue(3, 1);
+          }
+        }
+        else
+        {
+          acia_polled = ln;
+          rt_acia_rescue(3, 0);
+          if (ps_acia_kbd_rescue() && g_irq_mask >= 6)
+            pistorm_ipl_rescue_masked++;
+        }
       }
     }
     else

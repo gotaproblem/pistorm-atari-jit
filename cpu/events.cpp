@@ -635,6 +635,10 @@ extern "C" void pistorm_gov_rte(uint32_t sp)
 	}
 }
 extern "C" int pistorm_gov_beam_live(void) { return beam_live(); }   /* newcpu.cpp timeline */
+/* emulator.c ipl_task (another thread): a beam-timed handler is running -
+ * a plain read of the flag, no state change (beam_live() is the CPU
+ * thread's) */
+extern "C" int pistorm_gov_beam_busy(void) { return __atomic_load_n(&gov_beam_handler, __ATOMIC_RELAXED); }
 unsigned long  pistorm_gov_beam_n, pistorm_gov_beam_rej, pistorm_gov_beam_back;   /* [GOV] report */
 unsigned long  pistorm_gov_beam_nomodel;
 /* cpu/newcpu.cpp: guest clock at the start of do_interrupt */
