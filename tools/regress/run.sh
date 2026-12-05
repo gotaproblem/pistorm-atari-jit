@@ -3,6 +3,8 @@
 #
 #   tools/regress/run.sh                 everything (suite.txt, then tests.txt)
 #   tools/regress/run.sh core-206 sndh44 just these (names from either file)
+#   REGRESS_GAMES=1 tools/regress/run.sh everything AND the games (games.txt)
+#   tools/regress/run.sh games            the games only
 #   nohup tools/regress/run.sh >/dev/null 2>&1 &     and walk away
 #
 # Run from inside the repo after `make`, as the normal user: only the
@@ -129,6 +131,7 @@ timeline_report() {
 # ---------------------------------------------------------------- suite.txt
 run_suite() {
 	local name rom progs drives extra secs what
+	local RUN_ENVS=(${REGRESS_ENV:-})	# e.g. REGRESS_ENV=PISTORM_WRBEHIND=1
 	while IFS='|' read -r name rom progs drives extra secs what; do
 		name=$(echo $name); rom=$(echo $rom); drives=$(echo $drives)
 		secs=$(echo $secs); extra=$(echo "$extra" | sed 's/^ *//; s/ *$//')
@@ -249,7 +252,22 @@ host_checks() {
 			else
 				local dif; dif=$(awk -v t="$st" -v h="$sh" -v n="$n" 'BEGIN { printf "%.2f", (t - h) / n }')
 				metric "$name" vbl_per_s_vs_sync "$dif"
-				if awk -v d="$dif" 'BEGIN { exit !(d >= -0.5 && d <= 0.5) }'; then
+				# and no single second over the sync rate: a guest never gets
+				# more VBLs than the Shifter makes (Bad Apple at 60 Hz must
+				# never read 61 or 70 - Steve, 13 Nov). The stats line is
+				# per real second since then, so +1 is rounding only.
+				local over; over=$(awk '
+					/^\[ipl\]   vbl: taken=/ { sub(/.*taken=/, ""); t = $0 + 0; have = 1; next }
+					/^\[ipl\]   shifter:/ && have {
+						have = 0
+						if (!match($0, /guest=[0-9.]+/)) next
+						h = substr($0, RSTART + 6, RLENGTH - 6) + 0
+						if (++k > 15 && t > int(h + 1)) n++ }
+					END { print n + 0 }' "$log")
+				metric "$name" vbl_over_rate "$over"
+				if [ "$over" != 0 ]; then
+					record "$name" vbl FAIL "$over seconds with more VBLs taken than the sync rate ($st for $sh in $n s; per-second $lo..$hi)"
+				elif awk -v d="$dif" 'BEGIN { exit !(d >= -0.5 && d <= 0.5) }'; then
 					record "$name" vbl PASS "$st VBLs taken for $sh at the sync rate in $n s ($dif/s; per-second $lo..$hi)"
 				else
 					record "$name" vbl FAIL "$st VBLs taken for $sh at the sync rate in $n s ($dif/s; per-second $lo..$hi)"
@@ -330,6 +348,11 @@ make_start_floppy() {
 		esac
 	done
 	python3 "$here/mkimg.py" hdboot "$fl" "${args[@]}" &&
+	# the boot disk goes on IDE 0, and the IDE model refuses an image
+	# under 4 MB (idedriver.c ide_attach_hdf: "Image must be > 4 MB") -
+	# 720K alone left no master, EmuTOS saw no IDE, and only A: and B:
+	# were on the desktop. The partition stays 720K; the rest is unused.
+	truncate -s 8M "$fl" &&
 	python3 "$here/mkimg.py" st "${fl%.img}.st" "${args[@]}"
 }
 
@@ -364,12 +387,14 @@ run_tests() {
 			make_start_floppy "$fl" "$start" > /dev/null ||
 				{ record "$name" setup FAIL "boot disk: $start"; continue; }
 		fi
-		# With a start, the boot disk goes on ACSI ID 0 (C:) and in A:, the
-		# image on ID 1 (D:) - ACSI drives come before IDE - and the
-		# section's own hdd/acsi images and fdd lines are dropped. A real ACSI device
-		# on another ID stays on the bus (per-ID passthrough) and lands
-		# after D:. Without a start the image replaces the section's hdd
-		# lines.
+		# With a start, the boot disk goes on IDE 0 (C:) and in A:, the
+		# image on IDE 1 (D:), ACSI off, and the section's own hdd/acsi
+		# images and fdd lines are dropped. IDE, not ACSI: the [regression]
+		# machine is set up on IDE (17 Nov 2026: Bad Apple played its sound
+		# right from IDE images, and slow - 2-4 repeated chunks a second,
+		# 55 VBLs a second at 60 Hz - from the same build on ACSI). ACSI
+		# keeps its own boots (drives, ide-acsi). Without a start the image
+		# replaces the section's hdd lines.
 		psctrl_paths > "$cfg"
 		# a key set in extra replaces the section's line(s) for it
 		local xkeys=""
@@ -379,11 +404,11 @@ run_tests() {
 			!on { next }
 			NF && index(xk, " " $1 " ") { next }
 			keep != "-" && $1 == "hdd" { next }
-			fl != "" && $1 ~ /^(fdd|acsi|acsi_order)$/ { next }
+			fl != "" && $1 ~ /^(fdd|acsi|acsi_order|ide|hdd)$/ { next }
 			{ print }' "$cfg_src" >> "$cfg"
 		if [ -n "$fl" ]; then
-			printf 'fdd A:%s\nacsi enabled\nacsi 0:%s\n' "${fl%.img}.st" "$fl" >> "$cfg"
-			[ "$image" = "-" ] || echo "acsi 1:$image" >> "$cfg"
+			printf 'fdd A:%s\nacsi disabled\nide enabled\nhdd 0:%s\n' "${fl%.img}.st" "$fl" >> "$cfg"
+			[ "$image" = "-" ] || echo "hdd 1:$image" >> "$cfg"
 		else
 			[ "$image" = "-" ] || echo "hdd $image" >> "$cfg"
 		fi
@@ -412,8 +437,175 @@ run_tests() {
 	done < <(grep -v '^[[:space:]]*#' "$here/tests.txt" | grep '|')
 }
 
+# ---------------------------------------------------------------- games.txt
+# OPTIONAL (REGRESS_GAMES=1 with the full run, or `run.sh games`, or a
+# game's own name): every game image boots from A: on the psctrl.cfg
+# section its games.txt row names ([regression]), with the section's
+# drives dropped, the row's rom, and the row's extra keys replacing the
+# section's lines for them. Nothing presses keys, so a game
+# that waits on its title screen ends "static". From the emulator's
+# once-a-second reports (PISTORM_IPL_STATS: "vbl: taken=" and "screen:",
+# a hash of the 32000 bytes at the screen base plus the guest pc) over the
+# last 10 s of the run:
+#   running  the screen kept changing                     PASS
+#   static   screen unchanged, the game's own code runs   PASS (title/menu?)
+#   tos      screen unchanged and the pc in TOS 8+ of 10 s: back at the
+#            desktop, bombs, or the disk never booted     FAIL
+#   hung     no VBL taken at all (interrupts dead)        FAIL
+#   crash    emulator crash/halt/early exit               FAIL
+# Each game also leaves a `state` measurement (2 running, 1 static, 0 a
+# failure), so running -> static between two runs shows in the summary.
+# Results: games.csv and games.html beside summary.txt.
+game_rows() {                     # games.txt -> name|section|rom|image|secs|extra, scans expanded
+	local a sec b c d x
+	while IFS='|' read -r a sec b c d x; do
+		a=$(echo $a); sec=$(echo $sec); b=$(echo $b); d=$(echo $d)
+		c=$(echo "$c" | sed 's/^ *//; s/ *$//'); x=$(echo "$x" | sed 's/^ *//; s/ *$//')
+		[ -z "$x" ] && x=-
+		if [ "$a" = scan ]; then
+			[ -d "$c" ] || { echo "games: SKIP scan - $c not found" >&2; continue; }
+			local img tag=${b%%.rom}; tag=${tag#tos}; tag=${tag%%[a-z]*}
+			for img in "$c"/*.st "$c"/*.msa "$c"/*.ST "$c"/*.MSA; do
+				[ -f "$img" ] || continue
+				# a set's later disks are not games of their own: only
+				# "(Disk 1 of N)" is booted (TOSEC naming)
+				case "$(basename "$img")" in
+				*"(Disk "[2-9]" of "*|*"(Disk "[1-9][0-9]" of "*) continue ;;
+				esac
+				local n; n=$(basename "$img" | sed 's/\.[^.]*$//; s/([^)]*)//g; s/\[[^]]*\]//g; s/[^A-Za-z0-9]\+/_/g; s/^_//; s/_$//' | cut -c1-28)
+				echo "g$tag-$n|$sec|$b|$(realpath "$img")|$d|$x"
+			done
+		else
+			echo "$a|$sec|$b|$(realpath "$c" 2>/dev/null || echo "$c")|$d|$x"
+		fi
+	done < <(grep -v '^[[:space:]]*#' "$here/games.txt" | grep '|')
+}
+want_game() {                     # REGRESS_GAMES=1, `games`, or this game's name
+	[ "${REGRESS_GAMES:-0}" = 1 ] && [ ${#names[@]} -eq 0 ] && return 0
+	local n
+	for n in "${names[@]}"; do [ "$n" = games ] || [ "$n" = "$1" ] && return 0; done
+	return 1
+}
+run_games() {
+	local name section rom image secs extra
+	local RUN_ENVS=(PISTORM_IPL_STATS=1 ${REGRESS_ENV:-})
+	[ -f "$here/games.txt" ] || return 0
+	: > "$out/.games"
+	while IFS='|' read -r name section rom image secs extra; do
+		want_game "$name" || continue
+		[ -n "${REGRESS_TAG:-}" ] && name="$name-$REGRESS_TAG"
+		if [ ! -f "$image" ]; then
+			echo "$name: SKIP - $image not found"; continue
+		fi
+		local cfg="$out/$name.cfg" log="$out/$name.log"
+		# Boot a scratch COPY: games write to their own disk while they
+		# boot (Arkanoid II and Black Tiger rewrote sector 0 within 4 s on
+		# 13 Nov 2026), and the regression must never change the user's
+		# images. The copy is compared afterwards and a write is reported.
+		local disk="$out/.disk.${image##*.}" sum0 sum1 wrote=""
+		cp -f "$image" "$disk" || { echo "$name: SKIP - cannot copy $image"; continue; }
+		sum0=$(md5sum < "$disk")
+		if ! grep -q "^\[$section\]" "$cfg_src"; then
+			echo "$name: SKIP - no [$section] in $cfg_src"; rm -f "$disk"; continue
+		fi
+		# The machine is the [section] of psctrl.cfg, as for tests.txt, with
+		# its drives dropped (the game boots alone from A:), its rom line
+		# replaced by the row's, and each key set in the row's extra
+		# column (`;`-separated) replacing the section's line(s) for it.
+		local xkeys=""
+		[ "$extra" = "-" ] || xkeys=$(echo "$extra" | tr ';' '\n' | awk '{ printf " %s ", $1 }')
+		{
+			psctrl_paths
+			awk -v s="[$section]" -v xk="$xkeys" '
+				/^\[/ { on = ($0 == s); next }
+				!on { next }
+				NF && index(xk, " " $1 " ") { next }
+				$1 ~ /^(rom|hdd|hdd_order|acsi|acsi_order|fdd|hostfs|ide)$/ { next }
+				{ print }' "$cfg_src"
+			echo "rom $rom"
+			echo "ide disabled"
+			echo "acsi disabled"
+			echo "fdd A:$disk"
+			[ "$extra" = "-" ] || echo "$extra" | tr ';' '\n' | sed 's/^ *//'
+		} > "$cfg"
+		echo "$name: running ${secs}s on $commit ..."
+		run_emulator "$cfg" "$secs" "$log" 0
+		local rc=$? why state detail
+		sum1=$(md5sum < "$disk"); rm -f "$disk"
+		[ "$sum0" != "$sum1" ] && wrote=" (the game wrote to its disk - a copy was booted, the image is untouched)"
+		why=$(crash_reason "$log")
+		[ -z "$why" ] && [ $rc -ne 124 ] && why="emulator exited early (rc=$rc)"
+		# the last 10 seconds' reports
+		read -r nv vbl0 nscr ncrc inrom lastpc <<<"$(awk '
+			/^\[ipl\]   vbl: taken=/ { sub(/.*taken=/, ""); v[++nv] = $0 + 0; next }
+			/^\[ipl\]   screen: / {
+				c = $4; sub(/crc=/, "", c); p = $5; sub(/pc=/, "", p)
+				s[++ns] = c; q[ns] = p }
+			END {
+				z = 0; for (i = nv - 9; i <= nv; i++) if (i > 0 && v[i] == 0) z++
+				k = 0; d = 0; r = 0
+				for (i = ns - 9; i <= ns; i++) {
+					if (i < 1) continue
+					k++; if (!(s[i] in seen)) { seen[s[i]] = 1; d++ }
+					# 6 upper-case hex digits: compare as strings (mawk has no strtonum)
+					if ((q[i] >= "E00000" && q[i] < "F00000") || q[i] >= "FC0000") r++
+				}
+				print (nv < 10 ? nv : 10), z, k, d, r, (ns ? q[ns] : "-") }' "$log")"
+		if [ -n "$why" ]; then
+			state=crash; detail="$why"
+		elif [ "${nscr:-0}" -lt 5 ]; then
+			state=crash; detail="under 5 s of screen reports - did it run? (rc=$rc)"
+		elif [ "$nv" -gt 0 ] && [ "$vbl0" = "$nv" ]; then
+			state=hung; detail="no VBL taken in the last $nv s (pc $lastpc)"
+		elif [ "$ncrc" -gt 1 ]; then
+			state=running; detail="$ncrc different screens in the last $nscr s"
+		elif [ "$inrom" -ge 8 ]; then
+			state=tos; detail="static screen, pc in TOS $inrom of $nscr s (pc $lastpc): desktop, bombs or not booted"
+		else
+			state=static; detail="static screen, the game's code running (pc $lastpc) - waiting for input?"
+		fi
+		detail="$detail$wrote"
+		case "$state" in
+		running) record "$name" game PASS "$detail"; metric "$name" state 2 ;;
+		static)  record "$name" game PASS "$detail"; metric "$name" state 1 ;;
+		*)       record "$name" game FAIL "$state: $detail"; metric "$name" state 0 ;;
+		esac
+		echo "$name|$rom|$(basename "$image")|$state|$detail" >> "$out/.games"
+	done < <(game_rows)
+	# the table: games.csv and games.html, with the previous run's state
+	[ -s "$out/.games" ] || { rm -f "$out/.games"; return 0; }
+	{
+		echo "game,rom,image,state,previous,detail"
+		while IFS='|' read -r n r i st de; do
+			pv=$(grep -F "  $n  state  " "$here/metrics.txt" | grep -vF "$stamp  $commit" | tail -1 | awk '{print $6}')
+			case "$pv" in 2) pv=running ;; 1) pv=static ;; 0) pv=failed ;; *) pv="" ;; esac
+			printf '"%s","%s","%s","%s","%s","%s"\n' "$n" "$r" "${i//\"/\'}" "$st" "$pv" "${de//\"/\'}"
+		done < "$out/.games"
+	} > "$out/games.csv"
+	python3 - "$out/games.csv" "$out/games.html" "$commit" "$stamp" <<'PY'
+import csv, html, sys
+rows = list(csv.DictReader(open(sys.argv[1])))
+col = {"running": "#d4f4d4", "static": "#eef0c8", "tos": "#f8d0d0", "hung": "#f8d0d0", "crash": "#f8d0d0"}
+cnt = {}
+for r in rows: cnt[r["state"]] = cnt.get(r["state"], 0) + 1
+o = ["<!DOCTYPE html><html><head><meta charset='utf-8'><title>Games %s</title>" % html.escape(sys.argv[3]),
+     "<style>body{font:14px sans-serif;margin:2em}table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:3px 8px;text-align:left}th{background:#eee}</style></head><body>",
+     "<h2>Games run %s on %s</h2><p>%s</p><table><tr><th>game</th><th>TOS</th><th>state</th><th>previous</th><th>detail</th><th>image</th></tr>"
+     % (html.escape(sys.argv[4]), html.escape(sys.argv[3]), ", ".join("%s %d" % (k, v) for k, v in sorted(cnt.items())))]
+for r in rows:
+    ch = r["previous"] and r["previous"] != r["state"] and not (r["previous"] == "failed" and r["state"] in ("tos", "hung", "crash"))
+    o.append("<tr><td>%s</td><td>%s</td><td style='background:%s'>%s</td><td%s>%s</td><td>%s</td><td>%s</td></tr>" % (
+        html.escape(r["game"]), html.escape(r["rom"]), col.get(r["state"], "#fff"), r["state"],
+        " style='font-weight:bold'" if ch else "", html.escape(r["previous"]), html.escape(r["detail"]), html.escape(r["image"])))
+o.append("</table></body></html>")
+open(sys.argv[2], "w").write("\n".join(o))
+PY
+	rm -f "$out/.games"
+}
+
 run_suite
 run_tests
+run_games
 
 # ---------------------------------------------------------------- summary
 # The previous result of each check (history.txt, before this run) tells

@@ -8,8 +8,9 @@
 #   [psctrl]   the setup page's own keys - never a machine
 #   [gem]      the plain GEM machine (TOS/EmuTOS desktop, ST video)
 #   [apj-os]   the APJ-OS machine (FreeMiNT + XaAES + fVDI, ET4000 on HDMI)
-#   [native]   the real machine - written by the emulator at its first
-#              start from what the board answers (doc/PSCTRL-CFG.md)
+#   [my-machine]  "My Machine": the real machine on the metal engine -
+#              written by STL at its first start from what the board
+#              answers (doc/PSCTRL-CFG.md)
 #
 # The emulator loads ONE build, whichever the setup page picked (or the
 # `boot` key below). Each build is complete on its own: nothing is
@@ -115,3 +116,16 @@ network_netmask 255.255.255.0
 #hdd 0:games.img
 #acsi disabled
 #network disabled
+
+# stboxmetal: an ST in the Pi driving the real Shifter, YM and IKBD - for
+# games and demos, no per-game timing tweaks (doc/STBOX-METAL.md). The
+# first start measures this Pi's calibration (15 s) into stboxmetal.cal.
+# Uncomment to have it on the setup page.
+#[metal]
+#engine metal
+#machine st
+#rom tos206uk.rom
+#fastboot
+#ide enabled
+#hdd 0:games.img
+#acsi disabled

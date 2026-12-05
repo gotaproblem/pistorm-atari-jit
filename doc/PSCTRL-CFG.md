@@ -3,10 +3,11 @@
 The PiSTorm has one configuration file, `configs/psctrl.cfg`, next to the
 emulator's directory (`../configs/psctrl.cfg` from where the binary
 runs). `install-full.sh` puts it there from `configs/psctrl.cfg.default`
-and never overwrites yours. The pre-boot setup page reads and writes it,
-and so does `PSCTRL.ACC` inside APJ-OS; every key below is also a tick box
-or a field on the page, so you need not edit the file by hand - but it
-is plain text, and this is what is in it.
+and never overwrites yours. STL's settings window ([STL.md](STL.md)) reads
+and writes it, as do the pre-boot setup page (`PISTORM_STL=0`) and
+`PSCTRL.ACC` inside APJ-OS; every key below is also a field there, so you
+need not edit the file by hand - but it is plain text, and this is what is
+in it.
 
 `PSCTRL-DESIGN.md` describes the page itself. `master.cfg`, `atari.cfg`,
 `apj-os.cfg` and `autoboot.cfg` were the old one-machine files; the keys
@@ -53,34 +54,34 @@ cpu 68040
 * A build whose name starts with `apj` gets the APJ-OS-only keys on the
   page (`stbox_*`); the others get the GEM-only ones (`monitor`,
   `shifter`, `cpu_compatible`). The emulator accepts any key in any build.
-* Up to 8 builds are listed.
+* Up to 16 builds are listed.
 
-### `[native]` - the real machine, written for you
+### `[my-machine]` - "My Machine": the real machine, written for you
 
-The first time the emulator starts with a psctrl.cfg that has builds but
-no `[native]` section, it asks the board what it is (68k halted, nothing
-loaded yet) and adds one:
+The first time STL (or the emulator) starts with a psctrl.cfg that has
+builds but no `[my-machine]` section, it asks the board what it is (68k
+halted, nothing loaded yet) and adds a metal build for it, shown on the
+STL desktop as *My Machine*:
 
 ```
-[native]
-cpu 68000
-machine ste            st / ste / megast, from the chips that answer
-stram_size 4M          bank 0 + bank 1, from the DRAM probe
-shifter ste            $FF8901 (STE DMA sound) answered
-blitter real           $FF8A00 answered; `blitter disabled` otherwise
+[my-machine]
+engine metal           stboxmetal: the real machine's own chips
+cpu 68000              as the settings page sets a metal build
+jit_power 0
 rom native-tos.rom     the machine's own TOS, copied from the real ROM
 ```
 
-The ROM copy is byte-exact and lands under `rom_path` as
-`native-tos.rom` (TOS 1.x 192K from `$FC0000`, TOS 2.x 256K / 3.x 512K
-from `$E00000`). Everything probed is printed on the console as
-`[NATIVE] ...`. The same start sets `[psctrl] boot native`, so the
-real machine is the default and boots first; the page's choice then
-takes over as usual. An existing `[native]` is never touched, so edits to it
-on the page stick; delete the section and it is written again at the
-next start. A Mega STE comes out as `ste`. Nothing in the block is
-emulated: the blitter is the real chip through the CPLD's bus arbitration. `PISTORM_NATIVE_PROBE=0`
-skips the whole thing.
+There are no `machine`, `stram_size` or `blitter` lines: a metal build
+takes the machine (ST / Mega ST / STE), its RAM and its chips from the
+board every time it starts. The ROM copy is byte-exact and lands under
+`rom_path` as `native-tos.rom` (TOS 1.x 192K from `$FC0000`, TOS 2.x
+256K / 3.x 512K from `$E00000`). Everything probed is printed on the
+console as `[NATIVE] ...`. The same start sets `[psctrl] boot my-machine`.
+An existing `[my-machine]` is never touched, so edits to it stick; delete
+(or rename) the section and it is written again at the next start - not
+when the file already has 16 builds. A `[native]` section (what earlier
+versions wrote) counts as *My Machine*: nothing is added beside it, and it
+shows as *My Machine* too. `PISTORM_NATIVE_PROBE=0` skips the whole thing.
 
 ## `[psctrl]` - the page
 
@@ -108,15 +109,42 @@ image picker lists.
 | `jit_cache` | size, default 8192 (KB) | the translation cache. 16384 for big applications (APJ-OS ships with it). Means nothing with the JIT off: the setup page removes it when `jit_power` is unticked or set to 0 |
 | `mmu` | boolean | full MMU emulation, model from the `cpu` line (68030/040/060). Needed by guests that program real translation tables: Basilisk II, MagiCMac, MiNT memory protection. Interpreter only - forces the JIT off, expect half interpreter speed. A 68000/010/020 has no MMU and the key is ignored with a warning. Env: `PISTORM_MMU=1/0` overrides, `PISTORM_MMU_DEBUG=1` traces |
 | `cpu_compatible` | boolean | the prefetch-accurate 68000 core, whose bus-error frames carry the exact faulting PC and access address. For software that virtualises hardware through bus-error traps (Spectre GCR's Mac world-switch). Only honoured with `cpu 68000` and the JIT off. The setup page sets `jit_power 0` (dropping `jit_cache`) and `cpu_speed 8mhz` when it is ticked, and drops it again if the JIT is turned back on. Env: `PISTORM_CPU_COMPAT=1` |
-| `machine` | `st` `ste` `megast` (also `mst`) `falcon` | what the guest is told it is (the `_MCH` cookie, patched in the jar by the host) and which hardware the emulator models around it: STE implies the STE shifter personality (below), Mega ST implies a blitter fitted. `falcon` is the exception: the Falcon030's `_MCH` on the STE personality, for software that refuses to run without a Falcon (with `psvidel` and `falcon_dsp` supplying the Falcon's video and DSP). The OS and every program then believe they are on a Falcon, which is an experiment per build rather than a default. `falcon` pins `cpu` to `68030`: Falcon TOS 4.0x programs the 68030's MMU (PMOVE) from reset and halts on a 68040/060, so any other `cpu` is overridden at load (`[CFG] machine falcon: cpu ... forcing 68030`) and the setup page keeps it at 68030. No key: the emulator's ST default |
+| `machine` | `st` `ste` `megast` (also `mst`) `falcon` `tt` | what the guest is told it is (the `_MCH` cookie, patched in the jar by the host) and which hardware the emulator models around it: STE implies the STE shifter personality (below), Mega ST implies a blitter fitted. `falcon` is the exception: the Falcon030's `_MCH` on the STE personality, for software that refuses to run without a Falcon (with `psvidel` and `falcon_dsp` supplying the Falcon's video and DSP). The OS and every program then believe they are on a Falcon, which is an experiment per build rather than a default. `falcon` pins `cpu` to `68030`: Falcon TOS 4.0x programs the 68030's MMU (PMOVE) from reset and halts on a 68040/060, so any other `cpu` is overridden at load (`[CFG] machine falcon: cpu ... forcing 68030`) and the setup page keeps it at 68030. `tt` (TT TOS 3.0x only, branch `tt-emu`): a TT030 - `_MCH` set by TOS itself, the TT Shifter (TT palette, ST/TT modes, TT modes drawn on HDMI only), the TT MFP's registers and timers, the SCU, RTC/NVRAM (`tt_nvram.bin`), an empty SCSI bus, STE DMA sound; `cpu` pinned to `68030` as for `falcon` and the FPU always on (TOS 3.06 runs FRESTORE at reset), `psvidel` and `falcon_dsp` ignored. See `doc/TT-DESIGN.md`. No key: the emulator's ST default |
 | `ttram` | boolean or size, default 128M when on | TT-RAM (Alt-RAM, FastRAM) at `$01000000`, up to 128 MB, in the Pi's memory - the fast RAM. Needs a 32-bit CPU (68020 and up). MiNT and the JIT both want it; PSVIDEL's video RAM needs it or `addr32` |
 | `addr32` | boolean | a 32-bit address bus without TT-RAM. Rarely needed on its own |
 | `stram_size` | `512K` `1M` `2M` `2560` `4M` | the ST-RAM the guest sees. When set, the emulator probes the board's real DRAM and configures the largest real ST setup fitting both - `4M` on a 1 MB board gives 1 MB (a 4 MB model on a small board puts the screen outside physical DRAM and scrambles the native display), `1M` on a 4 MB board deliberately presents a 1 MB machine. No key: the flat 4 MB model with no probing. MiNT gets its TT-RAM either way |
 | `falcon_stram` | `14M` | `machine falcon` only: a 14 MB Falcon. `$400000`-`$DFFFFF` becomes ST-RAM backed by Pi memory (Mxalloc mode 0 finds it). Falcon TOS 4.0x sizes it from `$FF8006` and puts its screen at the top, so the display must be PSVIDEL/fVDI on HDMI - the real Shifter, and real FDC/ACSI DMA on the board, only reach the first 4 MB. Ignored with `vga` (the ET4000 windows are at `$A00000`-`$DFFFFF`) or `stram_size`. EmuTOS (ST builds) still sizes 4 MB. For programs built for 14 MB Falcons (BadMood 2.01 `base030.14m`) |
 | `stram_cache` | boolean | keep a copy of ST-RAM in the Pi and satisfy the CPU's reads from it, writing through to the board only what the real hardware must see (low memory, the screen). Much faster. Off unless given; the setup page writes `stram_cache disabled` into every build that has no line |
 | `stram_direct` | boolean | let the JIT read and write the ST-RAM copy inline. Faster again. Experimental: stupid fast for some software, breaks some. Off unless given; the setup page writes `stram_direct disabled` into every build that has no line |
-| `cpu_speed` | `8mhz` `16mhz` | run the interpreter at a real 68000 clock - for games and demos timed to the CPU. There is no 32mhz: a Pi 4's interpreter tops out near 20 MHz (measured with the governor asking for 32), so no key is already about as fast as it gets. JIT off only (`jit_power 0`): with the JIT on it is ignored with a warning. No key: as fast as the Pi goes. If the interpreter cannot keep up the emulator says so once (`[GOV] reaching N kHz of the M kHz target`). The setup page adds `cpu_speed 8mhz` when `cpu_compatible` is ticked. `PISTORM_GOV_KHZ=n` overrides the rate |
+| `cpu_speed` | `8mhz` `16mhz` | run the interpreter at a real 68000 clock - for games and demos timed to the CPU. There is no 32mhz: a Pi 4's interpreter tops out near 20 MHz (measured with the governor asking for 32), so no key is already about as fast as it gets. JIT off only (`jit_power 0`): with the JIT on it is ignored with a warning. No key: as fast as the Pi goes. If the interpreter cannot keep up the emulator says so once (`[GOV] reaching N kHz of the M kHz target`). The setup page adds `cpu_speed 8mhz` when `cpu_compatible` is ticked. At `8mhz` the governor paces at the board's own 68000 clock (a PAL ST is 8.021247 MHz), measured from the real Shifter, not 8.000 MHz - see [GAME-TIMING.md](GAME-TIMING.md). `PISTORM_GOV_KHZ=n` sets a rate by hand, taken as given |
 | `cpu_clock_multiplier`, `m68k_speed` | - | redundant: the UAE knobs `cpu_speed` replaced. Ignored with a console line saying so, never a row |
+
+## Engine - `engine metal`
+
+| key | values | |
+|---|---|---|
+| `engine` | `emulator` `metal` | who runs the build. `emulator` (no key): this emulator. `metal`: **stboxmetal** - a plain 8 MHz ST emulated in the Pi (Musashi 68000, the box's own MFP, GLUE timing, ACIA, FDC/DMA) that drives the board's **real** Shifter, YM and IKBD, each video/sound write played onto the real bus at the cycle the box made it, against the real beam. For games and demos: no per-game timing tweaks. Launching such a build from STL (or the setup page) starts `stboxmetal` in the emulator's place (same console, same exit codes) |
+| `metal_cal` | cycles, e.g. `-8.5`, or `measure` | stboxmetal only: the write-landing calibration. No key: measured the first time a Pi runs a metal build (a 10 s right-border sweep) and saved for that Pi model in `stboxmetal.cal` beside psctrl.cfg, then reused - so a Pi 4 and a Pi 3A+ booting cloned SD cards each keep their own. A number fixes it on every Pi; `measure` measures at every start |
+| `metal_vdec` | cycle, e.g. `503.5`, or `measure` | stboxmetal only: the real GLUE's vertical 50/60 Hz decision cycle. No key: measured once per Pi model (the 5 s F sweep) and saved in `stboxmetal.cal` with the calibration. A number fixes it; `measure` measures at every start. Delete a Pi's line in `stboxmetal.cal` to have it measured again |
+| `metal_log` | `quiet` `full` | stboxmetal only: what it prints. `quiet` (no key): one start-up line, then only what needs attention - a lost beam lock, dropped writes or keyboard bytes, a halt report, Ctrl+Alt+Help captures. `full`: every calibration table, a status report every 5 s, the input log and border checks - for finding faults |
+
+What a metal build reads: `rom` (TOS 1.0x or 2.06; 2.06 boots IDE), `fastboot`, `ide` + `hdd [N:]image`, `hdd_order`, `acsi enabled` + `acsi [N:]image`, `acsi_order` (a real ACSI device on the ST's DMA port answers at any ID with no image: its commands pass to the real DMA chip), `fdd` (every `fdd` line is a disk: the `A:` one, else the first, is in drive A at boot; Ctrl+Alt+F1..F10 put disk 1..10 in drive A), `usb` (`usb off` = no USB/Bluetooth pads; pads are on otherwise). USB and Bluetooth keyboards and mice always work, alongside the ST's own, whatever `kbd` says: a PC keyboard's End or PgDn is Undo and PgUp is Help, so Ctrl+Alt+End goes back to STL. The machine is the board's, never the config's: stboxmetal asks the board at start (68k halted) and the box is what it finds - an STE (the DMA sound chip answers at $FF8901) gets the STE's blitter, DMA sound with the LMC1992 volume, STE Shifter and enhanced joypad ports, its STE Shifter registers played onto the real STE's Shifter; a Mega ST (a blitter at $FF8A00) an ST with the blitter; an ST a plain ST - nothing the real machine lacks is emulated. `machine` is not read (a line that disagrees gets a console line; the settings page shows it as following the machine and takes the line out). `blitter disabled` / `dma_sound disabled` take a chip the board has out of the box; on a board without one they are greyed. DMA sound plays on HDMI (the real STE's DMA chip is not driven). `ym2149`: the YM plays on the real chip always, and on HDMI too unless `ym2149 disabled`. `rom_path`, `disk_path` and `fdd_path` apply as they do for the emulator. `native_hdmi`: the Pi's HDMI mirrors the box's own picture of every frame (side borders, overscan, raster splits and mid-line colour changes exact, at the ST's frame rate) beside the real ST's monitor, the panel's refresh matched and trimmed to the ST's own 50, 60 or 71 Hz; `native_hdmi false` leaves the Pi's screen alone, and with no display connected the mirror is off. Everything else - `cpu`, `jit_*`, `stram_*`, `hdmi_only`, `hostfs`, ... - is ignored: the box is an ST with the board's own RAM. Not yet: the real floppy drive.
+
+Keys: Ctrl+Alt+Undo = back to STL or the setup page (exit 42, as the emulator), Ctrl+Alt+F1..F10 = disk 1..10 in drive A, Ctrl+Alt+Help = capture the next frame (its writes into the log, the box's picture into `stboxmetal-frame-N.ppm`), Ctrl+Alt+Shift+Undo = stop. The ST's reset button restarts stboxmetal on the same build (CPLD firmware 1.0b's RESET pin).
+
+The whole of it - running by hand and its options, calibration, the timing model, the HDMI mirror, captures and reports: [STBOX-METAL.md](STBOX-METAL.md).
+
+```
+[metal-games]
+engine metal
+rom tos206uk.rom
+fastboot
+ide enabled
+hdd 0:regress-games.img
+acsi disabled
+fdd A:Xenon2.st
+fdd Turrican II.st
+```
 
 ## Video
 
@@ -140,7 +168,7 @@ All HDMI sound shares one audio device; any one of these brings it up.
 | key | values | |
 |---|---|---|
 | `ym2149` | boolean | the PSG on HDMI: shadows the register writes the real chip still gets, so chip music, key clicks and effects play on HDMI too. Any machine |
-| `dma_sound` | boolean | the STE DMA sound on HDMI. `machine ste` and `falcon` only: on there with no line, `dma_sound disabled` turns it off. Ignored on any other machine. Tuned for MOD and MP3 playback; system sounds may lag |
+| `dma_sound` | boolean | the STE DMA sound on HDMI. `machine ste` and `falcon` only: on there with no line, `dma_sound disabled` turns it off. Ignored on any other machine. Tuned for MOD and MP3 playback; system sounds may lag. The bytes are taken from ST-RAM as the real DMA plays them, so a player that refills the buffer behind the play position is heard as written; `PISTORM_DMASND_LIVE=0` goes back to a snapshot of the frame |
 | `falcon_dsp` | boolean | the Falcon's DSP56001, host port, SSI, sound matrix, 16-bit sound DMA and CODEC, sound on HDMI. Armed by the same `PSVIDEL.PRG`. See `platforms/atari/falcon/README.md`. Env: `PISTORM_DSP_TURBO`, `PISTORM_FALCON_VBLSYNC`, `PISTORM_FALCON_STATS` |
 
 ## Input
@@ -160,6 +188,7 @@ All HDMI sound shares one audio device; any one of these brings it up.
 
 | key | values | |
 |---|---|---|
+| `fastboot` | boolean | skip TOS 2.06's cold-boot ROM check, memory test and 80 s hard-disk wait (the path a warm reset takes). Found by pattern, so a ROM without them (TOS 1.0x, EmuTOS) is left alone and says so |
 | `rom` | image file | the TOS. 256K and larger images load at `$E00000` (TOS 2/3/4, EmuTOS 256K and up), 192K images at `$FC0000` (TOS 1.x, EmuTOS 192K). `emutos-aranym.rom` is installed under `rom_path` |
 
 ## Drives
@@ -229,7 +258,21 @@ set them in `run-pistorm.sh` or with `sudo env VAR=... sh run-pistorm.sh`.
 | | |
 |---|---|
 | `PISTORM_JIT=0` (or `touch /tmp/pistorm_jit_off`) | JIT off without editing the cfg |
-| `PISTORM_CPU_DIAG=1` | exception and bus-error traces, PC history at a reset |
+| `PISTORM_CPU_DIAG=1` | exception and bus-error traces, PC history at a reset; at a crash also the last 8192 interrupts / RTEs / STOPs / TRAPs with their times and the governor's lead (`[IRQTL]`), and the code the PC ring ran through |
+| `PISTORM_IO_TRACE=<file>` (`PISTORM_IO_TRACE_MAX`, default 400000 distinct lines) | every guest access to `$FF8000-$FFFFFF` written to the file in Hatari's `--trace io_read,io_write` format, with the PC, identical lines folded into `N repeats of:` as Hatari does, so a boot can be diffed against Hatari's |
+| `PISTORM_EXIT_RAMDUMP=<file>` | with `PISTORM_CPU_DIAG=1`: on exit (Ctrl-C) ST-RAM `$000000-$3FFFFF` written to the file, and the CACR/VBR on the `[EXIT]` lines - to disassemble a hang that leaves only a PC |
+| `PISTORM_GOV_KHZ=n` | the governor's rate by hand (1000..64000), instead of following the board's clock |
+| `PISTORM_GOV_REPORT=1` | the `[GOV]` line every 5 s (rate reached, beam-timed handlers, leads written off), not only when the rate is short |
+| `PISTORM_GOV_LEAD_MAX_US=n` | write off a lead over the real clock larger than n us (default 1000; 0 = never) |
+| `PISTORM_GOV_BEAM=0`, `PISTORM_GOV_BEAM_CYC=n` | turn off beam-timed Timer B handlers / the cycles from the line's end to the handler's start (default 28) |
+| `PISTORM_IPL_PASS_NS=n` | IPL sampling period while the CPU thread runs (250..100000, default 15000) |
+| `PISTORM_IPL_IDLE_NS=n` | IPL sampling period while the CPU thread waits for an interrupt (0 = off, or 250..100000; default 1000) |
+| `PISTORM_WRBEHIND=1` | experimental, off: RAM writes made in an interrupt handler reach the bus when it ends |
+| `PISTORM_RASTER_TRACE=file` | log every palette write with the real Shifter's video counter, every interrupt, and the Timer B writes; written when the emulator stops. `tools/raster-trace/analyse.py file` reads it |
+| `PISTORM_PC_PROFILE=file` | the guest pc every 1 ms, with the CPU thread's bus traffic |
+| `PISTORM_IPL_STATS=1` | IPL and VBL counts once a second |
+| `PISTORM_DMASND_LIVE=0`, `PISTORM_DMASND_DEBUG=1/2` | see `dma_sound`; debug prints the capture's `SUM` lines (`live=`, `drop=`) |
+| `PISTORM_IKBD_DEBUG=1` | keyboard ACIA / IKBD traffic |
 | `PISTORM_MMU=1/0`, `PISTORM_MMU_DEBUG=1` | see `mmu` |
 | `PISTORM_CPU_COMPAT=1` | see `cpu_compatible` |
 | `PISTORM_VID_FOLLOW=1` | HDMI follows the guest's refresh rate (50 Hz for a 50 Hz screen) |

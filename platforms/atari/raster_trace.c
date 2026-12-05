@@ -17,6 +17,11 @@
  *
  *   PISTORM_RASTER_TRACE=/home/pistorm/raster.txt   on, writes the file
  *                                                   when the emulator stops
+ * Guest reads of Timer B's data register ($FFFA21) are logged too (R): a
+ * handler that waits for the next line by polling it shows which count
+ * its first read found, so a poll that started after the line it was
+ * waiting for had already ended (and so waited one line more) is seen.
+ *
  *   PISTORM_RASTER_VCOUNT=1                         also read the real video
  *       counter at each palette/MFP write and Timer B at each VBL. Those are
  *       bus reads inside the guest's handlers: a game whose handlers nest
@@ -33,10 +38,12 @@
  */
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "platforms/atari/raster_trace.h"
+#include "platforms/atari/video/beam_clock.h"
 
 uint8_t ps_read_8(uint32_t address);          /* gpio/ps_protocol.c */
 
@@ -47,6 +54,7 @@ extern uint64_t ps_rt_bus_n, ps_rt_bus_ticks, ps_rt_bus_max, ps_rt_yield_ticks,
                 ps_rt_gap_max, ps_rt_last_end;
 uint64_t ps_rt_now(void);
 uint64_t pistorm_guest_clocks(void);          /* cpu/events.cpp */
+uint32_t pistorm_cur_pc(void);                /* cpu/newcpu.cpp */
 
 #define RT_MAX (1u << 21)                     /* events, 16 bytes each: 32 MB */
 
@@ -100,6 +108,17 @@ __attribute__((constructor)) static void rt_init(void)
         fprintf(stderr, "[RASTER] no memory for the trace - off\n");
         return;
     }
+    /* Every page touched now. calloc hands back untouched zero pages, and
+     * the first event into each new 4 KB page took a page fault in the
+     * thread that logged it - several us, every 256 events. Defender
+     * (5 Dec 2026): its 50 Hz border write measured 7-25 us instead of
+     * 0.7 in 2.7% of frames, in the trace's own bookkeeping around it. */
+    {
+        volatile uint8_t *p = (volatile uint8_t *)rt_buf;
+        const size_t n = (size_t)RT_MAX * sizeof *rt_buf;
+        for (size_t o = 0; o < n; o += 4096)
+            p[o] = 0;
+    }
     {
         const char *v = getenv("PISTORM_RASTER_VCOUNT");
         rt_vc = v && *v == '1';
@@ -119,6 +138,27 @@ static inline rt_ev_t *rt_slot(void)
     uint64_t n = __atomic_fetch_add(&rt_n, 1u, __ATOMIC_RELAXED);
 
     return &rt_buf[n & (RT_MAX - 1u)];
+}
+
+/* two adjacent slots: an event and its K (guest clock, pc) record */
+static inline rt_ev_t *rt_slot2(void)
+{
+    uint64_t n = __atomic_fetch_add(&rt_n, 2u, __ATOMIC_RELAXED);
+
+    if (((n + 1u) & (RT_MAX - 1u)) < (n & (RT_MAX - 1u)))
+        return NULL;                          /* would wrap: drop this one */
+    return &rt_buf[n & (RT_MAX - 1u)];
+}
+
+static inline void rt_k(rt_ev_t *k, uint64_t t)
+{
+    uint64_t clk = pistorm_guest_clocks();
+    uint32_t pc = pistorm_cur_pc();
+    k->t = t;
+    k->kind = 'K';
+    k->a = (uint8_t)(pc >> 16);
+    k->v = (uint16_t)pc;
+    k->c = (uint32_t)clk;
 }
 
 /* four adjacent slots (the W record), so no other thread's event lands
@@ -209,11 +249,13 @@ void rt_palette_slow(unsigned idx, uint16_t val)
 
 void rt_irq_slow(int level)
 {
-    rt_ev_t *e = rt_slot();
+    rt_ev_t *e = level == 6 ? rt_slot2() : rt_slot();
 
     if (!e)
         return;
     e->t = rt_ticks();
+    if (level == 6)
+        rt_k(e + 1, e->t);
     e->kind = 'I';
     e->a = (uint8_t)level;
     e->v = 0;
@@ -283,6 +325,21 @@ void rt_gov_slow(int64_t ns, int skipped)
     e->a = (uint8_t)skipped;
     e->v = 0;
     e->c = ns < 0 ? 0u : ns > 0xFFFFFFFFLL ? 0xFFFFFFFFu : (uint32_t)ns;
+    if (skipped == 2)                         /* beam-timed handler: signed delay */
+        e->c = (uint32_t)(int32_t)(ns < -2000000000LL ? -2000000000LL :
+                                   ns > 2000000000LL ? 2000000000LL : ns);
+}
+
+void rt_gap_slow(int kind, int64_t ns, uint32_t pc)
+{
+    rt_ev_t *e;
+    if (!(e = rt_slot()))
+        return;
+    e->t = rt_ticks();
+    e->kind = 'H';
+    e->a = (uint8_t)((kind & 1) | ((pc >> 16) & 0x7Fu) << 1);
+    e->v = (uint16_t)pc;
+    e->c = ns < 0 ? 0u : ns > 0xFFFFFFFFLL ? 0xFFFFFFFFu : (uint32_t)ns;
 }
 
 /* MFP registers worth seeing for a Timer B raster chain */
@@ -296,6 +353,89 @@ static int rt_mfp_reg(uint32_t a)
         return 1;
     }
     return 0;
+}
+
+void rt_vcount_slow(uint32_t raw, uint32_t given, uint32_t dur_ns)
+{
+    rt_ev_t *e = rt_slot2();
+    if (!e)
+        return;
+    e->t = rt_ticks();
+    rt_k(e + 1, e->t);
+    e->kind = 'V';
+    e->a = (uint8_t)raw;
+    e->v = (uint16_t)(given & 0xFFu);
+    e->c = dur_ns;
+}
+
+void rt_beam_where_slow(int what, uint64_t tg, uint64_t ts)
+{
+    int l0, c0, l1, c1;
+    if (!bc_where(tg, &l0, &c0) || !bc_where(ts, &l1, &c1))
+        return;
+    rt_ev_t *q = rt_slot();
+    q->t = rt_ticks();
+    q->kind = 'Y';
+    q->a = (uint8_t)what;
+    q->v = (uint16_t)l0;
+    q->c = (uint32_t)(c0 & 0x3FF) | ((uint32_t)(c1 & 0x3FF) << 10) |
+           ((uint32_t)(l1 & 0x3FF) << 20);
+}
+
+void rt_sync_slow(uint32_t reg, uint32_t v, uint64_t t_a, uint64_t t_b)
+{
+    /* a SYNC switch back from 60 Hz: the window the 60 Hz write opened
+     * (below) gets its W record first - where the time between the two
+     * went: bus accesses, waits for the bus, stretches with none */
+    if (reg == 0x0A && (v & 2u) && ps_rt_win)
+        rt_win_close();
+    rt_ev_t *e = rt_slot2();
+    uint64_t pre, bus;
+    if (!e)
+        return;
+    e->t = rt_ticks();
+    pre = t_b - t_a;                      /* snoops etc. before the bus write */
+    bus = e->t - t_b;                     /* the bus write itself */
+    if (pre > 0xFFFFu) pre = 0xFFFFu;
+    if (bus > 0xFFFFu) bus = 0xFFFFu;
+    e->kind = 'S';
+    e->a = (uint8_t)reg;
+    e->v = (uint16_t)v;
+    e->c = (uint32_t)pre | ((uint32_t)bus << 16);
+    rt_k(e + 1, e->t);
+    /* a switch to 60 Hz ($FF820A bit 1 clear): time the CPU thread until
+     * the switch back (a W record, as for a Timer B window) */
+    if (reg == 0x0A && !(v & 2u) && !ps_rt_win)
+        rt_win_open(e->t);
+    /* 'Q': where the real beam was (the beam model, no bus read) when the
+     * bus write started and when it was over - for border switches */
+    {
+        int l0, c0, l1, c1;
+        if (bc_where(t_b, &l0, &c0) && bc_where(e->t, &l1, &c1)) {
+            rt_ev_t *q = rt_slot();
+            if (q) {
+                q->t = e->t;
+                q->kind = 'Q';
+                q->a = 0;
+                q->v = (uint16_t)l0;
+                q->c = (uint32_t)(c0 & 0x3FF) | ((uint32_t)(c1 & 0x3FF) << 10) |
+                       ((uint32_t)(l1 & 0x3FF) << 20);
+            }
+        }
+    }
+}
+
+void rt_mfp_read_slow(uint32_t addr, uint32_t val)
+{
+    rt_ev_t *e = rt_slot();
+    (void)addr;
+    if (!e)
+        return;
+    e->t = rt_ticks();
+    e->kind = 'R';
+    e->a = 0x21;
+    e->v = (uint16_t)(val & 0xFFu);
+    e->c = 0;
 }
 
 void rt_mfp_slow(uint32_t addr, uint32_t val, int word)
@@ -330,14 +470,38 @@ void rt_dump(void)
     hz = rt_hz();
     uint64_t total = rt_n, first = total > RT_MAX ? total - RT_MAX : 0;
     t0 = total ? rt_buf[first & (RT_MAX - 1u)].t : 0;
+    {
+        /* clock pair for lining the trace up with ftrace (trace_clock
+         * mono_raw): an event's mono_raw ns = mono_raw_ns - (cntvct - t) / hz */
+        struct timespec ts;
+        uint64_t c = rt_ticks();
+        clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+        fprintf(f, "# clocks t0 %llu hz %llu cntvct %llu mono_raw_ns %lld\n",
+                (unsigned long long)t0, (unsigned long long)hz, (unsigned long long)c,
+                (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec);
+    }
     fprintf(f, "# raster trace: t_us kind ...\n"
                "#   P idx value video_counter   (palette write, real counter after it)\n"
                "#   I level vector              (interrupt taken, vector from the IACK)\n"
                "#   I 4 screen_base TBCR TBDR   (VBL: base, Timer B control and count)\n"
                "#   M FAxx value video_counter  (guest write to an MFP register)\n"
+            "#   R FA21 value                (guest read of Timer B's count)\n"
+            "#   V raw given ns              (guest read of $FF8209: bus value, value given, bus read time)\n"
                "#   L level                     (ipl_task saw the IPL lines change)\n"
+            "#   S 0A|60 value pre_ns bus_ns (guest write to $FF820A / $FF8260, after the bus write)\n"
+            "#   K guest_clocks pc           (follows I 6, V and S: the guest's 8 MHz clock count\n"
+            "#                               (low 32 bits) and pc at that event)\n"
+               "#   Y guest line cyc, bus line cyc (follows a back-dated V: the beam model\n"
+               "#                               at the guest's time and at the bus read)\n"
+               "#   Q line cyc -> line cyc     (follows S: the real beam, by the beam model,\n"
+               "#                               when the bus write started and ended)\n"
+               "#   H gap|syncwait ns pc        (CPU thread: time between two governor\n"
+               "#                               checks over 20 us / a beam-sync wait\n"
+               "#                               over 2 us)\n"
                "#   G wait|skip ns              (governor pause; skip = not taken,\n"
                "#                               an interrupt handler was running)\n"
+               "#   G beam ns                   (a Timer B handler put on the beam's clock:\n"
+               "#                               the guest starts this far behind)\n"
                "#   W total_ns guest_clocks bus_n bus_ns bus_max_ns yield_ns gap_max_ns gov_ns\n"
                "#                               (Timer B taken -> this colour write, CPU thread:\n"
                "#                               bus accesses, waits for the bus, longest\n"
@@ -363,10 +527,32 @@ void rt_dump(void)
             fprintf(f, "%.1f P %u %03X %06X\n", us, e->a, e->v & 0xFFFu, e->c);
         else if (e->kind == 'M' && e->c == 0xFFFFFFFFu)
             fprintf(f, "%.1f M FA%02X %02X -\n", us, e->a, e->v & 0xFFu);
+        else if (e->kind == 'V')
+            fprintf(f, "%.1f V %02X %02X %u\n", us, e->a, e->v & 0xFFu, e->c);
+        else if (e->kind == 'R')
+            fprintf(f, "%.1f R FA%02X %02X\n", us, e->a, e->v & 0xFFu);
+        else if (e->kind == 'S')
+            fprintf(f, "%.1f S %02X %02X %.0f %.0f\n", us, e->a, e->v & 0xFFu,
+                    (double)(e->c & 0xFFFFu) * 1e9 / (double)rt_hz(),
+                    (double)(e->c >> 16) * 1e9 / (double)rt_hz());
+        else if (e->kind == 'Y')
+            fprintf(f, e->a ? "%.1f Y irq line %u cyc %u, now line %u cyc %u\n"
+                            : "%.1f Y guest line %u cyc %u, bus line %u cyc %u\n", us, e->v,
+                    e->c & 0x3FFu, (e->c >> 20) & 0x3FFu, (e->c >> 10) & 0x3FFu);
+        else if (e->kind == 'Q')
+            fprintf(f, "%.1f Q line %u cyc %u -> line %u cyc %u\n", us, e->v,
+                    e->c & 0x3FFu, (e->c >> 20) & 0x3FFu, (e->c >> 10) & 0x3FFu);
+        else if (e->kind == 'K')
+            fprintf(f, "%.1f K %u %06X\n", us, e->c, ((uint32_t)e->a << 16) | e->v);
         else if (e->kind == 'L')
             fprintf(f, "%.1f L %u\n", us, e->a);
+        else if (e->kind == 'G' && e->a == 2)
+            fprintf(f, "%.1f G beam %d\n", us, (int32_t)e->c);
         else if (e->kind == 'G')
             fprintf(f, "%.1f G %s %u\n", us, e->a ? "skip" : "wait", e->c);
+        else if (e->kind == 'H')
+            fprintf(f, "%.1f H %s %u %06X\n", us, (e->a & 1) ? "syncwait" : "gap", e->c,
+                    ((uint32_t)(e->a >> 1) << 16) | e->v);
         else if (e->kind == 'M')
             fprintf(f, "%.1f M FA%02X %02X %06X\n", us, e->a, e->v & 0xFFu, e->c);
         else if (e->a == 4 && !rt_vc)

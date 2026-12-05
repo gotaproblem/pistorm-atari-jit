@@ -83,6 +83,28 @@ static uint32_t g_rom_base;        /* 0xE00000 or 0xFC0000, from header */
 static uint32_t g_rom_size;
 
 volatile int stbox_core_armed_flag; /* slice engine may run (exported for the inline gate) */
+
+/* METAL (stbox_metal.c): the box drives the real ST's Shifter, YM and
+ * IKBD instead of the host's screen and sound. All NULL in the emulator,
+ * so every hook below is one predictable branch there. */
+void (*stbox_metal_hw)(uint64_t abs, uint32_t a, uint32_t v, int size,
+                       unsigned line, int lcyc);
+void (*stbox_metal_line)(uint64_t abs_line, unsigned line, int fstart,
+                         unsigned bytes, uint32_t vcnt);
+void (*stbox_metal_ikbd)(const uint8_t *cmd, int len);
+uint64_t *stbox_metal_dirty;        /* bit per long of RAM written       */
+uint8_t  *stbox_metal_blk;          /* byte per 16 KB block: any bit set */
+volatile uint8_t stbox_metal_any;   /* any bit set since the copier last
+                                       found none                        */
+static inline void metal_dirty(uint32_t off, unsigned n)
+{
+    if (!stbox_metal_dirty) return;
+    for (uint32_t o = off & ~3u; o < off + n && o < g_ram_size; o += 4) {
+        stbox_metal_dirty[o >> 8] |= 1ull << ((o >> 2) & 63);
+        stbox_metal_blk[o >> 14] = 1;
+    }
+    stbox_metal_any = 1;
+}
 #define g_armed stbox_core_armed_flag
 static volatile int g_reset_req;   /* cold reset on next slice          */
 
@@ -180,6 +202,31 @@ static void ram_recfg(void)
                   (g_bank_cfg[1] == g_bank_act[1] || g_bank_act[1] == 0));
 }
 
+/* Where a logical offset in a bank lands in the installed chips when the
+ * MMU is configured for another size. The STF's MMU multiplexes the
+ * address into row and column differently for 128K / 512K / 2MB, so a
+ * mismatch scrambles bits rather than wrapping - TOS's memory sizing
+ * relies on exactly that pattern (a 1 MB STF, 512K+512K, sized itself as
+ * 4 MB with plain wrapping and put its screen at $3F8000). The STE's MMU
+ * just masks. Hatari's STMemory_MMU_Translate_Addr_STF / _STE. */
+static int g_ste;                  /* STE tier, below */
+static inline uint32_t bank_xlat(uint32_t a, uint32_t phys, uint32_t logical)
+{
+    if (phys == logical) return a & (phys - 1);
+    if (g_ste) return a & (phys - 1);
+    uint32_t r;
+    if (phys == (2048u << 10))
+        r = logical == (512u << 10) ? ((a & 0xffc00) << 1) | (a & 0x7ff)
+                                    : ((a & 0x7fe00) << 2) | (a & 0x7ff);      /* 128K */
+    else if (phys == (512u << 10))
+        r = logical == (2048u << 10) ? ((a & 0xff800) >> 1) | (a & 0x3ff)
+                                     : ((a & 0x3fe00) << 1) | (a & 0x3ff);     /* 128K */
+    else /* 128K chips */
+        r = logical == (2048u << 10) ? ((a & 0x7f800) >> 2) | (a & 0x1ff)
+                                     : ((a & 0x3fc00) >> 1) | (a & 0x1ff);     /* 512K */
+    return r & (phys - 1);
+}
+
 /* returns storage offset; ok: 1 = backed RAM, 0 = open bus in the
  * configured range, -1 = beyond configured RAM entirely */
 static inline uint32_t ram_map(uint32_t a, int *ok)
@@ -191,12 +238,12 @@ static inline uint32_t ram_map(uint32_t a, int *ok)
     }
     if (a < g_bank_cfg[0]) {
         if (!g_bank_act[0]) { *ok = 0; return 0; }
-        *ok = 1; return a & (g_bank_act[0] - 1);
+        *ok = 1; return bank_xlat(a, g_bank_act[0], g_bank_cfg[0]);
     }
     a -= g_bank_cfg[0];
     if (a < g_bank_cfg[1]) {
         if (!g_bank_act[1]) { *ok = 0; return 0; }
-        *ok = 1; return g_bank_act[0] + (a & (g_bank_act[1] - 1));
+        *ok = 1; return g_bank_act[0] + bank_xlat(a, g_bank_act[1], g_bank_cfg[1]);
     }
     *ok = -1; return 0;
 }
@@ -215,6 +262,10 @@ static int      g_ste_noblit = -1; /* PISTORM_STBOX_NOBLIT: blitter absent */
 static int      g_ste_nodma  = -1; /* PISTORM_STBOX_NODMA: DMA sound absent */
 static int ste_noblit(void){ if (g_ste_noblit<0){const char*e=getenv("PISTORM_STBOX_NOBLIT"); g_ste_noblit=(e&&*e=='1');} return g_ste_noblit; }
 static int ste_nodma (void){ if (g_ste_nodma <0){const char*e=getenv("PISTORM_STBOX_NODMA"); g_ste_nodma =(e&&*e=='1');} return g_ste_nodma; }
+/* the BLiTTER is its own flag: an STE has one, so has a Mega ST (an ST
+ * with a blitter), and a build can switch it off (stbox_core_set_blitter) */
+static int      g_blit;
+static inline int blit_on(void) { return g_blit && !ste_noblit(); }
 static uint8_t  g_linewidth;       /* $FF820F: words added per line     */
 static uint8_t  g_hscroll;         /* $FF8265: 0-15 pixels              */
 
@@ -252,7 +303,9 @@ volatile unsigned stbox_dma_playing;
 volatile int stbox_dma_lmc_master = 40, stbox_dma_lmc_left = 20,
              stbox_dma_lmc_right = 20;
 
-void stbox_core_set_machine(int ste) { g_ste = ste ? 1 : 0; }
+void stbox_core_set_machine(int ste) { g_ste = ste ? 1 : 0; g_blit = g_ste; }
+void stbox_core_set_blitter(int on)  { g_blit = on ? 1 : 0; }
+void stbox_core_set_dmasnd(int on)   { if (!on) g_ste_nodma = 1; }
 
 /* ------------------------------------------------------------------ */
 /* PSG                                                                */
@@ -273,6 +326,7 @@ static uint8_t g_psg_reg[16];
 stbox_psg_ev stbox_psg_ring[STBOX_PSG_RING];
 volatile unsigned stbox_psg_head;
 volatile unsigned stbox_psg_tail;
+volatile unsigned stbox_psg_drops;        /* writes lost to a full ring   */
 static uint64_t g_psg_t0;                /* guest time at slice start   */
 static uint64_t g_psg_last;              /* last stamp (monotonic)      */
 static uint64_t g_tpc_fp;                /* arch ticks per cycle, 32.32 */
@@ -299,7 +353,7 @@ uint64_t stbox_old_psg_now;
 static void psg_snoop(uint8_t reg, uint8_t val)
 {
     unsigned h = stbox_psg_head;
-    if (h - stbox_psg_tail >= STBOX_PSG_RING) return;      /* full: drop */
+    if (h - stbox_psg_tail >= STBOX_PSG_RING) { stbox_psg_drops++; return; }  /* full: drop */
     uint64_t t = g_psg_t0;
 #ifdef STBOX_OLD_PSG            /* A/B: the host time of the burst      */
     extern uint64_t stbox_old_psg_now; t = stbox_old_psg_now;
@@ -359,7 +413,13 @@ static struct {
     /* IKBD -> guest fifo, drained at serial pace */
     uint8_t fifo[256];
     uint8_t fh, ft;
-    uint32_t next_rx_cyc;     /* frame-relative pacing uses total cycles */
+    uint64_t next_rx_cyc;     /* g_total_cyc when the next byte may land.
+                                 It was 32 bits against the 64-bit total:
+                                 after 2^32 cycles (535 s) every compare
+                                 passed, the pacing was gone, and bytes
+                                 came back-to-back - fast enough to re-enter
+                                 a game's keyboard handler in the middle of
+                                 a packet (Shadow of the Beast II, ~750 s) */
     /* guest -> IKBD command assembly */
     uint8_t cmd[8];
     uint8_t cmdlen, cmdneed;
@@ -445,6 +505,28 @@ static uint8_t * volatile g_disk_new;
 static volatile uint32_t  g_disk_new_size;
 static volatile int       g_disk_adopted;
 
+/* the DMA chip as acsi.c needs it (atari_fdd.c's fdd_dma_* in the
+ * emulator): live address counter, direction, sector count, RAM */
+uint32_t stbox_dma_addr(void)              { return fdc.dma_addr & 0xFFFFFF; }
+void     stbox_dma_advance(uint32_t n)     { fdc.dma_addr = (fdc.dma_addr + n) & 0xFFFFFF; }
+int      stbox_dma_write_dir(void)         { return (fdc.dma_mode & 0x100) != 0; }
+void     stbox_dma_count_zero(int z)       { if (z) fdc.sector_count = 0; }
+void     stbox_dma_to_ram(uint32_t a, const uint8_t *b, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t x = (a + i) & 0xFFFFFF;
+        if (x >= 8 && x < g_ram_size) g_ram[x] = b[i];
+    }
+    metal_dirty(a & 0xFFFFFF, n);
+}
+void     stbox_dma_from_ram(uint32_t a, uint8_t *b, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t x = (a + i) & 0xFFFFFF;
+        b[i] = x < g_ram_size ? g_ram[x] : 0xFF;
+    }
+}
+
 /* real-FDC bridge state (see stbox.h and stbox_realfdc.c) */
 stbox_rfdc_t stbox_rfdc;
 void (*stbox_cpu_kick)(void);
@@ -456,6 +538,38 @@ static uint64_t g_rfdc_next_kick;         /* pump poll cadence, cycles */
 #define SECT_CYC  22000u      /* rotational+transfer per sector        */
 
 static void mfp_raise(int ch);
+
+/* METAL disks (stbox_metal.c): hard disks for a box that runs on its own
+ * - IDE at $F00000 (platforms/atari/IDE.c) and emulated ACSI targets on
+ * the DMA port (platforms/atari/fdd/acsi.c, through the stbox_dma_*
+ * helpers below). NULL in the emulator, where $F00000 bus-errors in the
+ * box and ACSI command bytes go nowhere, as before. */
+uint32_t (*stbox_ide_read)(uint32_t a, int size);
+void     (*stbox_ide_write)(uint32_t a, uint32_t v, int size);
+const stbox_acsi_ops_t *stbox_acsi;
+const stbox_racsi_ops_t *stbox_racsi;
+int      (*stbox_disk_irq)(void);
+static int g_disk_irq_prev;
+static int g_racsi;                /* a command is on the real DMA port  */
+
+/* the real ACSI command is over: what its DMA read is in the box's RAM */
+static void racsi_end(void)
+{
+    if (!g_racsi) return;
+    fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;
+    g_racsi = 0;
+}
+
+/* GPIP5 is the FDC's and the hard disks' shared interrupt (active low):
+ * follow the hard disks' level, an edge into the MFP when it rises */
+static void disk_irq_poll(void)
+{
+    if (!stbox_disk_irq && !g_racsi) return;
+    const int l = (stbox_disk_irq && stbox_disk_irq()) || (g_racsi && stbox_racsi->irq());
+    if (l && !g_disk_irq_prev) { mfp.gpip &= (uint8_t)~0x20; mfp_raise(MFP_CH_GPIP5); }
+    else if (!l && g_disk_irq_prev) mfp.gpip |= 0x20;
+    g_disk_irq_prev = l;
+}
 
 static void fdc_intrq(void)
 {
@@ -518,7 +632,7 @@ static uint16_t mfm_crc(const uint8_t *p, int n)
 static void fdc_ram_put(uint32_t *dst, uint8_t v)
 {
     uint32_t a = (*dst)++ & 0xFFFFFF;
-    if (a >= 8 && a < g_ram_size) g_ram[a] = v;
+    if (a >= 8 && a < g_ram_size) { g_ram[a] = v; metal_dirty(a, 1); }
 }
 
 /* side select: PSG port A bit 0, inverted (PA0 high = side 0) */
@@ -582,6 +696,7 @@ static void fdc_complete(void)
                     if (a >= 8 && a < g_ram_size)
                         g_ram[a] = diska.data[off + i];
                 }
+                metal_dirty(dst & 0xFFFFFF, 512);
             } else {                           /* write (image only)   */
                 for (int i = 0; i < 512; i++) {
                     uint32_t a = (dst + i) & 0xFFFFFF;
@@ -610,6 +725,7 @@ static void fdc_complete(void)
             uint32_t a = (fdc.dma_addr + i) & 0xFFFFFF;
             if (a >= 8 && a < g_ram_size) g_ram[a] = hdr[i];
         }
+        metal_dirty(fdc.dma_addr & 0xFFFFFF, 6);
         fdc.dma_addr += 6;
         fdc.sector = fdc.track;                /* WD1772 quirk         */
         fdc.status = 0x80;
@@ -783,6 +899,13 @@ static void fdc_command(uint8_t v)
 /* interrupt plumbing                                                 */
 /* ================================================================== */
 static uint8_t g_hbl_pending, g_vbl_pending;
+#define MFP_WAIT      4                 /* extra cycles per MFP access    */
+#define MFP_IACK_XTRA 12                /* MFP vectored IACK, over the 44
+                                           (Hatari CPU_IACK_CYCLES_MFP)   */
+#define MFP_IRQ_DELAY 4u                /* an MFP IRQ reaches the 68000 4
+                                           cycles after it is raised
+                                           (Hatari MFP_IRQ_DELAY_TO_CPU)  */
+extern void m68k_use_cycles(int n);
 
 static int g_in_exec_irq;             /* = g_in_exec, set by the slice   */
 static int g_irq_level;
@@ -829,6 +952,12 @@ static int stbox_int_ack(int level)
                     if (mfp.vr & 0x08) mfp.isrb |= bit;
                 }
                 update_irq();
+                /* the MFP's vectored IACK: 12 cycles over the 68000's 44
+                 * (Hatari CPU_IACK_CYCLES_MFP). With MFP_IRQ_DELAY, Timer
+                 * B's event to the handler's first instruction is 60 when
+                 * an instruction ends 4 cycles after it (Hatari, Beast
+                 * II's sky); later when the one in progress runs longer */
+                if (g_in_exec_irq) m68k_use_cycles(MFP_IACK_XTRA);
                 return (mfp.vr & 0xF0) + ch;
             }
         }
@@ -843,10 +972,12 @@ static int stbox_int_ack(int level)
 /* ================================================================== */
 /* IKBD                                                               */
 /* ================================================================== */
+static uint32_t g_ikbd_drop;         /* bytes lost to a full fifo       */
 static void ikbd_tx(uint8_t b)      /* IKBD -> guest */
 {
     uint8_t nt = (uint8_t)(acia.ft + 1);
     if (nt != acia.fh) { acia.fifo[acia.ft] = b; acia.ft = nt; }
+    else g_ikbd_drop++;
 }
 
 /* bytes-of-parameters for guest->IKBD commands we must consume */
@@ -866,6 +997,8 @@ static void joy_resend(void);
 
 static void ikbd_command(void)      /* complete command in acia.cmd */
 {
+    if (stbox_metal_ikbd)          /* the real IKBD follows the mode */
+        stbox_metal_ikbd(acia.cmd, acia.cmdlen);
 #ifdef STBOX_IKBD_DEBUG
     fprintf(stderr, "[ikbd] cmd %02x len %u mode=%u\n",
             acia.cmd[0], acia.cmdneed, acia.mouse_mode);
@@ -954,6 +1087,7 @@ static void ikbd_rx(uint8_t b)      /* guest -> IKBD, one byte */
  * it changed. Joystick 1's fire becomes the right mouse button while
  * the mouse is on (a real IKBD wires them together): it is stripped
  * from the $FF packet and an F8 packet with the button carries it. */
+static uint32_t g_joy_pkts[2];       /* $FE/$FF packets put out          */
 static void joy_emit(int port)
 {
     uint8_t st = acia.joy[port];
@@ -973,6 +1107,7 @@ static void joy_emit(int port)
     if (port == 0 && mouse_on && !acia.both) return;  /* mouse owns port 0 */
     if (st == acia.joy_sent[port]) return;      /* only changes go out */
     acia.joy_sent[port] = st;
+    g_joy_pkts[port & 1]++;
     ikbd_tx(0xFE + port); ikbd_tx(st);
 }
 
@@ -1010,14 +1145,28 @@ static void input_drain(void)
 }
 
 /* serial-pace one fifo byte into the ACIA when due */
+static uint32_t g_acia_lost;          /* bytes lost to an unread RDR     */
 static void acia_pump(void)
 {
-    if ((acia.sr & 0x01) || acia.fh == acia.ft) return;
+    if (acia.fh == acia.ft) return;
     if (g_total_cyc < acia.next_rx_cyc) return;
+    /* The IKBD keeps sending whether the guest reads or not. A byte that
+     * arrives while the last is still unread is lost and OVRN set, as on
+     * a 6850 - it used to wait in the fifo instead. Defender stops reading
+     * the keyboard ACIA for a while, then reads it again in a loop into a
+     * 16-byte buffer: the mouse packets held back for it all came at once,
+     * the buffer filled, and the game stopped itself ($DEADCA00, bra *). */
+    if (acia.sr & 0x01) {
+        acia.fh++;
+        g_acia_lost++;
+        acia.sr |= 0x20;                          /* OVRN */
+        acia.next_rx_cyc = g_total_cyc + IKBD_BYTE_CYC;
+        return;
+    }
     acia.rx = acia.fifo[acia.fh++];
     g_acia_rx_cnt++;
     acia.sr |= 0x81;                              /* RDRF + IRQ */
-    acia.next_rx_cyc = (uint32_t)g_total_cyc + IKBD_BYTE_CYC;
+    acia.next_rx_cyc = g_total_cyc + IKBD_BYTE_CYC;
     mfp.gpip &= (uint8_t)~0x10;                   /* GPIP4 low = ACIA irq */
     mfp_raise(MFP_CH_ACIA);
 }
@@ -1165,11 +1314,39 @@ static uint8_t  g_tb_cache_ok;
  * charges cycles after the instruction, so from a bus callback the run
  * count is the instruction's start; its last bus cycle is ~4 before its
  * end. Outside m68k_execute (blitter, bookkeeping) it is the slice edge. */
+/* Word writes the running instruction has made so far (stbox_bus_w8/w16
+ * count, stbox_pc_hook clears). */
+static unsigned g_ins_wr;
+/* set while stbox_bus_w32 writes a long's first word */
+static int g_w32_first;
+
+/* Cycles from the running instruction's start to where the write being
+ * made lands. Most instructions write at their end: the last bus cycle,
+ * end - 4. MOVEM register-to-memory writes one word per bus cycle after
+ * its fetches, and Musashi charges the per-register cycles only after the
+ * loop, so m68k_cycles_to_instr_end() is the fetch part alone there:
+ * word k lands at fetch + 4k. Without it every colour of a MOVEM to the
+ * palette landed at once, at the instruction's start - Spectrum-512 and
+ * Photochrome pictures (P. Putnik's loader) drawn in smeared bands.
+ * A long write's two words likewise take the instruction's last two bus
+ * cycles: the first word lands at end - 8 (MOVE.L (SP)+,(A0)+ to the
+ * palette: even colours were 4 pixels late, a column of wrong pixels). */
+static inline int ins_write_cyc(void)
+{
+    int c = m68k_cycles_to_instr_end() - 4;
+    const unsigned ir = m68k_get_reg(NULL, M68K_REG_IR);
+    if (((ir & 0xFF80) == 0x4880 || (ir & 0xFF80) == 0x48C0) && (ir & 0x38))
+        c += 4 * (int)(g_ins_wr + 1);           /* MOVEM regs -> <ea> */
+    else if (g_w32_first)
+        c -= 4;            /* a long's first word: the bus cycle before */
+    return c;
+}
+
 static inline uint32_t beam_now(void)
 {
     if (!g_in_exec)
         return g_frame_cyc;
-    int c = m68k_cycles_to_instr_end() - 4;
+    int c = ins_write_cyc();
     return g_frame_cyc + (uint32_t)(c > 0 ? c : 0);
 }
 
@@ -1355,14 +1532,32 @@ static uint32_t tb_point(void)
     line_peek(&l);
     if (!l.bytes)
         return 0xFFFFFFFFu;
-    uint32_t p = (uint32_t)(l.fstart + 2 * (l.bytes + l.extra)) + TB_OFS;
+    /* Timer B counts DE edges on the MFP's input I3: AER bit 3 clear =
+     * the falling edge, the end of the line's display (TOS); set = the
+     * rising edge, its start (Hatari Video_TimerB_GetPos). No Second
+     * Prize sets it; counted at the end, its sky raster ran ~320 cycles
+     * late and its colour changes stepped into the next line's picture. */
+    uint32_t p = (mfp.aer & 0x08)
+               ? (uint32_t)l.fstart + TB_OFS
+               : (uint32_t)(l.fstart + 2 * (l.bytes + l.extra)) + TB_OFS;
     if (p > g_line_len) p = g_line_len;
     return g_tb_cache = g_line_start + p;
 }
 
+/* when Timer B's interrupt can be taken: its event, plus the 4 cycles the
+ * MFP's IRQ takes to reach the 68000 - an instruction that ends sooner is
+ * followed by one more before the interrupt, as in Hatari */
+static uint32_t tb_due(void)
+{
+    const uint32_t p = tb_point();
+    if (p == 0xFFFFFFFFu) return p;
+    const uint32_t end = g_line_start + g_line_len;
+    return p + MFP_IRQ_DELAY < end ? p + MFP_IRQ_DELAY : end;
+}
+
 static void tb_check(void)
 {
-    if (g_frame_cyc >= tb_point()) {
+    if (g_frame_cyc >= tb_due()) {
         g_tb_done = 1;
         mfp_timerb_event();
     }
@@ -1387,8 +1582,11 @@ static void line_end(void)
     uint16_t pal0[16];
     memcpy(pal0, g_ls_pal, sizeof pal0);
     const uint8_t hs0 = g_ls_hs, lw0 = g_ls_lw;
-    int cnt_w = 0;
-    uint32_t cnt_v = g_vcnt;
+    /* STE video counter writes on this line, applied after it is
+     * decided: one before or during the display changes where the rest
+     * of the line is fetched from (the Shifter reads on from the counter
+     * as written); one after it, the next line's start */
+    uint32_t cw_c[8]; uint8_t cw_sh[8], cw_v[8]; int ncw = 0;
 
     while (g_vev_r != g_vev_w) {
         const vev_t *e = &g_vev[g_vev_r & (VEV_N - 1)];
@@ -1413,13 +1611,12 @@ static void line_end(void)
             break;
         case VK_HS:  g_ls_hs = (uint8_t)e->v; break;
         case VK_LW:  g_ls_lw = (uint8_t)e->v; break;
-        case VK_CNT: {
-            const int sh = 16 - 8 * e->i;
-            if (!cnt_w) cnt_v = g_vcnt;
-            cnt_v = (cnt_v & ~(0xFFu << sh)) | ((uint32_t)(e->v & 0xFF) << sh);
-            cnt_w = 1;
+        case VK_CNT:
+            if (ncw < 8) {
+                cw_c[ncw] = c; cw_sh[ncw] = (uint8_t)(16 - 8 * e->i);
+                cw_v[ncw] = (uint8_t)e->v; ncw++;
+            }
             break;
-        }
         }
         g_vev_r++;
     }
@@ -1441,6 +1638,33 @@ static void line_end(void)
 #else
     (void)left_in;
 #endif
+
+    /* where each part of the line is fetched from: seg_b[k] is the first
+     * byte of part k, seg_a[k] the counter value byte 0 would have had
+     * (byte p of part k comes from seg_a[k] + p). The display fetches a
+     * word every 4 cycles from l.fstart. */
+    const uint32_t line_nb = (g_vde && l.bytes) ? (uint32_t)l.bytes + l.extra : 0u;
+    uint32_t seg_b[9], seg_a[9]; int nseg = 1;
+    seg_b[0] = 0; seg_a[0] = g_vcnt;
+    int cw_late = 0;                    /* first write past the display */
+    if (line_nb) {
+        const uint32_t de_end = (uint32_t)l.fstart + 2u * line_nb;
+        for (; cw_late < ncw && cw_c[cw_late] < de_end; cw_late++) {
+            const uint32_t c = cw_c[cw_late];
+            const uint32_t b = c <= (uint32_t)l.fstart ? 0u
+                             : ((c - (uint32_t)l.fstart) / 4u) * 2u;
+            uint32_t now = seg_a[nseg - 1] + b;          /* the counter */
+            now = (now & ~(0xFFu << cw_sh[cw_late])) | ((uint32_t)cw_v[cw_late] << cw_sh[cw_late]);
+            if (seg_b[nseg - 1] == b) seg_a[nseg - 1] = now - b;
+            else if (nseg < 9) { seg_b[nseg] = b; seg_a[nseg] = now - b; nseg++; }
+        }
+    }
+
+    if (stbox_metal_line && g_vde && l.bytes) {
+        /* g_total_cyc is where g_frame_cyc is; the line began g_line_start */
+        const uint64_t abs_line = g_total_cyc - (uint64_t)(g_frame_cyc - g_line_start);
+        stbox_metal_line(abs_line, g_line, l.fstart, l.bytes, g_vcnt);
+    }
 
     if (g_vde) {
         stbox_cap_t *cp = &stbox_cap[g_cap_w];
@@ -1465,21 +1689,28 @@ static void line_end(void)
             if (nb > STBOX_CAP_PITCH) nb = STBOX_CAP_PITCH;
             if (nb) {
                 const uint32_t mask = stbox_shared.ram_size - 1u;   /* pow2 */
-                const uint32_t addr = g_vcnt & mask;
                 uint8_t *d = cp->pix + (size_t)row * STBOX_CAP_PITCH;
-                if (addr + nb <= stbox_shared.ram_size)
-                    memcpy(d, stbox_shared.ram + addr, nb);
-                else
-                    for (uint32_t i = 0; i < nb; i++)
-                        d[i] = stbox_shared.ram[(addr + i) & mask];
+                for (int k = 0; k < nseg; k++) {
+                    const uint32_t b0 = seg_b[k] < nb ? seg_b[k] : nb;
+                    const uint32_t b1 = k + 1 < nseg ? (seg_b[k + 1] < nb ? seg_b[k + 1] : nb) : nb;
+                    const uint32_t addr = (seg_a[k] + b0) & mask;
+                    if (addr + (b1 - b0) <= stbox_shared.ram_size)
+                        memcpy(d + b0, stbox_shared.ram + addr, b1 - b0);
+                    else
+                        for (uint32_t i = 0; i < b1 - b0; i++)
+                            d[b0 + i] = stbox_shared.ram[(addr + i) & mask];
+                }
             }
         }
         if (l.bytes) {
             if (!g_tb_done) { g_tb_done = 1; mfp_timerb_event(); }  /* late */
-            g_vcnt += (uint32_t)l.bytes + l.extra + (g_ste ? 2u * lw0 : 0u);
+            g_vcnt = seg_a[nseg - 1] + (uint32_t)l.bytes + l.extra + (g_ste ? 2u * lw0 : 0u);
         }
     }
-    if (cnt_w) g_vcnt = cnt_v;
+    /* writes past the display (or on a line with none) set the counter
+     * the next line starts from */
+    for (int k = cw_late; k < ncw; k++)
+        g_vcnt = (g_vcnt & ~(0xFFu << cw_sh[k])) | ((uint32_t)cw_v[k] << cw_sh[k]);
 
     /* vertical DE for the next line, decided at cycle 502 */
     const int vpos = len >= 503 ? 502 : len - 10;
@@ -1645,12 +1876,112 @@ static int wait4_on(void)
 void stbox_pc_hook(unsigned int pc)
 {
     stbox_pc_ring[stbox_pc_ring_idx++ & (STBOX_PC_RING - 1)] = pc;
+    g_ins_wr = 0;
     if (g_wait4 > 0) {
         int run = m68k_cycles_run();
         int pad = (g_hook_last - run) & 3;
         if (pad) { m68k_use_cycles(pad); run += pad; }
         g_hook_last = run;
     }
+}
+
+/* the access watch (m68kconf.h M68K_ACCESS_WATCH): addresses with bits
+ * 24-31 set, the TOS fast-RAM variables, and every bus error ('B') -
+ * kept in a ring for the host to print (stboxmetal's reporter) */
+stbox_accw_t stbox_accw_ring[STBOX_ACCW_RING];
+volatile unsigned stbox_accw_n;
+int stbox_accw_on;                   /* off unless the host turns it on */
+static uint32_t accw_rd32(uint32_t a)            /* guest RAM, no side effects */
+{
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++) {
+        int ok; const uint32_t m = ram_map((a + (uint32_t)i) & 0xFFFFFF, &ok);
+        v = (v << 8) | (ok == 1 ? g_ram[m] : 0);
+    }
+    return v;
+}
+/* a polling loop that changes value each time (a timer read) is one PC:
+ * past this many entries a PC is only counted - every other code site
+ * still gets its lines */
+#define ACCW_PER_PC 24
+static uint32_t accw_pc_key[4096];
+static uint16_t accw_pc_cnt[4096];
+static int accw_pc_full(uint32_t pc)
+{
+    unsigned h = (pc * 2654435761u) >> 20;
+    for (int i = 0; i < 4096; i++, h = (h + 1) & 4095) {
+        if (accw_pc_key[h] == pc + 1) return ++accw_pc_cnt[h] > ACCW_PER_PC;
+        if (!accw_pc_key[h]) { accw_pc_key[h] = pc + 1; accw_pc_cnt[h] = 1; return 0; }
+    }
+    return 0;
+}
+volatile unsigned stbox_accw_total;          /* every entry, kept or not */
+/* at the first Maddalt: the 1024 instructions before it, the registers,
+ * and a copy of the RAM that code sits in (the program may be gone by the
+ * time the host disassembles it) */
+stbox_snap_t stbox_snap;
+static void accw_snapshot(void)
+{
+    stbox_snap_t *z = &stbox_snap;
+    const unsigned idx = stbox_pc_ring_idx;
+    uint32_t lo = 0xFFFFFFFF, hi = 0;
+    for (int i = 0; i < STBOX_SNAP_PCS; i++) {
+        const uint32_t p = stbox_pc_ring[(idx - STBOX_SNAP_PCS + i) & (STBOX_PC_RING - 1)] & 0xFFFFFF;
+        z->pcs[i] = p;
+        if (p < g_ram_size) { if (p < lo) lo = p; if (p > hi) hi = p; }
+    }
+    for (int i = 0; i < 8; i++) {
+        z->d[i] = m68k_get_reg(NULL, (m68k_register_t)(M68K_REG_D0 + i));
+        z->a[i] = m68k_get_reg(NULL, (m68k_register_t)(M68K_REG_A0 + i));
+    }
+    z->sr = m68k_get_reg(NULL, M68K_REG_SR);
+    z->usp = m68k_get_reg(NULL, M68K_REG_USP);
+    z->frame = stbox_shared.frame;
+    z->len = 0;
+    if (hi >= lo) {
+        uint32_t end = hi + 32 < g_ram_size ? hi + 32 : g_ram_size;
+        if (end - lo > sizeof z->ram) lo = end - (uint32_t)sizeof z->ram;
+        z->base = lo; z->len = end - lo;
+        memcpy(z->ram, g_ram + lo, z->len);
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    z->taken = 1;
+}
+void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val)
+{
+    if (!stbox_accw_on) return;
+    const uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC);
+    /* the trap #1 vector read: a GEMDOS call. Only Maddalt ($14) is kept,
+     * as kind 'T' (address = its start, value = its size): who adds alt
+     * RAM, from where. The 68000 has stacked SR and PC on the SSP; the
+     * arguments are on the caller's stack (SSP+6 if it was in supervisor
+     * mode, else the USP). */
+    if (addr == 0x84 && kind == 'r') {
+        const uint32_t ssp = m68k_get_reg(NULL, M68K_REG_ISP) & 0xFFFFFF;
+        const uint32_t sr = accw_rd32(ssp) >> 16;
+        const uint32_t args = (sr & 0x2000) ? ssp + 6 : (m68k_get_reg(NULL, M68K_REG_USP) & 0xFFFFFF);
+        if ((accw_rd32(args) >> 16) != 0x14) return;
+        kind = 'T'; addr = accw_rd32(args + 2); val = accw_rd32(args + 6); size = 4;
+        if (!stbox_snap.taken) accw_snapshot();
+    }
+    stbox_accw_total++;
+    const unsigned n = stbox_accw_n;               /* entries kept */
+    /* the same access again (a polling loop): counted on the entry */
+    if (n) {
+        stbox_accw_t *p = &stbox_accw_ring[n - 1];
+        if (p->pc == pc && p->addr == addr && p->val == val &&
+            p->size == (uint8_t)size && p->kind == (char)kind) { p->rep++; return; }
+    }
+    if (kind != 'B' && kind != 'T' && accw_pc_full(pc)) return;   /* counted only */
+    /* the FIRST entries are kept, not the latest: a memory probe's start
+     * shows how it works, and a long one would push it out */
+    if (n >= STBOX_ACCW_RING) return;
+    stbox_accw_t *e = &stbox_accw_ring[n];
+    e->pc = pc;
+    e->addr = addr; e->val = val; e->size = (uint8_t)size; e->kind = (char)kind;
+    e->frame = stbox_shared.frame; e->rep = 1;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    stbox_accw_n = n + 1;
 }
 
 static int g_berr_nest;              /* inside bus-error processing    */
@@ -1669,6 +2000,7 @@ static void stbox_buserr(uint32_t addr)
         g_halted = 2;                /* render thread reports it once */
         return;
     }
+    stbox_accw_log('B', addr, 0, 0);
     stbox_halt_info.fault1 = addr;   /* the fault that started it all */
     g_berr_nest = 1;
     m68k_pulse_bus_error();
@@ -1694,9 +2026,9 @@ static int hw_decoded(uint32_t a)
     if (a >= 0xFF8800 && a <= 0xFF88FF) return 1;   /* PSG (mirrors)   */
     if (a >= 0xFFFA00 && a <= 0xFFFA3F) return 1;   /* MFP             */
     if (a >= 0xFFFC00 && a <= 0xFFFC07) return 1;   /* ACIAs           */
+    if (a >= 0xFF8A00 && a <= 0xFF8A3F) return blit_on();         /* BLiTTER */
     if (g_ste) {
         if (a >= 0xFF8900 && a <= 0xFF893F) return !ste_nodma();  /* DMA snd */
-        if (a >= 0xFF8A00 && a <= 0xFF8A3F) return !ste_noblit(); /* BLiTTER */
         if (a >= 0xFF9200 && a <= 0xFF923F) return 1;             /* joypads */
     }
     return 0;
@@ -1707,10 +2039,12 @@ static void     hw_write(uint32_t a, uint32_t v, int size);
 static uint16_t mw_data_read(void);           /* STE microwire, below */
 static uint16_t mw_mask_read(void);
 
+static inline void mfp_wait(void) { if (g_in_exec) m68k_use_cycles(MFP_WAIT); }
 static uint8_t mfp_read(uint32_t a)
 {
     switch (a & 0x3F) {
-        case 0x01: return (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
+        case 0x01: if (g_racsi) disk_irq_poll();  /* a real device's IRQ */
+                   return (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
         case 0x03: return mfp.aer;   case 0x05: return mfp.ddr;
         case 0x07: return mfp.iera;  case 0x09: return mfp.ierb;
         case 0x0B: return mfp.ipra;  case 0x0D: return mfp.iprb;
@@ -1732,7 +2066,7 @@ static void mfp_write(uint32_t a, uint8_t v)
 {
     switch (a & 0x3F) {
         case 0x01: mfp.gpip = v; break;
-        case 0x03: mfp.aer  = v; break;
+        case 0x03: mfp.aer  = v; g_tb_cache_ok = 0; break;   /* Timer B's edge */
         case 0x05: mfp.ddr  = v; break;
         case 0x07: mfp.iera = v; mfp.ipra &= v; break;
         case 0x09: {
@@ -1774,15 +2108,22 @@ static void mfp_write(uint32_t a, uint8_t v)
         case 0x13: mfp.imra = v; break;
         case 0x15: mfp.imrb = v; break;
         case 0x17: mfp.vr   = v; break;
-        case 0x19: mfp.tacr = v & 0x0F;
-                   if (!(v & 7)) mfp.tamain = mfp.tadr;
-                   break;
-        case 0x1B: mfp.tbcr = v & 0x0F;
-                   if (!(v & 7)) mfp.tbmain = mfp.tbdr;
-                   break;
+        /* The data register reaches the main counter only while the timer
+         * is STOPPED (control 0) - or at a timeout. Event count mode (8)
+         * is running: a write then only sets the next reload, and the
+         * count in progress goes on (68901 data sheet; Hatari mfp.c,
+         * "Timer is off, store to main counter" for TBCR == 0). The old
+         * `!(ctrl & 7)` took event mode for stopped, so a Timer B chain
+         * that writes the next count in each handler (Shadow of the Beast
+         * II: VBL sets 4, the line-66 handler sets 24) restarted the
+         * count at every write and every split came 4 lines late. A
+         * control write never loads the counter: a stopped timer keeps
+         * its count. */
+        case 0x19: mfp.tacr = v & 0x0F; break;
+        case 0x1B: mfp.tbcr = v & 0x0F; break;
         case 0x1D: mfp.tcdcr = v & 0x77; break;
-        case 0x1F: mfp.tadr = v; if (!(mfp.tacr & 7)) mfp.tamain = v; break;
-        case 0x21: mfp.tbdr = v; if (!(mfp.tbcr & 7)) mfp.tbmain = v; break;
+        case 0x1F: mfp.tadr = v; if (!(mfp.tacr & 0x0F)) mfp.tamain = v; break;
+        case 0x21: mfp.tbdr = v; if (!(mfp.tbcr & 0x0F)) mfp.tbmain = v; break;
         case 0x23: mfp.tcdr = v; if (!((mfp.tcdcr >> 4) & 7)) mfp.tcmain = v; break;
         case 0x25: mfp.tddr = v; if (!(mfp.tcdcr & 7)) mfp.tdmain = v; break;
         case 0x27: mfp.scr = v; break;
@@ -1830,7 +2171,16 @@ static uint32_t hw_read(uint32_t a, int size)
         uint32_t vc = video_counter_now() & 0xFFFFFF;
         if (a == 0xFF8205) return (vc >> 16) & 0xFF;
         if (a == 0xFF8207) return (vc >> 8) & 0xFF;
-        if (a == 0xFF8209) return vc & 0xFF;
+        if (a == 0xFF8209) {
+#ifdef STBOX_VREAD_LOG
+            {   uint32_t fc = beam_now(), ls = g_line_start; unsigned ln = g_line;
+                const uint32_t len = g_line_len ? g_line_len : 512u;
+                while (fc >= ls + len) { ls += len; ln++; }
+                printf("VR %u %02X line %u cyc %u pc %06X\n", stbox_shared.frame, vc & 0xFF, ln,
+                       fc - ls, m68k_get_reg(NULL, M68K_REG_PPC)); }
+#endif
+            return vc & 0xFF;
+        }
         return 0;                                  /* $FF8206/08: gaps */
     }
     if (a == 0xFF820A) return g_sync;
@@ -1840,6 +2190,10 @@ static uint32_t hw_read(uint32_t a, int size)
         return (a & 1) ? (w & 0xFF) : (w >> 8);
     }
     if (a == 0xFF8260) return g_res;
+
+    /* BLiTTER: an STE's, or a Mega ST's */
+    if (blit_on() && a >= 0xFF8A00 && a <= 0xFF8A3F)
+        return stbox_blit_reg_read(a, size);
 
     if (g_ste) {
         /* STE shifter */
@@ -1871,10 +2225,6 @@ static uint32_t hw_read(uint32_t a, int size)
                 default: return 0;
             }
         }
-
-        /* BLiTTER */
-        if (!ste_noblit() && a >= 0xFF8A00 && a <= 0xFF8A3F)
-            return stbox_blit_reg_read(a, size);
 
         /* enhanced joystick ports, host pads merged in (active low).
          * $FF9200: low byte = fire buttons of the selected column (bit 1
@@ -1911,8 +2261,25 @@ static uint32_t hw_read(uint32_t a, int size)
     }
 
     /* DMA/FDC */
+    if (a == 0xFF8604 && g_racsi && (fdc.dma_mode & 0x18)) {
+        const uint32_t v = stbox_racsi->r(a, 2);   /* a real device's    */
+        if (!(fdc.dma_mode & 0x10))                /* status: its data   */
+            fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;  /* is in RAM */
+        disk_irq_poll();
+        return v;
+    }
     if (a == 0xFF8604) {                           /* disk controller / count */
-        if (fdc.dma_mode & 0x10) return fdc.sector_count;
+        if (fdc.dma_mode & 0x10)
+            return (stbox_acsi && stbox_acsi->owns()) ? stbox_acsi->residual() : fdc.sector_count;
+        if (fdc.dma_mode & 0x08) {                 /* HDC (ACSI) selected */
+            if (stbox_acsi && stbox_acsi->owns()) {
+                uint8_t st = stbox_acsi->status();
+                disk_irq_poll();
+                return st;
+            }
+            return 0xFF;                           /* nobody on the bus   */
+        }
+        racsi_end();                               /* the floppy's again  */
         switch ((fdc.dma_mode >> 1) & 3) {
             case 0: {
                 /* status read releases INTRQ, like the real WD1772 */
@@ -1930,6 +2297,8 @@ static uint32_t hw_read(uint32_t a, int size)
             default: return fdc.data;
         }
     }
+    if (g_racsi && (a == 0xFF8606 || a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D))
+        return stbox_racsi->r(a, a == 0xFF8606 ? 2 : 1);
     if (a == 0xFF8606)                             /* DMA status */
         return 0x01 | (fdc.sector_count ? 0x02 : 0x00);
     if (a == 0xFF8609) return (fdc.dma_addr >> 16) & 0xFF;
@@ -1946,13 +2315,14 @@ static uint32_t hw_read(uint32_t a, int size)
     }
     if (a == 0xFF8802) return 0xFF;
 
-    /* MFP */
-    if (a >= 0xFFFA01 && a <= 0xFFFA3F) return mfp_read(a);
+    /* MFP: each access is 4 cycles longer than the 68000's own (Hatari's
+     * traced clr.b $fa1b.w = 24, move.b #,$fa1b.w = 20 on an STF) */
+    if (a >= 0xFFFA01 && a <= 0xFFFA3F) { mfp_wait(); return mfp_read(a); }
 
     /* ACIAs */
     if (a == 0xFFFC00) return acia.sr;
     if (a == 0xFFFC02) {
-        acia.sr &= (uint8_t)~0x81;                 /* clear RDRF + IRQ */
+        acia.sr &= (uint8_t)~0xA1;                 /* clear RDRF, OVRN, IRQ */
         mfp.gpip |= 0x10;                          /* GPIP4 back high  */
         return acia.rx;
     }
@@ -2006,6 +2376,9 @@ static void hw_write(uint32_t a, uint32_t v, int size)
         vev_push(VK_REZ, 0, g_res);
         return;
     }
+
+    /* BLiTTER: an STE's, or a Mega ST's */
+    if (blit_on() && a >= 0xFF8A00 && a <= 0xFF8A3F) { stbox_blit_reg_write(a, v, size); return; }
 
     if (g_ste) {
         /* STE shifter */
@@ -2080,9 +2453,6 @@ static void hw_write(uint32_t a, uint32_t v, int size)
             }
         }
 
-        /* BLiTTER */
-        if (!ste_noblit() && a >= 0xFF8A00 && a <= 0xFF8A3F) { stbox_blit_reg_write(a, v, size); return; }
-
         /* joypad column select ($FF9202, low byte of the word) */
         if (a >= 0xFF9200 && a <= 0xFF9203) {
             const int off = a & 3;
@@ -2098,7 +2468,30 @@ static void hw_write(uint32_t a, uint32_t v, int size)
 
     /* DMA/FDC */
     if (a == 0xFF8604) {
-        if (fdc.dma_mode & 0x10) { fdc.sector_count = (uint16_t)v; return; }
+        if (fdc.dma_mode & 0x10) {
+            fdc.sector_count = (uint16_t)v;
+            if (g_racsi) stbox_racsi->w(a, v, size);
+            return;
+        }
+        if (fdc.dma_mode & 0x08) {                 /* ACSI command byte   */
+            /* TOS writes mode $88 for a CDB's first byte, $8A after */
+            const bool first = (fdc.dma_mode & 0x06) == 0;
+            bool ours = false;
+            if (stbox_acsi) {
+                ours = stbox_acsi->cmd((uint8_t)v, first);
+                disk_irq_poll();
+            }
+            if (first && ours) racsi_end();        /* an image's command  */
+            else if (first && stbox_racsi) {       /* no image at this ID: */
+                racsi_end();                       /* the real bus's       */
+                g_racsi = 1;
+                stbox_racsi->begin(fdc.dma_mode, fdc.dma_addr, fdc.sector_count);
+            }
+            if (g_racsi && !ours) { stbox_racsi->w(a, v, size); disk_irq_poll(); }
+            return;
+        }
+        racsi_end();                               /* the floppy's again  */
+        if (stbox_acsi) stbox_acsi->release();
         switch ((fdc.dma_mode >> 1) & 3) {
             case 0: fdc_command((uint8_t)v); break;
             case 1: fdc.track  = (uint8_t)v; break;
@@ -2107,10 +2500,19 @@ static void hw_write(uint32_t a, uint32_t v, int size)
         }
         return;
     }
-    if (a == 0xFF8606) { fdc.dma_mode = (uint16_t)v; return; }
-    if (a == 0xFF8609) { fdc.dma_addr = (fdc.dma_addr & 0x00FFFF) | ((v & 0xFF) << 16); return; }
-    if (a == 0xFF860B) { fdc.dma_addr = (fdc.dma_addr & 0xFF00FF) | ((v & 0xFF) << 8); return; }
-    if (a == 0xFF860D) { fdc.dma_addr = (fdc.dma_addr & 0xFFFF00) | (v & 0xFF); return; }
+    if (a == 0xFF8606) {
+        if (stbox_acsi && ((fdc.dma_mode ^ v) & 0x100))
+            stbox_acsi->fifo_reset();              /* direction toggle    */
+        fdc.dma_mode = (uint16_t)v;
+        if (g_racsi) stbox_racsi->w(a, v, size);
+        return;
+    }
+    if (a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D) {
+        const int sh = a == 0xFF8609 ? 16 : a == 0xFF860B ? 8 : 0;
+        fdc.dma_addr = (fdc.dma_addr & ~(0xFFu << sh)) | ((v & 0xFF) << sh);
+        if (g_racsi) stbox_racsi->w(a, v & 0xFF, 1);
+        return;
+    }
 
     /* PSG (Hatari psg.c). The YM sits on the high data byte and decodes
      * only address bit 1 (select / data) across $FF8800-$FF88FF, so
@@ -2140,8 +2542,8 @@ static void hw_write(uint32_t a, uint32_t v, int size)
         return;
     }
 
-    /* MFP */
-    if (a >= 0xFFFA01 && a <= 0xFFFA3F) { mfp_write(a, (uint8_t)v); return; }
+    /* MFP (wait: see the read side) */
+    if (a >= 0xFFFA01 && a <= 0xFFFA3F) { mfp_wait(); mfp_write(a, (uint8_t)v); return; }
 
     /* ACIAs */
     if (a == 0xFFFC00) { acia.cr = (uint8_t)v; return; }
@@ -2155,6 +2557,24 @@ static void hw_write(uint32_t a, uint32_t v, int size)
 /* ================================================================== */
 /* Musashi bus interface (renamed via m68kconf.h)                     */
 /* ================================================================== */
+/* METAL: a guest write to the Shifter/GLUE video registers or the YM,
+ * as the CPU made it (address, size, value), at the cycle its bus access
+ * lands - the same place beam_now() puts it for the box's own GLUE. */
+static inline void metal_hw(uint32_t a, uint32_t v, int size)
+{
+    if (!stbox_metal_hw) return;
+    const uint32_t blk = a & 0xFFFF00;
+    if (blk != 0xFF8200 && blk != 0xFF8800) return;
+    uint64_t abs = g_total_cyc;
+    if (g_in_exec) { int c = ins_write_cyc(); if (c > 0) abs += (uint64_t)c; }
+    /* and where that is on the box's beam: line, cycle into it */
+    uint32_t fc = beam_now(), ls = g_line_start;
+    const uint32_t len = g_line_len ? g_line_len : 512u;
+    unsigned line = g_line;
+    while (fc >= ls + len) { ls += len; line++; }
+    stbox_metal_hw(abs, a, v, size, line, (int)(fc - ls));
+}
+
 static inline int rom_hit(uint32_t a)
 {
     return a >= g_rom_base && a < g_rom_base + g_rom_size;
@@ -2173,6 +2593,9 @@ unsigned int stbox_bus_r8(unsigned int address)
     if (rom_hit(a)) return g_rom[a - g_rom_base];
     if (a >= 0xFA0000 && a < 0xFC0000) return 0xFF; /* empty cartridge   */
     if (a >= 0xFF8000) return hw_read(a, 1) & 0xFF;
+    if (a >= 0xF00000 && a < 0xF00100 && stbox_ide_read) {
+        uint32_t v = stbox_ide_read(a, 1); disk_irq_poll(); return v & 0xFF;
+    }
     m68k_pulse_bus_error();
     return 0;
 }
@@ -2190,6 +2613,9 @@ unsigned int stbox_bus_r16(unsigned int address)
                       return (g_rom[o] << 8) | g_rom[o + 1]; }
     if (a >= 0xFA0000 && a < 0xFC0000) return 0xFFFF;
     if (a >= 0xFF8000) return hw_read(a, 2) & 0xFFFF;
+    if (a >= 0xF00000 && a < 0xF00100 && stbox_ide_read) {
+        uint32_t v = stbox_ide_read(a, 2); disk_irq_poll(); return v & 0xFFFF;
+    }
     m68k_pulse_bus_error();
     return 0;
 }
@@ -2202,6 +2628,9 @@ unsigned int stbox_bus_r16(unsigned int address)
  * would otherwise vanish into TOS's handler). */
 stbox_exc_info_t stbox_exc_ring[STBOX_EXC_RING];
 volatile unsigned stbox_exc_count;
+stbox_exc_info_t stbox_exc_head[STBOX_HEAD_EXC];
+volatile unsigned stbox_exc_head_n, stbox_exc_head_seq, stbox_exc_head_at;
+uint32_t stbox_exc_head_pcs[STBOX_HEAD_PCS];
 /* trace (vector 9) is taken per instruction by trace-based protections,
  * so it gets a counter, not a ring entry; the first one is recorded so
  * the host can say where trace was switched on and where its handler is */
@@ -2233,7 +2662,21 @@ unsigned int stbox_bus_r32(unsigned int address)
         }
     }
     if (a == 0x08 || a == 0x0C || a == 0x10 || a == 0x20) {
+        /* the head of a burst: the first exceptions after a quiet second,
+         * with the road the CPU took to the first one - a crash's storm
+         * overwrites the ring, never this */
+        static uint64_t last_exc_cyc;
+        if (g_total_cyc - last_exc_cyc > 8000000u || !stbox_exc_head_seq) {
+            stbox_exc_head_seq++;
+            stbox_exc_head_n = 0;
+            stbox_exc_head_at = stbox_exc_count;
+            const unsigned idx = stbox_pc_ring_idx;
+            for (int i = 0; i < STBOX_HEAD_PCS; i++)
+                stbox_exc_head_pcs[i] = stbox_pc_ring[(idx - STBOX_HEAD_PCS + i) & (STBOX_PC_RING - 1)];
+        }
+        last_exc_cyc = g_total_cyc;
         stbox_exc_info_t *e = &stbox_exc_ring[stbox_exc_count & (STBOX_EXC_RING - 1)];
+        e->addr = a == 0x08 ? stbox_halt_info.fault1 : 0;
         e->vector = a >> 2;
         e->ppc = m68k_get_reg(NULL, M68K_REG_PPC);
         e->pc  = m68k_get_reg(NULL, M68K_REG_PC);
@@ -2252,30 +2695,46 @@ unsigned int stbox_bus_r32(unsigned int address)
                   ((uint32_t)g_ram[m + 2] << 8) | g_ram[m + 3]
                 : 0xDEADBEEFu;
         }
+        if (stbox_exc_head_n < STBOX_HEAD_EXC) stbox_exc_head[stbox_exc_head_n++] = *e;
         __atomic_thread_fence(__ATOMIC_RELEASE);
         stbox_exc_count++;
     }
     return (stbox_bus_r16(address) << 16) | stbox_bus_r16(address + 2);
 }
 
+static void bus_w8(unsigned int address, unsigned int value);
 void stbox_bus_w8(unsigned int address, unsigned int value)
+{
+    bus_w8(address, value);
+    g_ins_wr++;                                    /* one bus cycle used */
+}
+static void bus_w8(unsigned int address, unsigned int value)
 {
     uint32_t a = address & 0xFFFFFF;
     if (a < 0x400000) {
         int ok; uint32_t m = ram_map(a, &ok);
         if (ok == 1) {
             if (stbox_watch_hi) watch_w(a, value, m68k_get_reg(NULL, M68K_REG_PPC));
-            if (a >= 8) g_ram[m] = (uint8_t)value;
+            if (a >= 8) { g_ram[m] = (uint8_t)value; metal_dirty(m, 1); }
             return;
         }
         if (ok == 0) return;                       /* open bus: sink      */
     }
-    if (a >= 0xFF8000) { hw_write(a, value, 1); return; }
+    if (a >= 0xFF8000) { metal_hw(a, value, 1); hw_write(a, value, 1); return; }
+    if (a >= 0xF00000 && a < 0xF00100 && stbox_ide_write) {
+        stbox_ide_write(a, value, 1); disk_irq_poll(); return;
+    }
     if (rom_hit(a) || (a >= 0xFA0000 && a < 0xFC0000)) return; /* ROM: sink */
     m68k_pulse_bus_error();
 }
 
+static void bus_w16(unsigned int address, unsigned int value);
 void stbox_bus_w16(unsigned int address, unsigned int value)
+{
+    bus_w16(address, value);
+    g_ins_wr++;
+}
+static void bus_w16(unsigned int address, unsigned int value)
 {
     uint32_t a = address & 0xFFFFFF;
     if (a + 1 < 0x400000) {
@@ -2283,26 +2742,33 @@ void stbox_bus_w16(unsigned int address, unsigned int value)
         if (ok == 1) {
             if (stbox_watch_hi) watch_w(a, value, m68k_get_reg(NULL, M68K_REG_PPC));
             if (a >= 8) { g_ram[m] = (uint8_t)(value >> 8);
-                          g_ram[m + 1] = (uint8_t)value; }
+                          g_ram[m + 1] = (uint8_t)value; metal_dirty(m, 2); }
             return;
         }
         if (ok == 0) return;
     }
-    if (a >= 0xFF8000) { hw_write(a, value, 2); return; }
+    if (a >= 0xFF8000) { metal_hw(a, value, 2); hw_write(a, value, 2); return; }
+    if (a >= 0xF00000 && a < 0xF00100 && stbox_ide_write) {
+        stbox_ide_write(a, value, 2); disk_irq_poll(); return;
+    }
     if (rom_hit(a) || (a >= 0xFA0000 && a < 0xFC0000)) return;
     m68k_pulse_bus_error();
 }
 
 void stbox_bus_w32(unsigned int address, unsigned int value)
 {
+    g_w32_first = 1;                   /* lands one bus cycle (4) earlier */
     stbox_bus_w16(address, value >> 16);
+    g_w32_first = 0;
     stbox_bus_w16(address + 2, value & 0xFFFF);
 }
 
 /* disassembler: side-effect-free */
+int stbox_dasm_snap;                 /* host: disassemble from stbox_snap */
 unsigned int stbox_dasm_r8(unsigned int address)
 {
     uint32_t a = address & 0xFFFFFF;
+    if (stbox_dasm_snap && a - stbox_snap.base < stbox_snap.len) return stbox_snap.ram[a - stbox_snap.base];
     if (a < g_ram_size) return g_ram[a];
     if (rom_hit(a)) return g_rom[a - g_rom_base];
     return 0;
@@ -2339,6 +2805,23 @@ void stbox_core_irq_state(uint32_t out[5])
     out[3] = ((uint32_t)mfp.vr << 24) | ((uint32_t)acia.sr << 16) |
              ((uint32_t)acia.cr << 8) | mfp.gpip;
     out[4] = (uint8_t)(acia.ft - acia.fh);
+}
+
+/* The IKBD model's joystick side, for a diagnostic line (any thread;
+ * torn values are possible). out: [0] joy0 [1] joy1 state, [2] joy0 [3]
+ * joy1 last sent, [4] joystick event mode, [5] mouse mode (0 rel, 1 abs,
+ * 2 keys, 3 off), [6] both, [7] bytes waiting in the fifo, [8] bytes
+ * dropped (fifo full), [9] input ring drops, [10]/[11] packets put out
+ * for joy0/joy1, [12] ACIA control (bit 7 = rx irq on), [13] right-
+ * button-from-fire state. */
+void stbox_input_snapshot(uint32_t out[14])
+{
+    out[0] = acia.joy[0]; out[1] = acia.joy[1];
+    out[2] = acia.joy_sent[0]; out[3] = acia.joy_sent[1];
+    out[4] = acia.joy_event; out[5] = acia.mouse_mode; out[6] = acia.both;
+    out[7] = (uint8_t)(acia.ft - acia.fh); out[8] = g_ikbd_drop; out[9] = g_in_drop;
+    out[10] = g_joy_pkts[0]; out[11] = g_joy_pkts[1];
+    out[12] = acia.cr; out[13] = acia.joy_rbutton;
 }
 
 void stbox_input_stats(uint32_t out[6])
@@ -2458,12 +2941,19 @@ void stbox_rfdc_enable(int on)
 }
 int  stbox_core_armed(void)  { return g_armed; }
 /* returns 1 exactly once per halt event (render thread reports it) */
+int stbox_core_halted(void) { return g_halted != 0; }
+
 int stbox_core_take_halt_report(void)
 {
     if (g_halted == 2) { g_halted = 1; return 1; }
     return 0;
 }
 uint32_t stbox_core_cps(void){ return g_stat_cps; }
+uint64_t stbox_core_total_cyc(void) { return g_total_cyc; }
+/* METAL: cold reset now, with the engine disarmed (the box's cycle count
+ * restarts at 0 before stboxmetal maps it onto the real beam again) */
+static void machine_cold_reset(void);
+void stbox_core_cold_reset_now(void) { g_reset_req = 0; machine_cold_reset(); }
 void stbox_core_sched_stats(uint32_t out[5])
 {
     out[0] = g_pub_calls; out[1] = g_pub_slices;
@@ -2480,6 +2970,7 @@ static void machine_cold_reset(void)
     acia.sr = 0x02;                   /* TDRE */
     acia.joy_event = 1;               /* real IKBD: on at power-up */
     memset(&fdc, 0, sizeof(fdc));
+    g_racsi = 0;
     fdc.status = diska.present ? 0x80 : 0x00;   /* media survives reset */
     g_psg_sel = 0; memset(g_psg_reg, 0, sizeof(g_psg_reg));
     g_memcfg = 0x0A;      /* power-on default: MMU maximal; TOS resizes */
@@ -2497,6 +2988,7 @@ static void machine_cold_reset(void)
     stbox_shared.hscroll = 0;
     stbox_shared.vis_lines = 200;
     g_halted = 0;
+    g_disk_irq_prev = 0;
     g_berr_nest = 0;
     g_hbl_pending = g_vbl_pending = 0;
     g_total_cyc = 0; g_mfp_fp = 0;
@@ -2537,6 +3029,7 @@ void stbox_blit_mem_w16(uint32_t a, uint16_t v)
             if (stbox_watch_hi) watch_w(a, v, m68k_get_reg(NULL, M68K_REG_PPC));
             g_ram[m] = (uint8_t)(v >> 8);
             g_ram[m + 1] = (uint8_t)v;
+            metal_dirty(m, 2);
         }
     }
 }
@@ -2664,6 +3157,7 @@ void stbox_slice(uint64_t now)
         acia_pump();
         if (fdc.pending == 1 && g_total_cyc >= fdc.event_cyc)
             fdc_complete();
+        disk_irq_poll();                           /* METAL hard disks    */
         if (fdc.pending == 2) {                    /* real op in flight    */
             if (stbox_rfdc.done) {
                 __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -2681,6 +3175,7 @@ void stbox_slice(uint64_t now)
                         if (a >= 8 && a < g_ram_size)
                             g_ram[a] = stbox_rfdc.staging[i];
                     }
+                    metal_dirty(fdc.dma_addr & 0xFFFFFF, bytes);
                     fdc.dma_addr += bytes;
                     if (fdc.sector_count >= stbox_rfdc.xferred)
                         fdc.sector_count -= stbox_rfdc.xferred;
@@ -2700,7 +3195,7 @@ void stbox_slice(uint64_t now)
          * duration; shared mode interleaves it with a CPU slice. Either way
          * the host work per pass stays one bounded unit. */
         int ran = 0;
-        if (g_ste && !ste_noblit() && stbox_blit_busy()) {
+        if (blit_on() && stbox_blit_busy()) {
             int acc = stbox_blit_step(SLICE_CYC / 4);
             ran = acc * 4;
             if (stbox_blit_hog() || acc == 0) {
@@ -2713,7 +3208,7 @@ void stbox_slice(uint64_t now)
              * interrupt it raises is taken at the next instruction */
             uint32_t budget = SLICE_CYC;
             uint32_t ev = g_next_line_cyc;
-            const uint32_t tb = tb_point();
+            const uint32_t tb = tb_due();
             if (tb < ev) ev = tb;
             if (!g_vbl_done && VBL_CYC < ev) ev = VBL_CYC;
             ev = ev > g_frame_cyc ? ev - g_frame_cyc : 1;

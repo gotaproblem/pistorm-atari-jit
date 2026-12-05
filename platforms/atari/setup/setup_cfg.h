@@ -73,6 +73,10 @@ int sc_count(const struct sc_cfg *c, const char *sec, const char *key);
 int sc_add_section(struct sc_cfg *c, const char *sec);
 int sc_copy_section(struct sc_cfg *c, const char *from, const char *to);
 int sc_del_section(struct sc_cfg *c, const char *sec);
+/* Rename [from] to [to] in place: its header line is rewritten, every line
+ * in it (comments too) stays where it is, so the build keeps its place
+ * and its comments. -1 when [from] is missing, [to] exists or is empty. */
+int sc_rename_section(struct sc_cfg *c, const char *from, const char *to);
 
 /* Write the file, keeping the previous one as <path>.bak. The new file
  * gets the owner of the directory it lands in, so a save while running

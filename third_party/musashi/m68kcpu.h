@@ -884,6 +884,43 @@ extern jmp_buf m68ki_aerr_trap;
 
 #define ADD_CYCLES(A)    m68ki_remaining_cycles += (A)
 #define USE_CYCLES(A)    m68ki_remaining_cycles -= (A)
+
+/* STBOX: the 68000's divide takes as long as its microcode loop does for
+ * these operands (Jorge Cwik's analysis; Hatari getDivu68kCycles /
+ * getDivs68kCycles), not the worst case the cycle table charges. The
+ * table's 140 (DIVU) / 158 (DIVS) are the longest case; the difference
+ * is handed back. 68000 only. */
+#include <stdint.h>
+static inline int m68ki_divu_exec(uint32_t dividend, uint16_t divisor)
+{
+	if ((dividend >> 16) >= divisor) return 10;          /* overflow */
+	int mc = 38;
+	const uint32_t hd = (uint32_t)divisor << 16;
+	for (int i = 0; i < 15; i++) {
+		const uint32_t t = dividend;
+		dividend <<= 1;
+		if ((int32_t)t < 0) dividend -= hd;
+		else { mc += 2; if (dividend >= hd) { dividend -= hd; mc--; } }
+	}
+	return mc * 2;                                       /* 76..136 */
+}
+static inline int m68ki_divs_exec(int32_t dividend, int16_t divisor)
+{
+	int mc = 6;
+	if (dividend < 0) mc++;
+	const uint32_t ad = dividend < 0 ? (uint32_t)(-(int64_t)dividend) : (uint32_t)dividend;
+	const uint16_t av = divisor < 0 ? (uint16_t)(-(int32_t)divisor) : (uint16_t)divisor;
+	if ((ad >> 16) >= av) return (mc + 2) * 2;           /* overflow */
+	uint32_t aq = ad / av;
+	mc += 55;
+	if (divisor >= 0) { if (dividend >= 0) mc--; else mc++; }
+	for (int i = 0; i < 15; i++) { if ((int16_t)aq >= 0) mc++; aq <<= 1; }
+	return mc * 2;                                       /* 120..156 */
+}
+#define m68ki_divu_cycles(dividend, divisor) do { if (CPU_TYPE_IS_010_LESS(CPU_TYPE)) \
+	USE_CYCLES(4 + m68ki_divu_exec((uint32_t)(dividend), (uint16_t)(divisor)) - 140); } while (0)
+#define m68ki_divs_cycles(dividend, divisor) do { if (CPU_TYPE_IS_010_LESS(CPU_TYPE)) \
+	USE_CYCLES(2 + m68ki_divs_exec((int32_t)(dividend), (int16_t)(divisor)) - 158); } while (0)
 #define SET_CYCLES(A)    m68ki_remaining_cycles = A
 #define GET_CYCLES()     m68ki_remaining_cycles
 #define USE_ALL_CYCLES() m68ki_remaining_cycles %= CYC_INSTRUCTION[REG_IR]
@@ -1148,6 +1185,13 @@ static inline uint m68ki_read_8_fc(uint address, uint fc)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address)) {
+		uint v = m68k_read_memory_8(ADDRESS_68K(address));
+		M68K_ACCESS_WATCH('r', address, 1, v);
+		return v;
+	}
+#endif
 	return m68k_read_memory_8(ADDRESS_68K(address));
 }
 static inline uint m68ki_read_16_fc(uint address, uint fc)
@@ -1161,6 +1205,13 @@ static inline uint m68ki_read_16_fc(uint address, uint fc)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address)) {
+		uint v = m68k_read_memory_16(ADDRESS_68K(address));
+		M68K_ACCESS_WATCH('r', address, 2, v);
+		return v;
+	}
+#endif
 	return m68k_read_memory_16(ADDRESS_68K(address));
 }
 static inline uint m68ki_read_32_fc(uint address, uint fc)
@@ -1174,6 +1225,13 @@ static inline uint m68ki_read_32_fc(uint address, uint fc)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address)) {
+		uint v = m68k_read_memory_32(ADDRESS_68K(address));
+		M68K_ACCESS_WATCH('r', address, 4, v);
+		return v;
+	}
+#endif
 	return m68k_read_memory_32(ADDRESS_68K(address));
 }
 
@@ -1187,6 +1245,10 @@ static inline void m68ki_write_8_fc(uint address, uint fc, uint value)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address))
+		M68K_ACCESS_WATCH('w', address, 1, value);
+#endif
 	m68k_write_memory_8(ADDRESS_68K(address), value);
 }
 static inline void m68ki_write_16_fc(uint address, uint fc, uint value)
@@ -1200,6 +1262,10 @@ static inline void m68ki_write_16_fc(uint address, uint fc, uint value)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address))
+		M68K_ACCESS_WATCH('w', address, 2, value);
+#endif
 	m68k_write_memory_16(ADDRESS_68K(address), value);
 }
 static inline void m68ki_write_32_fc(uint address, uint fc, uint value)
@@ -1213,6 +1279,10 @@ static inline void m68ki_write_32_fc(uint address, uint fc, uint value)
 	    address = pmmu_translate_addr(address);
 #endif
 
+#ifdef M68K_ACCESS_WATCH
+	if (M68K_ACCESS_WATCHED(address))
+		M68K_ACCESS_WATCH('w', address, 4, value);
+#endif
 	m68k_write_memory_32(ADDRESS_68K(address), value);
 }
 
@@ -2149,8 +2219,11 @@ static inline void m68ki_exception_interrupt(uint int_level)
 
 	m68ki_jump(new_pc);
 
-	/* Defer cycle counting until later */
-	USE_CYCLES(CYC_EXCEPTION[vector]);
+	/* Defer cycle counting until later. PiStorm: a vectored interrupt
+	 * (vector 64-255, the ST's MFP) costs what an autovectored one does
+	 * (44 on a 68000) - the table's entries for 64-255 are 4, meant for
+	 * nothing, and an MFP interrupt was taken 40 cycles early. */
+	USE_CYCLES(CYC_EXCEPTION[vector >= 64 ? EXCEPTION_INTERRUPT_AUTOVECTOR + int_level : vector]);
 
 #if !M68K_EMULATE_INT_ACK
 	/* Automatically clear IRQ if we are not using an acknowledge scheme */

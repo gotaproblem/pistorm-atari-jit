@@ -85,6 +85,15 @@ void ss_clear(struct ss_screen *ss, int colour);
  * 2:1 pixels; mono as is) for the emulator's screendump writer. */
 void ss_export_xrgb(const struct ss_screen *ss, uint32_t *out);
 void ss_pixel(struct ss_screen *ss, int x, int y, int colour);
+
+/* Leave the machine on a clean screen when nothing runs after us (the
+ * emulator or stboxmetal stopped, Ctrl+C, systemctl stop): resets the
+ * board's chips, brings the Shifter up on a black screen with two
+ * centred lines, and puts the same two lines on the HDMI console
+ * (/dev/tty1), which is what HDMI shows once the process has gone.
+ * Nothing is written to the bus after it: the picture stays for as
+ * long as the ST is on. */
+void ss_goodbye(const char *line1, const char *line2);
 void ss_fill(struct ss_screen *ss, int x, int y, int w, int h, int colour);
 
 #ifdef __cplusplus

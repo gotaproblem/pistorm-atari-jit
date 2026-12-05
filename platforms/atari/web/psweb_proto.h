@@ -65,7 +65,9 @@ enum psweb_setting {
   PSWEB_SET_SEARCH     = 3,   /* str = search url with %s                    */
   PSWEB_SET_HOME       = 4,   /* str                                         */
   PSWEB_SET_ZOOM       = 5,   /* b = default zoom percent                    */
-  PSWEB_SET_BLOCKER    = 6    /* b = 0/1 content blocker                     */
+  PSWEB_SET_BLOCKER    = 6,   /* b = 0/1 content blocker                     */
+  PSWEB_SET_LOG        = 7    /* str = a line for psweb's log (guest-side
+                                 traces land in the same journal, in order) */
 };
 
 struct psweb_cmd {

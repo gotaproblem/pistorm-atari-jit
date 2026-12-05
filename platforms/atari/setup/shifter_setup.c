@@ -6,7 +6,10 @@
 #include <string.h>
 #include "shifter_setup.h"
 #include "gpio/ps_protocol.h"
+#include "shifter_blank.h"
 #include "psfont8x8.h"
+#include <fcntl.h>
+#include <unistd.h>
 
 extern uint8_t fc;                        /* gpio/ps_protocol.c */
 
@@ -100,11 +103,14 @@ int ss_bringup(struct ss_screen *ss, enum ss_mode force, int hz50)
     ps_write_8(REG_VBASE_HI, (SS_SCREEN_BASE >> 16) & 0xFF);
     ps_write_8(REG_VBASE_MI, (SS_SCREEN_BASE >> 8) & 0xFF);
     ss->hz50 = hz50 ? 1 : 0;
-    ps_write_8(REG_SYNC, hz50 ? 0x02 : 0x00);   /* bit 1: 1 = 50 Hz */
 
     /* TOS convention: colour 0 = paper $777. Mono reads bit 0 of it. */
     static const uint16_t pal[4] = { 0x0777, 0x0700, 0x0070, 0x0000 };
     ss_palette(pal);
+    /* sync and rez together in the vertical blank: a change mid-display
+     * can leave the Shifter a word out of step (shifter_blank.h) */
+    shifter_wait_blank(100);
+    ps_write_8(REG_SYNC, hz50 ? 0x02 : 0x00);   /* bit 1: 1 = 50 Hz */
     ps_write_8(REG_REZ, ss->mode == SS_MODE_MONO ? 2 : 1);
 
     /* nothing on the board is known yet: force the first flush to write all */
@@ -276,5 +282,38 @@ void ss_export_xrgb(const struct ss_screen *ss, uint32_t *out)
             }
             out[(unsigned long)yo * 640 + x] = rgb[c];
         }
+    }
+}
+
+void ss_goodbye(const char *line1, const char *line2)
+{
+    static struct ss_screen gs;           /* 64K: not on the stack */
+    /* black paper, white ink, grey for the second line; mono: colour 0
+     * bit 0 clear inverts the monitor, so 0 bits show black (as STL's
+     * exit screen) */
+    static const uint16_t pal[4] = { 0x0000, 0x0777, 0x0444, 0x0777 };
+    const int n1 = line1 ? (int)strlen(line1) : 0, n2 = line2 ? (int)strlen(line2) : 0;
+
+    ps_reset_state_machine();
+    ps_pulse_reset();
+    memset(&gs, 0, sizeof gs);
+    ss_bringup(&gs, SS_MODE_AUTO, 1);
+    if (gs.shifter) {
+        ss_palette(pal);
+        memset(gs.shadow, 0, sizeof gs.shadow);
+        if (n1) ss_puts(&gs, (SS_COLS - n1) / 2, 11, line1, 1, 0);
+        if (n2) ss_puts(&gs, (SS_COLS - n2) / 2, 13, line2, gs.mode == SS_MODE_MONO ? 1 : 2, 0);
+        ss_write_full(&gs, SS_W32);
+    }
+
+    /* HDMI: the console comes back on it when the process lets go of
+     * the display - cleared, the same two lines */
+    int fd = open("/dev/tty1", O_WRONLY | O_NOCTTY);
+    if (fd >= 0) {
+        char buf[512];
+        int k = snprintf(buf, sizeof buf, "\033[2J\033[H\n\n\n\n\n  %s\n\n  %s\n",
+                         line1 ? line1 : "", line2 ? line2 : "");
+        if (k > 0 && write(fd, buf, (size_t)k) < 0) { /* nothing to do */ }
+        close(fd);
     }
 }

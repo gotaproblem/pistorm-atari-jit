@@ -226,8 +226,14 @@ static inline void ps_spin_ticks (uint64_t n)
     asm volatile ("yield" ::: "memory");
 }
 
+/* emulator.c owns it; weak here so ataritest/setupvtest link without it */
+__attribute__ ((weak)) volatile uint8_t pistorm_cpu_phase;
+uint32_t ps_cpu_seq_peek (void) { return ps_cpu_seq; }
+
 static void __attribute__ ((noinline, cold)) ps_cpu_yield_bus (void)
 {
+  const uint8_t ph = pistorm_cpu_phase;
+  pistorm_cpu_phase = 5;
   do {
     asm volatile ("dmb sy" ::: "memory");      /* our GPIO writes have landed */
     ps_cpu_seq = ++ps_cpu_seq_local;            /* even: not in a transaction  */
@@ -237,6 +243,7 @@ static void __attribute__ ((noinline, cold)) ps_cpu_yield_bus (void)
     ps_cpu_seq = ++ps_cpu_seq_local;            /* odd again                   */
     asm volatile ("dmb ish" ::: "memory");      /* odd visible before req re-read */
   } while (ps_bus_req);
+  pistorm_cpu_phase = ph;
 }
 
 /* bounded (~60 ms): the CPU thread's own stuck-cycle recovery owns the
@@ -619,6 +626,13 @@ static void rp1_setup_pins ( void )
 
   *rio_oe_set = PS_OUT_PINS;
 }
+
+/* jit_glue.cpp / newcpu.cpp ask this to pick the Pi 3's IACK defaults;
+ * a Pi 5 is not one */
+int ps_host_is_bcm2837 ( void )
+{
+  return 0;
+}
 #else
 /* Peripheral base from the device tree, so one build serves every board.
  * /proc/device-tree/soc/ranges is big-endian cells:
@@ -744,17 +758,16 @@ static void setup_gpclk ( void )
   fgets ( junk, sizeof (junk), fp );
   pclose ( fp );
 
+  /* Hz does not fit an int on a Pi 5 (2.4 GHz > 2^31): read it 64-bit */
   ptr = strchr ( junk, '=' );
-  sscanf ( (ptr + 1), "%d", &cpuf );
-  cpuf /= 1000000;
+  { long long hz = 0; if ( ptr ) sscanf ( (ptr + 1), "%lld", &hz ); cpuf = (int)(hz / 1000000); }
 
   fp = popen ( "vcgencmd measure_clock core", "r" );
   fgets ( junk, sizeof (junk), fp );
   pclose ( fp );
 
   ptr = strchr ( junk, '=' );
-  sscanf ( (ptr + 1), "%d", &coref );
-  coref /= 1000000;
+  { long long hz = 0; if ( ptr ) sscanf ( (ptr + 1), "%lld", &hz ); coref = (int)(hz / 1000000); }
 
   printf ( "[INIT] CPU clock is %d MHz\n", cpuf );
   printf ( "[INIT] CORE clock is %d MHz\n", coref );
@@ -805,6 +818,28 @@ static void setup_gpclk ( void )
 }
 
 
+/* The bus code is built for one GPIO block: the BCM2711/2837 GPIO (PI4,
+ * PI3) or the Pi 5's RP1 (PI5). Run on the other board it drove nothing:
+ * Pi 4 build on a Pi 5 (5 Dec 2026), every cycle "STUCK ~50 ms", firmware
+ * rev read as garbage, a black screen. Say so and stop instead. The
+ * board's own name, from the device tree (bcm2712 = Pi 5). */
+static int ps_board_is_pi5 ( void )
+{
+  char buf [256];
+  int fd = open ( "/proc/device-tree/compatible", O_RDONLY );
+  if ( fd < 0 )
+    return -1;
+  ssize_t n = read ( fd, buf, sizeof buf - 1 );
+  close ( fd );
+  if ( n <= 0 )
+    return -1;
+  for ( ssize_t i = 0; i < n; i++ )
+    if ( buf [i] == 0 )
+      buf [i] = ' ';
+  buf [n] = 0;
+  return strstr ( buf, "bcm2712" ) != NULL;
+}
+
 /* PI_CLK - GPCLK0 on GPIO4 for CPLD firmware 2.x (the fast-clock line).
  *
  * 2.x firmware times its read release with this clock (TXN drops 32-40 ns
@@ -827,7 +862,7 @@ static int fwrev_plausible (uint16_t fw);
 #define CM_KILL      (1u << 5)
 #define CM_BUSY      (1u << 7)
 
-static void ps_fastclk_stop (void)
+static void __attribute__((unused)) ps_fastclk_stop (void)   /* unused in the Pi 5 build */
 {
 #ifndef PI5
   if (!ps_fastclk)
@@ -900,6 +935,25 @@ static void ps_fastclk_start (void)
 
 void ps_setup_protocol ( void ) 
 {
+  {
+    const int pi5 = ps_board_is_pi5 ();
+#ifdef PI5
+    if ( pi5 == 0 )
+    {
+      fprintf ( stderr, "[GPIO] this is the Pi 5 build (PIMODEL=PI5) but the board is not a Pi 5 - "
+                        "run the Pi 4 build (~/pistorm-atari-jit; run-pistorm.sh picks it)\n" );
+      exit ( 1 );
+    }
+#else
+    if ( pi5 == 1 )
+    {
+      fprintf ( stderr, "[GPIO] this build is for the Pi 4 / Pi 3 GPIO but the board is a Pi 5 "
+                        "(RP1) - build ~/pistorm-atari-jit-pi5 with make PIMODEL=PI5 "
+                        "(run-pistorm.sh starts it on a Pi 5)\n" );
+      exit ( 1 );
+    }
+#endif
+  }
   create_dev_mem_mapping ();
   setup_gpclk ();
 
@@ -1819,13 +1873,100 @@ uint16_t ps_acia_kbd_read16 (uint32_t addr)
  * (CR1:CR0 = 11) clears the chip's receiver; the FIFO holds bytes that
  * were in that receiver, so it is cleared with it - otherwise bytes from
  * before an IKBD/ACIA reset would reach the guest after it. */
+static uint8_t acia_kbd_cr = 0x96u;        /* last CR written to the chip (TOS: $96) */
+
+/* record only (emulator.c's write path, which has no FIFO clear) */
+void ps_acia_kbd_cr_note (uint8_t cr)
+{
+  acia_kbd_cr = cr;
+}
+
 void ps_acia_kbd_ctrl_written (uint8_t cr)
 {
+  acia_kbd_cr = cr;
   if ((cr & 0x03u) != 0x03u)
     return;
   ps_lock_bus ();
   acia_kq_head = acia_kq_tail;
   ps_unlock_bus ();
+}
+
+/* KEYBOARD INTERRUPT ENABLED WITH A BYTE ALREADY WAITING.
+ *
+ * The MFP latches GPIP4 on the EDGE of the ACIA's IRQ line, and only
+ * while the channel is enabled in IERB. A byte that reaches the keyboard
+ * ACIA while the guest has the channel disabled pulls IRQ low with no
+ * latch; when the guest then enables the channel the line is already low,
+ * no edge ever comes, and no keyboard or joystick byte is taken again -
+ * the ACIA just overruns. A real ST hangs the same way; games get away
+ * with it because nobody touches the keyboard in that window.
+ *
+ * Wrath of the Demon (15 Nov 2026, Hatari trace): its loader disables
+ * every MFP channel, writes ACIA CR=$D6, sends $12 and $14, then sets
+ * IERB=IMRB=$40 - about one frame, no read of $FFFC02, no ACIA reset in
+ * between. A key or joystick change in that frame (a released hotkey,
+ * fire held to start the game) killed the keyboard and the joystick for
+ * the rest of the session: the guest never read the ACIA again.
+ *
+ * Called on the CPU thread right after the guest's IERB write has gone to
+ * the chip, when it sets bit 6 (GPIP4). If the ACIA's IRQ is asserted
+ * (status bit 7 with RDRF), give the line its edge: CR with the receive
+ * interrupt off, then the guest's CR again. The line goes high and low,
+ * the MFP latches channel 6, and the guest's own handler reads the byte
+ * from the chip. Nothing is queued, invented or reordered, and nothing
+ * happens unless the ACIA was already holding the line - which on a real
+ * ST is always a dead keyboard. Returns 1 if the line was re-edged. */
+volatile unsigned ps_acia_kbd_reedged = 0;
+
+/* Guest MFP write, after it reached the chip (both write paths). Tracks
+ * IERB and calls ps_acia_kbd_ierb_enabled when bit 6 goes 0 -> 1. The
+ * shadow starts at 0, so the first enable is checked too (harmless: it
+ * does nothing unless the ACIA holds IRQ). */
+void ps_mfp_ierb_written (uint32_t addr, uint32_t value, int size)
+{
+  static uint8_t ierb;
+  uint8_t nv;
+  addr &= 0x00FFFFFFu;
+  if (size == 1 && addr == 0x00FFFA09u)
+    nv = (uint8_t)value;
+  else if (size == 2 && addr == 0x00FFFA08u)
+    nv = (uint8_t)value;
+  else if (size == 4 && addr == 0x00FFFA06u)
+    nv = (uint8_t)value;                     /* bytes $FA07 and $FA09 */
+  else if (size == 4 && addr == 0x00FFFA08u)
+    nv = (uint8_t)(value >> 16);             /* bytes $FA09 and $FA0B */
+  else
+    return;
+  const uint8_t old = ierb;
+  ierb = nv;
+  if ((nv & 0x40u) && !(old & 0x40u) && ps_acia_kbd_ierb_enabled ())
+  {
+    if (ps_acia_kbd_reedged <= 8u)
+      fprintf (stderr, "[ACIA] keyboard interrupt enabled with a byte already waiting: "
+               "IRQ re-edged so the MFP takes it (%u so far)\n", ps_acia_kbd_reedged);
+  }
+}
+
+int ps_acia_kbd_ierb_enabled (void)
+{
+  uint8_t be = 0;
+  const uint8_t st = ps_read_8_fc (ACIA_KBD_CTRL, 5, &be);
+  if (be || (st & 0x81u) != 0x81u)          /* IRQ and RDRF */
+    return 0;
+  ps_io_t ps_io;
+  const uint8_t cr = acia_kbd_cr;
+  ps_io.addr = ACIA_KBD_CTRL;
+  ps_io.fc = 5;
+  ps_io.io_type = WRITE_BYTE;
+  ps_io.data = (uint16_t)((cr & 0x7Fu) << 8);   /* ACIA on D8-D15 */
+  ps_write (&ps_io);
+  ps_io.addr = ACIA_KBD_CTRL;
+  ps_io.fc = 5;
+  ps_io.io_type = WRITE_BYTE;
+  ps_io.data = (uint16_t)(cr << 8);
+  ps_write (&ps_io);
+  ps_acia_kbd_reedged++;
+  return 1;
 }
 
 /* ipl_task: if the keyboard ACIA holds a byte, move it into the FIFO.

@@ -202,12 +202,115 @@ static void pistorm_pc_ring_zero_slide(uaecptr pc)
  * (field case 23 Oct: EmuTOS slid through the ROM's zero padding two
  * bytes at a time - a one-word opcode, not the ori.b #0,d0 in memory). */
 static uae_u16 pistorm_op_ring[256];
+
+/* INTERRUPT TIMELINE (PISTORM_CPU_DIAG=1). The PC ring says in what order
+ * code ran; this says WHEN. Every interrupt taken, RTE, STOP and TRAP, with
+ * the real time (arch timer), the guest's 8 MHz clock and where the
+ * governor had the guest against real time - the last 1024, dumped with the
+ * crash capture. Written for Turrican II's music crash (18 Nov 2026): the
+ * Timer C handler mixes the next sample block with the mask down, one
+ * sample per Timer C tick, and must be back out before the block now
+ * playing ends; whether it is late, and by what, is a question of when. */
+struct pistorm_irqtl_e {
+	uint64_t t;             /* cntvct ticks                         */
+	uint32_t cyc;           /* guest 8 MHz cycles (low 32 bits)     */
+	int32_t  ahead_ns;      /* governor: guest ahead (+) / behind   */
+	int32_t  parked_ns;     /* governor: lead parked for a handler  */
+	uint32_t pc, sp;        /* I: handler, R: return pc, S/T: pc     */
+	uint16_t sr;            /* I: sr now, R: sr restored, S: new sr  */
+	char     k;             /* I interrupt, R rte, S stop, T trap,
+	                         * L lead written off (events.cpp)      */
+	uint8_t  lvl, vec;
+	uint8_t  fl;            /* governor: 1 handler window, 2 beam-timed
+	                         * handler live, 4 parked lead held      */
+};
+#define IRQTL_N 8192u
+static pistorm_irqtl_e pistorm_irqtl[IRQTL_N];
+static unsigned pistorm_irqtl_i;
+extern "C" long long pistorm_gov_ahead_now(long long *parked);   /* events.cpp */
+extern "C" int pistorm_gov_beam_live(void);                       /* events.cpp */
+int pistorm_handler_running(void);
+static void pistorm_irqtl_rec(char k, int lvl, int vec, uae_u32 pc, uae_u32 sp, uae_u16 sr)
+{
+	pistorm_irqtl_e *e = &pistorm_irqtl[pistorm_irqtl_i++ & (IRQTL_N - 1)];
+	uint64_t t;
+	__asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+	long long parked = 0;
+	const long long ah = pistorm_gov_ahead_now(&parked);
+	e->t = t;
+	e->cyc = (uint32_t)(get_cycles() / (CYCLE_UNIT / 2));
+	e->ahead_ns = (int32_t)(ah > 2000000000LL ? 2000000000LL : ah < -2000000000LL ? -2000000000LL : ah);
+	e->parked_ns = (int32_t)parked;
+	e->pc = pc; e->sp = sp; e->sr = sr;
+	e->k = k; e->lvl = (uint8_t)lvl; e->vec = (uint8_t)vec;
+	e->fl = (uint8_t)((pistorm_handler_running() ? 1 : 0) | (pistorm_gov_beam_live() ? 2 : 0) |
+	                  (parked ? 4 : 0));
+}
+/* events.cpp: the governor wrote a lead off (GOV_LEAD_MAX) */
+extern "C" void pistorm_irqtl_lead(void)
+{
+	if (pistorm_cpu_diag())
+		pistorm_irqtl_rec('L', 0, 0, m68k_getpc(), m68k_areg(regs, 7), regs.sr);
+}
+static void pistorm_irqtl_dump(void)
+{
+	const unsigned n = pistorm_irqtl_i < IRQTL_N ? pistorm_irqtl_i : IRQTL_N;
+	if (!n)
+		return;
+	uint64_t f;
+	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+	if (!f)
+		f = 54000000ULL;
+	const pistorm_irqtl_e *last = &pistorm_irqtl[(pistorm_irqtl_i - 1) & (IRQTL_N - 1)];
+	fprintf(stderr, "[IRQTL] last %u interrupts / RTEs / STOPs / TRAPs, oldest first:\n"
+	        "[IRQTL]  t_us(to the last) dt_us dcyc kind lvl vec pc sp sr ahead_us parked_us "
+	        "flags(1 window 2 beam 4 parked)\n", n);
+	const pistorm_irqtl_e *prev = 0;
+	for (unsigned k = 0; k < n; k++) {
+		const pistorm_irqtl_e *e = &pistorm_irqtl[(pistorm_irqtl_i - n + k) & (IRQTL_N - 1)];
+		const double t_us  = -(double)(last->t - e->t) * 1e6 / (double)f;
+		const double dt_us = prev ? (double)(e->t - prev->t) * 1e6 / (double)f : 0.0;
+		const uint32_t dcyc = prev ? e->cyc - prev->cyc : 0;
+		fprintf(stderr, "[IRQTL] %10.1f %7.1f %6u %c %u %02X %06X %06X %04X %8.1f %7.1f %u\n",
+		        t_us, dt_us, (unsigned)dcyc, e->k, e->lvl, e->vec,
+		        (unsigned)(e->pc & 0xFFFFFFu), (unsigned)(e->sp & 0xFFFFFFu), e->sr,
+		        e->ahead_ns / 1000.0, e->parked_ns / 1000.0, e->fl);
+		prev = e;
+	}
+}
+
+extern "C" void pistorm_gov_rte(uint32_t sp);   /* events.cpp, BEAM-TIMED HANDLERS */
+extern "C" void dmasnd_live_tick(void);          /* platforms/atari/audio/dmasnd_capture.c */
+extern "C" volatile int dmasnd_live_run;
 static void pistorm_compat_op(unsigned slot_before, uaecptr pc, uae_u16 op)
 {
 	if (pistorm_pc_ring_i != slot_before)
 		pistorm_op_ring[(pistorm_pc_ring_i - 1) & 255] = op;
+	if (__builtin_expect(op == 0x4E73u, 0) && regs.s)
+		pistorm_gov_rte((uint32_t)m68k_areg(regs, 7));
 	if (!pistorm_cpu_diag())
 		return;
+	if (__builtin_expect((op & 0xFFF0u) == 0x4E70u, 0) || (op & 0xFFF0u) == 0x4E40u) {
+		extern uae_u8 *natmem_offset;
+		const uae_u32 sp = m68k_areg(regs, 7);
+		if (op == 0x4E73u) {                /* RTE: where it goes back to */
+			uae_u32 rpc = 0; uae_u16 rsr = 0;
+			if (natmem_offset && sp + 6 < 0x00400000u) {
+				const uae_u8 *m = natmem_offset + sp;
+				rsr = (uae_u16)(m[0] << 8 | m[1]);
+				rpc = (uae_u32)m[2] << 24 | (uae_u32)m[3] << 16 | (uae_u32)m[4] << 8 | m[5];
+			}
+			pistorm_irqtl_rec('R', (rsr >> 8) & 7, 0, rpc, sp, rsr);
+		} else if (op == 0x4E72u) {         /* STOP #imm */
+			uae_u16 imm = 0;
+			const uae_u32 a = (pc + 2) & 0x00FFFFFEu;
+			if (natmem_offset && a < 0x00400000u)
+				imm = (uae_u16)(natmem_offset[a] << 8 | natmem_offset[a + 1]);
+			pistorm_irqtl_rec('S', (imm >> 8) & 7, 0, pc, sp, imm);
+		} else if ((op & 0xFFF0u) == 0x4E40u) {
+			pistorm_irqtl_rec('T', 0, op & 15, pc, sp, regs.sr);
+		}
+	}
 	static int said;
 	if (said)
 		return;
@@ -3337,6 +3440,100 @@ static uae_u8 atari_live_ipl_level(void)
  * $3FC) - so the MFP-only checks below must not touch it. */
 extern "C" volatile uint8_t pistorm_iack_dsp;
 
+/* IACK GUARD - a level-6 vector that is in the MFP's range but names a
+ * channel the guest has not enabled.
+ *
+ * Turrican II, Pi 4, fw 1.1b, 12 Nov 2026 (t2d capture): a level-6 IACK
+ * that was on the bus at the moment Timer B's event arrived (88 lines
+ * after its start, to within 2 us) came back $40 - channel 0, the printer
+ * BUSY input, which nothing had enabled. $40 passed every check there was
+ * (they only reject vectors OUTSIDE $40-$4F), the guest went through
+ * vector $100 at IPL 6 and never came back: black screen, no sound. In
+ * over 3 million level-6 interrupts logged before it there is not one
+ * $40.
+ *
+ * The 68901 only ever passes the vector of a channel that is ENABLED
+ * (IERA/IERB). pistorm_mfp_ier_ok holds the channels known enabled:
+ * taken from the guest's own byte writes to $FFFA07/$FFFA09, and read
+ * off the chip when it is not known (first use, or after a word/long
+ * write). A vector for any other channel is checked against the chip
+ * before it is called bad, so the shadow is only ever a fast path. A
+ * bad one is logged with the chip's state and then handled exactly as a
+ * vector outside the range always has been (in-service recovery, else
+ * the IACK is not delivered and the MFP raises again whatever it still
+ * has pending). PISTORM_IACK_GUARD=0 turns it off. */
+extern "C" volatile uint8_t pistorm_iack_real;
+extern "C" volatile uint32_t pistorm_iack_ticks;
+static volatile uint16_t pistorm_mfp_ier_ok;      /* channels known enabled      */
+static volatile uint8_t  pistorm_mfp_ier_known;   /* bit0 IERB, bit1 IERA valid  */
+extern "C" void pistorm_mfp_ier_note(uint32_t addr, uint32_t value, int size)
+{
+	addr &= 0x00FFFFFFu;
+	if (addr + size <= 0x00FFFA06u || addr > 0x00FFFA09u)
+		return;
+	if (size == 1 && addr == 0x00FFFA07u) {
+		pistorm_mfp_ier_ok = (uint16_t)((pistorm_mfp_ier_ok & 0x00FFu) | ((value & 0xFFu) << 8));
+		pistorm_mfp_ier_known |= 2;
+	} else if (size == 1 && addr == 0x00FFFA09u) {
+		pistorm_mfp_ier_ok = (uint16_t)((pistorm_mfp_ier_ok & 0xFF00u) | (value & 0xFFu));
+		pistorm_mfp_ier_known |= 1;
+	} else if (size != 1)
+		pistorm_mfp_ier_known = 0;        /* word/long: ask the chip     */
+}
+
+/* true = `vec` ($40-$4F) names a channel that is not enabled */
+static bool atari_mfp_vector_not_enabled(const uae_u8 vec)
+{
+#ifdef PISTORM_ATARI
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("PISTORM_IACK_GUARD");
+		on = !(e && *e == '0');
+	}
+	if (!on || !pistorm_iack_real)
+		return false;
+	const uint16_t bit = (uint16_t)(1u << (vec & 0x0F));
+	if (pistorm_mfp_ier_known == 3 && (pistorm_mfp_ier_ok & bit))
+		return false;                     /* the usual case: one test    */
+	uint8_t be = 0, wb = 0;
+	const uae_u8 iera = ps_read_8_fc(0x00FFFA07u, 5, &be); wb |= be;
+	const uae_u8 ierb = ps_read_8_fc(0x00FFFA09u, 5, &be); wb |= be;
+	if (wb) {
+		g_buserr = 0;
+		return false;                     /* cannot tell: leave it alone */
+	}
+	pistorm_mfp_ier_ok = (uint16_t)((iera << 8) | ierb);
+	pistorm_mfp_ier_known = 3;
+	if (pistorm_mfp_ier_ok & bit)
+		return false;
+	{
+		static uint32_t n;
+		const uae_u8 ipra = ps_read_8_fc(0x00FFFA0Bu, 5, &be);
+		const uae_u8 iprb = ps_read_8_fc(0x00FFFA0Du, 5, &be);
+		const uae_u8 isra = ps_read_8_fc(0x00FFFA0Fu, 5, &be);
+		const uae_u8 isrb = ps_read_8_fc(0x00FFFA11u, 5, &be);
+		const uae_u8 imra = ps_read_8_fc(0x00FFFA13u, 5, &be);
+		const uae_u8 imrb = ps_read_8_fc(0x00FFFA15u, 5, &be);
+		const uae_u8 vr   = ps_read_8_fc(0x00FFFA17u, 5, &be);
+		uint8_t live = 0xEE;
+		ps_read_ipl(&live);
+		g_buserr = 0;
+		n++;
+		if (n <= 32 || (n & 0x3ff) == 0)
+			fprintf(stderr, "[IACK-GUARD] level-6 vector $%02X: channel %u is not enabled "
+				"(IER %02X/%02X IPR %02X/%02X ISR %02X/%02X IMR %02X/%02X VR %02X) "
+				"iack cycle %u ticks, IPL now %u, pc %06X - not delivered (count %u)\n",
+				(unsigned)vec, (unsigned)(vec & 0x0F), iera, ierb, ipra, iprb,
+				isra, isrb, imra, imrb, vr, (unsigned)pistorm_iack_ticks,
+				(unsigned)live, (unsigned)(m68k_getpc() & 0x00FFFFFFu), n);
+	}
+	return true;
+#else
+	(void)vec;
+	return false;
+#endif
+}
+
 static bool atari_iack_vector_is_valid(const int level, const int bus_vector)
 {
 	if (level == 6 && pistorm_iack_dsp)
@@ -4104,6 +4301,30 @@ static void add_approximate_exception_cycles(int nr)
 		{
 			/* Interrupts */
 			cycles = 44;
+#ifdef PISTORM_ATARI
+			/* An ST's interrupts cost more than the generic 44: the IACK
+			 * bus cycle comes on top (Hatari cpu/newcpu.c, m68000.h, all
+			 * measured on real STs):
+			 *   level 6, the MFP: 12 cycles before the IACK, the MFP's
+			 *     vectored IACK 12, then 32 for the frame and the vector:
+			 *     56 cycles.
+			 *   level 2 HBL / level 4 VBL: autovectored - VPA makes the
+			 *     IACK wait for the E clock (every 10 cycles): 12, then
+			 *     0..9 to the next E edge, then 10, then 32: 54..63 cycles.
+			 * The real IACK has already happened on the real bus; this is
+			 * the guest's clock, which the governor paces and the
+			 * beam-timed handlers are placed by - 12 cycles (1.5 us) short
+			 * for every interrupt otherwise. The E clock's phase is the
+			 * guest clock's here, as in Hatari (CyclesGlobalClockCounter):
+			 * the same 0..9 spread a real ST shows. */
+			if (nr == 30)
+				cycles = 56;
+			else if (nr == 26 || nr == 28) {
+				const evt_t c8 = get_cycles() / (CYCLE_UNIT / 2) + 12;
+				const int e = (int)((10 - c8 % 10) % 10);
+				cycles = 54 + e;
+			}
+#endif
 		}
 		else if (nr >= 32 && nr <= 47)
 		{
@@ -4881,6 +5102,19 @@ extern "C" void pistorm_exit_state_dump(void)
 		fprintf(stderr, " %08X", m68k_areg(regs, i));
 	fprintf(stderr, "\n");
 	pistorm_dump_stack_longs("ssp", regs.s ? m68k_areg(regs, 7) : regs.isp);
+	fprintf(stderr, "[EXIT]   cacr=%08X vbr=%08X\n", (unsigned)regs.cacr, (unsigned)regs.vbr);
+	/* PISTORM_EXIT_RAMDUMP=<file>: ST-RAM ($000000-$3FFFFF) as the guest
+	 * left it, to disassemble a hang the PC alone cannot explain */
+	{
+		const char *fn = getenv("PISTORM_EXIT_RAMDUMP");
+		if (fn && *fn && natmem_offset) {
+			FILE *f = fopen(fn, "wb");
+			size_t n = f ? fwrite(natmem_offset, 1, 0x400000u, f) : 0;
+			if (f) fclose(f);
+			fprintf(stderr, "[EXIT]   ST-RAM $000000-$3FFFFF -> %s%s\n", fn,
+				n == 0x400000u ? "" : " - FAILED");
+		}
+	}
 	void pistorm_exc_ring_dump(void);
 	pistorm_exc_ring_dump();
 #if CPU_PC_RING
@@ -4981,14 +5215,91 @@ void pistorm_exc_ring_dump(void)
  * the top of the stack, read from the host mirror so it cannot fault -
  * the first 8 times, without PISTORM_CPU_DIAG: a TOS/MiNT panic shows
  * the registers only, and by then the evidence is gone. */
+/* PISTORM_CPU_DIAG=1, the FIRST address error outside the ROM: everything
+ * needed to tell a guest bug from an emulator one, in one go, as it
+ * happens (Turrican II, 17 Nov 2026: printed at the emulator's stop, the
+ * exception ring had rolled past the fault).
+ *   - the exception ring NOW (the interrupts leading in, with registers)
+ *   - the code around the PC (128 bytes) and every RAM handler the
+ *     interrupt vectors point at (autovectors $64-$7C, MFP $100-$13C,
+ *     96 bytes each) - to disassemble
+ *   - the last video-counter reads and what the guest was given
+ *     (pistorm_natmem.cpp: back-dated reads), and the governor's beam
+ *     counters (cpu/events.cpp) */
+void pistorm_exc_ring_dump(void);
+extern "C" void pistorm_vcr_dump(void);                 /* pistorm_natmem.cpp */
+extern "C" void pistorm_gov_beam_dump(void);            /* cpu/events.cpp */
+static void pistorm_crash_capture(void)
+{
+	extern uae_u8 *natmem_offset;
+	const uaecptr pc = regs.instruction_pc ? regs.instruction_pc : m68k_getpc();
+	fprintf(stderr, "[CRASH] ===== first address error outside the ROM: pc %08X sr %04X "
+		"usp %08X ssp %08X =====\n", (unsigned)pc, (unsigned)regs.sr,
+		(unsigned)(regs.s ? regs.usp : m68k_areg(regs, 7)),
+		(unsigned)(regs.s ? m68k_areg(regs, 7) : regs.isp));
+	pistorm_exc_ring_dump();
+	auto mem = [&](const char *what, uae_u32 a, uae_u32 n) {
+		a &= 0x00FFFFFEu;
+		if (a < 0x400u || a + n >= 0x00400000u)
+			return;
+		fprintf(stderr, "[CRASH] %s %06X:", what, (unsigned)a);
+		for (uae_u32 i = 0; i < n; i += 2) {
+			if (i && !(i & 31))
+				fprintf(stderr, "\n[CRASH] %s %06X:", what, (unsigned)(a + i));
+			fprintf(stderr, " %02X%02X", natmem_offset[a + i], natmem_offset[a + i + 1]);
+		}
+		fprintf(stderr, "\n");
+	};
+	mem("code", pc - 64, 128);
+	uae_u32 seen[40]; int ns = 0;
+	for (uae_u32 v = 0x64; v <= 0x13C; v += 4) {
+		if (v > 0x7C && v < 0x100)
+			continue;
+		const uae_u32 t = ((uae_u32)natmem_offset[v] << 24 | (uae_u32)natmem_offset[v + 1] << 16 |
+		                   (uae_u32)natmem_offset[v + 2] << 8 | natmem_offset[v + 3]) & 0x00FFFFFFu;
+		fprintf(stderr, "[CRASH] vector %03X -> %06X\n", (unsigned)v, (unsigned)t);
+		bool dup = false;
+		for (int i = 0; i < ns; i++) dup |= seen[i] == t;
+		if (!dup && ns < 40 && t >= 0x400u && t < 0x00400000u) {
+			seen[ns++] = t;
+			char w[24]; snprintf(w, sizeof w, "handler@%03X", (unsigned)v);
+			mem(w, t, 96);
+		}
+	}
+	/* the code the last 256 pcs ran through, 64-byte blocks (RAM only) -
+	 * enough to disassemble what led here, not only the crash site */
+	{
+		uae_u32 blk[32]; int nb = 0;
+		for (unsigned k = 0; k < 256 && nb < 32; k++) {
+			const uae_u32 a = pistorm_pc_ring[(pistorm_pc_ring_i + k) & 255] & 0x00FFFFC0u;
+			if (a < 0x400u || a >= 0x00400000u)
+				continue;
+			bool dup = false;
+			for (int i = 0; i < nb; i++) dup |= blk[i] == a;
+			if (!dup)
+				blk[nb++] = a;
+		}
+		for (int i = 0; i < nb; i++)
+			mem("ring", blk[i], 64);
+	}
+	pistorm_irqtl_dump();
+	pistorm_vcr_dump();
+	pistorm_gov_beam_dump();
+	fprintf(stderr, "[CRASH] ===== end =====\n");
+	fflush(stderr);
+}
+
 extern "C" void falcon_trace_mark(const char *why);   /* falcon_hw.c */
 static void pistorm_bad_opcode_dump(int nr)
 {
-	static int shown;
+	static int shown, shown3;
 	extern uae_u8 *natmem_offset;
-	if (shown >= 8 || !natmem_offset)
+	/* address errors (3) count apart: the illegal-instruction probes
+	 * every TOS boot makes must not use up the ones a crash needs */
+	int *cnt = nr == 3 ? &shown3 : &shown;
+	if (*cnt >= 8 || !natmem_offset)
 		return;
-	shown++;
+	(*cnt)++;
 	extern uint32_t tt_ram_size;
 	const uae_u32 top = 0x01000000u + tt_ram_size - 0x40u;   /* mirrored */
 	uaecptr pc = regs.instruction_pc ? regs.instruction_pc : m68k_getpc();
@@ -5000,15 +5311,21 @@ static void pistorm_bad_opcode_dump(int nr)
 	 * and only with PISTORM_CPU_DIAG=1 - 19 Oct 2026, it was drowning
 	 * every boot log. */
 	fprintf(stderr, "[CPU] %s %04X at %08X (sr %04X sp %08X)%s\n",
-		nr == 4 ? "illegal instruction" : "Line F", (unsigned)regs.opcode,
+		nr == 4 ? "illegal instruction" : nr == 3 ? "address error" : "Line F",
+		(unsigned)regs.opcode,
 		(unsigned)pc, (unsigned)regs.sr, (unsigned)sp,
 		pistorm_cpu_diag() ? ":" : "  (PISTORM_CPU_DIAG=1 for code/stack/registers/PC ring)");
+	if (nr == 3)
+		fprintf(stderr, "[CPU]   address error: %s %08X (instruction at %08X, opcode %04X)\n",
+			last_writeaccess_for_exception_3 ? "write to" : "read of",
+			(unsigned)last_fault_for_exception_3, (unsigned)last_addr_for_exception_3,
+			(unsigned)last_op_for_exception_3);
 	if (!pistorm_cpu_diag())
 		return;
 	{
 		/* PISTORM_DSP_TRACE: hold the Falcon host-port trace as it was
 		 * when the 68k went astray, and write it (no-op otherwise) */
-		falcon_trace_mark(nr == 4 ? "68k illegal instruction" : "68k Line F");
+		falcon_trace_mark(nr == 4 ? "68k illegal instruction" : nr == 3 ? "68k address error" : "68k Line F");
 	}
 	if (pc >= 0x20u && pc < top && !(pc >= 0x00E00000u && pc < 0x01000000u)) {
 		uaecptr a0 = (pc - 0x20u) & ~1u;
@@ -5098,6 +5415,19 @@ void REGPARAM2 Exception(int nr)
 	 * trap through it constantly - so dumping it buried the console */
 	if (nr == 4)
 		pistorm_bad_opcode_dump(nr);
+	/* an address error outside the ROM: a program crashing (TOS draws
+	 * three bombs). Turrican II, 17 Nov 2026: one at $2432C in the game's
+	 * main loop, now and then - the exception ring had rolled past it by
+	 * the time it was printed, so dump it as it happens */
+	else if (nr == 3) {
+		uaecptr apc = regs.instruction_pc ? regs.instruction_pc : m68k_getpc();
+		if (!(apc >= 0x00E00000u && apc < 0x01000000u)) {
+			static int full;
+			pistorm_bad_opcode_dump(nr);
+			if (!full++ && pistorm_cpu_diag())
+				pistorm_crash_capture();
+		}
+	}
 #if CPU_EXCEPTION_TRACE
 	extern volatile uint8_t g_buserr;
 	extern volatile uint32_t g_buserr_addr; /* your ps_protocol fault address */
@@ -5179,8 +5509,16 @@ void REGPARAM2 Exception(int nr)
 
 			/* fault-class: capture the instruction and register file so
 			 * the first bad lap is self-explanatory in the dump */
-			e->has_regs = faultclass ? 1 : 0;
+			/* registers for EVERY entry (interrupts too): a crash that a
+			 * handler set up shows as a register changed between two
+			 * interrupt entries; code words only for fault-class */
+			e->has_regs = 1;
+			for (int r = 0; r < 8; r++) {
+				e->dreg[r] = m68k_dreg(regs, r);
+				e->areg[r] = m68k_areg(regs, r);
+			}
 			memset(e->code, 0, sizeof e->code);
+			memset(e->pre, 0, sizeof e->pre);
 			if (faultclass) {
 				/* full 32-bit pc (TT-RAM code!); only strip the odd bit.
 				 * 24-bit map: pistorm_pc_executable() judges the PC with
@@ -5496,6 +5834,7 @@ extern "C" int pistorm_hbl_handler_is_rte(void)
 
 #include "platforms/atari/raster_trace.h"
 void pistorm_handler_enter(void);
+extern void pistorm_gov_irq_entry(void);   /* events.cpp */
 void pistorm_handler_pre(void);
 void pistorm_handler_post(void);
 static void do_interrupt (int nr)
@@ -5774,7 +6113,7 @@ static void do_interrupt (int nr)
 					noack_candidate_vec = 0;
 				}
 			}
-		else if (vec < 0x40 || vec > 0x4F)
+		else if (vec < 0x40 || vec > 0x4F || atari_mfp_vector_not_enabled(vec))
 		{
 			/* The physical IACK cycle COMPLETED - the MFP set the acked
 			 * channel's in-service bit and cleared its pending bit - but
@@ -5817,7 +6156,10 @@ static void do_interrupt (int nr)
 				}
 				bad_iack_count++;
 				interrupt_taken = false;
-				clear_irq_latch = false;
+				/* IACK GUARD (in-range vector, channel not enabled): drop
+				 * the latch - the sampler latches level 6 again within one
+				 * pass if the MFP still asks. No IACK is fired blind. */
+				clear_irq_latch = (vec >= 0x40 && vec <= 0x4F);
 			}
 		}
 		else
@@ -5826,8 +6168,20 @@ static void do_interrupt (int nr)
 			noack_candidate_vec = 0;
 		}
 	}
+	if (nr == 6 && !interrupt_taken && pistorm_tl_enabled())
+		pistorm_tl_cpu('Q', (uint8_t)nr, (uint8_t)(pistorm_iack_vector & 0xFFu),
+		               (uint8_t)((interrupt_taken ? 1 : 0) | (clear_irq_latch ? 2 : 0) |
+		                         ((pistorm_iack_vector & 0xFFFFu) == 0xFFFEu ? 4 : 0)),
+		               m68k_getpc() & 0x00FFFFFFu);
 	if (interrupt_taken) {
+		/* STE DMA sound, LIVE CAPTURE: the bytes played so far are taken
+		 * before the handler can refill them (dmasnd_capture.c) */
+		if (__builtin_expect(dmasnd_live_run, 0))
+			dmasnd_live_tick();
 		Exception (exception_nr);
+		if (pistorm_cpu_diag())
+			pistorm_irqtl_rec('I', nr, pistorm_iack_vector & 0xFF, m68k_getpc(),
+			                  m68k_areg(regs, 7), regs.sr);
 		pistorm_handler_post();
 		pistorm_handler_enter();            /* governor: no pauses in here */
 	}
@@ -6159,8 +6513,10 @@ static evt_t pistorm_handler_cap(void)
 	return hnd_cap;
 }
 
+evt_t pistorm_irq_cyc;      /* events.cpp, BEAM-TIMED HANDLERS: do_interrupt's start */
 void pistorm_handler_pre(void)
 {
+	pistorm_irq_cyc = get_cycles();
 	if (pistorm_handler_cap() == 0)
 		return;
 	hnd_pre_cyc = get_cycles();
@@ -6191,15 +6547,62 @@ int pistorm_handler_running(void)
 
 void pistorm_handler_enter(void)
 {
-	if (pistorm_handler_cap() == 0 || pistorm_handler_running())
-		return;                             /* off, or nested: keep the outer */
+	if (pistorm_handler_cap() == 0)
+		return;
+	if (pistorm_handler_running()) {
+		/* NESTED: keep the outer handler's window, but this interrupt
+		 * also happens NOW - park the lead the outer one has built up.
+		 * Turrican II title (t2f, 12 Nov 2026): the Timer C handler
+		 * lowers its mask to 3 and plays the music inside its window,
+		 * unpaced; the line-198 Timer B came in on top of it with the
+		 * guest 55-178 us ahead, its first $FF8209 read (pistorm_gov_sync)
+		 * waited all of that out and missed the border window - 2 of the
+		 * 4 failed frames in the raster trace. */
+		pistorm_gov_irq_entry();
+		return;
+	}
 	hnd_sp0  = m68k_areg(regs, 7);
 	hnd_cyc0 = get_cycles();
 	hnd_on   = 1;
+	pistorm_gov_irq_entry();            /* events.cpp: the handler starts from real time */
 }
 
 /* events.cpp's governor: is an interrupt waiting that the CPU would take
  * now? Same test as intlev() below. */
+/* STALL PROBE (emulator.c): read from ipl_task, diagnostics only */
+extern "C" void pistorm_cpu_peek(uint32_t *pc, uint32_t *icnt, uint8_t *mask,
+                                 uint8_t *in_handler)
+{
+	*pc = (uint32_t)regs.instruction_pc & 0x00FFFFFFu;
+	*icnt = (uint32_t)regs.instruction_cnt;
+	*mask = (uint8_t)regs.intmask;
+	*in_handler = (uint8_t)pistorm_handler_running();
+}
+
+extern "C" uint32_t pistorm_cur_pc(void)
+{
+	return (uint32_t)regs.instruction_pc & 0x00FFFFFFu;
+}
+
+extern "C" uint16_t pistorm_cur_sr(void)
+{
+	MakeSR();
+	return (uint16_t)regs.sr;
+}
+
+/* events.cpp, BEAM-TIMED HANDLERS: the supervisor stack pointer now, and
+ * whether a handler that started with the stack at `sp` is still running
+ * (supervisor, the stack no higher: its RTE has not popped its frame) */
+extern "C" uint32_t pistorm_cur_ssp(void)
+{
+	return regs.s ? (uint32_t)m68k_areg(regs, 7) : 0xFFFFFFFFu;
+}
+
+extern "C" int pistorm_sp_live(uint32_t sp)
+{
+	return regs.s && (uint32_t)m68k_areg(regs, 7) <= sp;
+}
+
 int pistorm_irq_deliverable(void)
 {
 	return g_irq > regs.intmask;
@@ -8123,6 +8526,36 @@ static void m68k_run_1()
 				cpu_cycles = (*cpufunctbl[r->opcode])(r->opcode) & 0xffff;
 				if (!regs.loop_mode)
 					regs.ird = regs.opcode;
+#ifdef PISTORM_ATARI
+				/* THE ST'S 4-CYCLE BUS GRID (PISTORM_ROUND4=0: off). On an
+				 * ST every 68000 bus cycle starts on a 4-clock boundary (the
+				 * MMU/GLUE hold it off otherwise), so an instruction whose
+				 * length is not a multiple of 4 costs the next one the
+				 * difference: dbra taken is 10 clocks on paper and 12 on an
+				 * ST, lsl.l by an odd count 8+2n -> the next multiple of 4.
+				 * This core counts the paper figure. Measured in Hatari with
+				 * the regression suite's first CPU test, a dbra loop: 6675
+				 * kHz where the paper says 8000. Delay loops are built from
+				 * exactly these instructions: Turrican II's lower border
+				 * (12 Nov 2026) pads with lsl.l and dbra between its counter
+				 * read and its 60 Hz write, which Hatari lands at line 199
+				 * cycle 420 in every frame and we landed at 384-392, 8 clocks
+				 * past the line end it must stay behind. Each instruction is
+				 * rounded up to a multiple of 4 (Hatari's long-standing
+				 * rule; the rare "pairing" cases that save 4 are not
+				 * modelled). */
+				{
+					static int round4 = -1;
+					if (round4 < 0) {
+						const char *e = getenv("PISTORM_ROUND4");
+						round4 = !(e && *e == '0');
+					}
+					if (round4) {
+						const int g = 4 * (CYCLE_UNIT / 2);
+						cpu_cycles = (cpu_cycles + g - 1) / g * g;
+					}
+				}
+#endif
 				cpu_cycles = adjust_cycles(cpu_cycles);
 				do_cycles(cpu_cycles);
 				regs.instruction_cnt++;

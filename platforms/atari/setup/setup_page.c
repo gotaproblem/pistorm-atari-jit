@@ -42,6 +42,7 @@
 #include "setup_cfg.h"
 #include "setup_enums.h"
 #include "setup_hdmi.h"
+#include "native_probe.h"
 
 #define MAX_ROWS   96
 #define MAX_BUILDS 16
@@ -527,6 +528,9 @@ static int usable(const struct row *r)
     return 1;
 }
 
+static int metal_fixed(const struct sc_cfg *c, const char *sec, const char *key);
+static const char *metal_why(const char *key);
+
 /* step the cursor, skipping rows that cannot be used; stays put at the ends */
 static void move_sel(struct state *st, int dir)
 {
@@ -581,6 +585,30 @@ static void drop_by_rules(struct state *st)
  * and turns the ACSI switch off (the Falcon's port is SCSI) - the image
  * lines stay in the file, ignored, for when the build is an ST again. */
 static int acsi_switch_line(const struct state *st);
+
+/* DMA sound and the LMC1992 are STE (and Falcon) hardware. On any other
+ * machine both are written off - `dma_sound disabled`, `lmc 0` - rather
+ * than left to the defaults: lmc is ON when its line is absent. Returns
+ * what it changed, for the message. */
+static const char *sound_follow(struct state *st)
+{
+    const char *m = sc_get(&st->cfg, st->sec, "machine");
+    if (!se_machine_rule("dma_sound", m))
+        return "";
+    int d = 0, l = 0;
+    const char *v = sc_get(&st->cfg, st->sec, "dma_sound");
+    if (!v || strcasecmp(v, "disabled")) {
+        sc_set(&st->cfg, st->sec, "dma_sound", "disabled");
+        d = 1;
+    }
+    v = sc_get(&st->cfg, st->sec, "lmc");
+    if (!v || strcmp(v, "0")) {
+        sc_set(&st->cfg, st->sec, "lmc", "0");
+        l = 1;
+    }
+    return d && l ? "-dma_sound -lmc" : d ? "-dma_sound" : l ? "-lmc" : "";
+}
+
 static void apply_machine(struct state *st)
 {
     const char *m = sc_get(&st->cfg, st->sec, "machine");
@@ -612,6 +640,11 @@ static void apply_machine(struct state *st)
         se_machine_rule("cpu_compatible", m) &&
         sc_set(&st->cfg, st->sec, "cpu_compatible", NULL) == 0)
         DID("%s-cpu_compatible", *did ? " " : "");
+    {
+        const char *snd = sound_follow(st);
+        if (*snd)
+            DID("%s%s", *did ? " " : "", snd);
+    }
     {
         char sh[48];
         sp_shifter_follow(&st->cfg, st->sec, "machine", sh, sizeof sh);
@@ -786,6 +819,8 @@ static void build_drive_rows(struct state *st)
         r->slot = i;
     }
     drow(st, ROW_LABEL, "hostfs", 0, 1, DRIVE_SLOTS + 2, "");
+    /* stboxmetal has no host folders: greyed, the lines stay */
+    const char *no_hostfs = metal_fixed(&st->cfg, st->sec, "hostfs") ? metal_why("hostfs") : NULL;
     int line = DRIVE_SLOTS + 3, room = SS_ROWS - ROW_LIST - FOOTER;
     for (int i = 0; i < ns && line < room; i++, line++) {
         const char *v = sc_get_n(&st->cfg, st->sec, "hostfs", i);
@@ -793,9 +828,12 @@ static void build_drive_rows(struct state *st)
         snprintf(lab, sizeof lab, "%c:", v && *v ? (char)toupper((unsigned char)*v) : '?');
         r = drow(st, ROW_SLOT, "hostfs", i, 1, line, lab);
         r->ticked = 1;
+        r->why = no_hostfs;
     }
-    if (line < room)
-        drow(st, ROW_ADD, "hostfs", ns, 1, line, "+");
+    if (line < room) {
+        r = drow(st, ROW_ADD, "hostfs", ns, 1, line, "+");
+        r->why = no_hostfs;
+    }
     st->row[st->nrow].kind = ROW_SAVE; st->row[st->nrow++].text[0] = '\0';
     st->row[st->nrow].kind = ROW_BOOT; st->row[st->nrow++].text[0] = '\0';
     if (st->sel >= st->nrow) st->sel = st->nrow - 1;
@@ -879,6 +917,110 @@ static void jit_follow(struct state *st, const char *key)
     }
 }
 
+/* engine metal: stboxmetal is a 68000 at 8 MHz, interpreted, so the
+ * build says so - cpu 68000 and the JIT off (jit_power 0) - and what
+ * needed a bigger cpu or the JIT goes with it (fpu, mmu, ttram,
+ * jit_cache). Both rows are then fixed while the engine is metal.
+ *
+ * Every other key stboxmetal does not read is greyed too ("not on
+ * metal"): its line stays in the file for when the build is an
+ * emulator build again. The keys it reads (stbox_metal.c m_load_cfg) are
+ * the list below; stram_size it reads only to say it is ignored - the
+ * box has the real ST's RAM - so choosing metal takes that line out
+ * (the RAM follows the machine). */
+static int engine_metal(const struct sc_cfg *c, const char *sec)
+{
+    const char *e = sc_get(c, sec, "engine");
+    return e && !strncasecmp(e, "metal", 5);
+}
+
+static const char *const metal_reads[] = {
+    "engine", "machine", "rom", "blitter", "ym2149", "dma_sound", "native_hdmi",
+    "usb", "ide", "hdd", "acsi", "fdd", NULL
+};
+
+static int metal_fixed(const struct sc_cfg *c, const char *sec, const char *key)
+{
+    if (!engine_metal(c, sec) || !strncasecmp(key, "metal_", 6))
+        return 0;
+    for (int i = 0; metal_reads[i]; i++)
+        if (!strcasecmp(key, metal_reads[i]))
+            return 0;
+    return 1;
+}
+
+static const char *metal_why(const char *key)
+{
+    return !strcasecmp(key, "cpu") || !strcasecmp(key, "jit_power")
+         ? "engine metal" : "not on metal";
+}
+
+/* metal is the board's machine (stbox_metal.c m_board): `machine` follows
+ * it, and the blitter / DMA sound can only be switched off, on a board
+ * that has them - an ST gets nothing it lacks */
+static const char *metal_board_why(const struct sc_cfg *c, const char *sec, const char *key)
+{
+    if (!engine_metal(c, sec))
+        return NULL;
+    if (!strcasecmp(key, "machine"))
+        return "the board's";
+    if (!strcasecmp(key, "blitter") && np_board_ste() != 1 && np_board_blitter() != 1)
+        return "not on this ST";
+    if (!strcasecmp(key, "dma_sound") && np_board_ste() != 1)
+        return "not on this ST";
+    return NULL;
+}
+
+static void engine_follow(struct state *st)
+{
+    if (!engine_metal(&st->cfg, st->sec))
+        return;
+    const char *cpu = sc_get(&st->cfg, st->sec, "cpu");
+    const char *jp  = sc_get(&st->cfg, st->sec, "jit_power");
+    int changed = 0;
+    if (!cpu || strcmp(cpu, "68000")) {
+        sc_set(&st->cfg, st->sec, "cpu", "68000");
+        changed = 1;
+    }
+    if (!jp || strtol(jp, NULL, 0) != 0) {
+        sc_set(&st->cfg, st->sec, "jit_power", "0");
+        changed = 1;
+    }
+    const int ram = sc_get(&st->cfg, st->sec, "stram_size") != NULL ||
+                    sc_get(&st->cfg, st->sec, "machine") != NULL;
+    if (ram) {
+        sc_set(&st->cfg, st->sec, "stram_size", NULL);   /* the ST's own RAM */
+        sc_set(&st->cfg, st->sec, "machine", NULL);      /* the board's machine */
+    }
+    if (!changed && !ram)
+        return;
+    if (changed) {
+        drop_by_rules(st);                 /* fpu, mmu, ttram ... */
+        char did[48];
+        sp_jit_follow(&st->cfg, st->sec, "jit_power", did, sizeof did);
+    }
+    snprintf(st->msg, sizeof st->msg, "metal: 68000, JIT off%s",
+             ram ? ", machine+RAM the board's" : "");
+}
+
+/* A build with the STE video personality: machine ste, and shifter ste
+ * (a missing shifter line follows the machine). config_file.c's
+ * emulator_config_shifter_ste() is the same rule. */
+static int build_ste_video(const struct sc_cfg *c, const char *sec)
+{
+    const char *m = sc_get(c, sec, "machine");
+    if (!m || strcasecmp(m, "ste"))
+        return 0;
+    const char *sh = sc_get(c, sec, "shifter");
+    return !sh || !strcasecmp(sh, "ste");
+}
+
+/* The line the page shows for an STE build on an ST board: the ST's
+ * Shifter has no $FF820D/$FF820F/$FF8265, so STE screens can be wrong on
+ * the ST monitor; the HDMI mirror shows them right (emulator.c says the
+ * same at boot). */
+#define STE_ON_ST_WARNING "ST board: STE video may be wrong on ST monitor (HDMI is right)"
+
 /*
  * The shifter follows the machine: st and megast have the ST shifter,
  * ste the STE one, so changing the machine sets `shifter` to match. On an
@@ -894,8 +1036,8 @@ void sp_shifter_follow(struct sc_cfg *c, const char *sec, const char *key,
     const char *m  = sc_get(c, sec, "machine");
     int mi = (m && *m) ? se_index("machine", m) : 0;      /* absent = st */
     const char *mw = se_choice("machine", mi < 0 ? 0 : mi);
-    if (!mw || !strcasecmp(mw, "falcon"))
-        return;
+    if (!mw || !strcasecmp(mw, "falcon") || !strcasecmp(mw, "tt"))
+        return;                         /* their video is not the STE's */
     int ste = !strcasecmp(mw, "ste");
     const char *sh = sc_get(c, sec, "shifter");
     int is_ste = sh && se_index("shifter", sh) >= 0 &&
@@ -907,6 +1049,14 @@ void sp_shifter_follow(struct sc_cfg *c, const char *sec, const char *key,
     } else if (!strcasecmp(key, "shifter") && is_ste && !ste) {
         if (sc_set(c, sec, "shifter", "st") == 0)
             snprintf(did, n, "shifter ste needs machine ste - kept st");
+    }
+    /* the STE video is only certain on HDMI: an STE build has it on */
+    if (build_ste_video(c, sec)) {
+        const char *h = sc_get(c, sec, "native_hdmi");
+        if ((!h || !sp_row_on("native_hdmi", h)) &&
+            sc_set(c, sec, "native_hdmi", "enabled") == 0)
+            snprintf(did + strlen(did), n - strlen(did), "%s+native_hdmi",
+                     *did ? " " : "");
     }
 }
 
@@ -979,6 +1129,10 @@ static void build_rows(struct state *st)
         r->why = se_env_rule(k, st->sec);
         if (!r->why) r->why = se_cpu_rule(k, cpu);
         if (!r->why) r->why = se_machine_rule(k, machine);
+        if (!r->why && metal_fixed(&st->cfg, st->sec, k))
+            r->why = metal_why(k);
+        if (!r->why)
+            r->why = metal_board_why(&st->cfg, st->sec, k);
         if (!r->why && (!r->ticked || !strncasecmp(k, "comp", 4)))
             r->why = sp_jit_rule(&st->cfg, st->sec, k);
     }
@@ -1234,6 +1388,8 @@ static void tick_row(struct state *st, int open_editor_for_text)
     }
     if (!strcasecmp(r->text, "machine"))
         apply_machine(st);
+    if (!strcasecmp(r->text, "engine"))
+        engine_follow(st);
 }
 
 static void commit_edit(struct state *st)
@@ -1344,6 +1500,8 @@ static void choose_accept(struct state *st)
         }
         if (!strcasecmp(r->text, "machine"))
             apply_machine(st);
+        if (!strcasecmp(r->text, "engine"))
+            engine_follow(st);
         jit_follow(st, r->text);
         if (!strcasecmp(r->text, "shifter")) {
             char sh[48];
@@ -1421,6 +1579,11 @@ static void draw_builds(struct ss_screen *ss, const struct state *st)
     ss_puts(ss, 1, SS_ROWS - 3, line, hi, 0);
     ss_clear_row(ss, SS_ROWS - 2, 0);
     ss_clear_row(ss, SS_ROWS - 1, 0);
+    if (!st->naming && !st->copying && st->nbuilds &&
+        build_ste_video(&st->cfg, st->builds[st->bsel]) && np_board_ste() == 0) {
+        snprintf(line, sizeof line, "%.15s: %s", st->builds[st->bsel], STE_ON_ST_WARNING);
+        ss_puts(ss, 1, SS_ROWS - 2, line, hi, 0);
+    }
     if (st->naming) {
         ss_puts(ss, 1, SS_ROWS - 2, "becomes the section [name]: letters, digits, - and _, 15 at most",
                 hi, 0);
@@ -1679,8 +1842,34 @@ static void snap(struct ss_screen *ss, struct state *st)
     printf("[SETUP] screen dump %s\n", path);
 }
 
+/* Where keys come from: si_poll, unless STL supplies its own reader
+ * (it owns the ACIA and the USB devices while the page is up). */
+static sp_poll_fn poll_fn = si_poll;
+void sp_set_poll(sp_poll_fn fn) { poll_fn = fn ? fn : si_poll; }
+
+static enum sp_result run(struct ss_screen *ss, const char *cfg_path,
+                          char *chosen, unsigned long chosen_len,
+                          const char *edit_sec);
+
 enum sp_result sp_run(struct ss_screen *ss, const char *cfg_path,
                       char *chosen, unsigned long chosen_len)
+{
+    return run(ss, cfg_path, chosen, chosen_len, NULL);
+}
+
+enum sp_result sp_run_edit(struct ss_screen *ss, const char *cfg_path,
+                           const char *section, char *chosen,
+                           unsigned long chosen_len)
+{
+    return run(ss, cfg_path, chosen, chosen_len, section ? section : "");
+}
+
+/* edit_sec NULL: the whole page, as at boot. "": the builds screen with no
+ * countdown (STL's Settings). A name: that build's editor only, and
+ * leaving it ends the page (STL's per-environment Settings). */
+static enum sp_result run(struct ss_screen *ss, const char *cfg_path,
+                          char *chosen, unsigned long chosen_len,
+                          const char *edit_sec)
 {
     static struct state st;
     memset(&st, 0, sizeof st);
@@ -1688,8 +1877,15 @@ enum sp_result sp_run(struct ss_screen *ss, const char *cfg_path,
         return SP_ERROR;
     load_builds(&st);
     clock_load(&st.cfg);
-    st.secs = sc_get_int(&st.cfg, "psctrl", "countdown", 5);
+    st.secs = edit_sec ? -1 : sc_get_int(&st.cfg, "psctrl", "countdown", 5);
     st.screen = SCR_BUILDS;
+    int edit_only = edit_sec && *edit_sec;
+    if (edit_only) {
+        snprintf(st.sec, sizeof st.sec, "%s", edit_sec);
+        st.screen = SCR_EDIT; st.tab = 0; st.sel = 0; st.top = 0;
+        if (build_ste_video(&st.cfg, st.sec) && np_board_ste() == 0)
+            snprintf(st.msg, sizeof st.msg, "%.63s", STE_ON_ST_WARNING);
+    }
 
     /* PISTORM_SETUP_TRACE=1: every key and what it did, on the console -
      * the way to see where a page that stops responding got to */
@@ -1702,7 +1898,7 @@ enum sp_result sp_run(struct ss_screen *ss, const char *cfg_path,
         ss_flush(ss);
         sh_present(ss);
 
-        struct si_event e = si_poll(100);
+        struct si_event e = poll_fn(100);
         if (trace && e.key != SI_NONE) {
             char kn[32];
             printf("[SETUP] key %s on row '%s' ord %d -> ", si_key_name(&e, kn, sizeof kn),
@@ -1755,6 +1951,8 @@ enum sp_result sp_run(struct ss_screen *ss, const char *cfg_path,
                     snprintf(st.sec, sizeof st.sec, "%s", st.builds[st.bsel]);
                     st.screen = SCR_EDIT; st.tab = 0; st.sel = 0; st.top = 0;
                     st.msg[0] = '\0';
+                    if (build_ste_video(&st.cfg, st.sec) && np_board_ste() == 0)
+                        snprintf(st.msg, sizeof st.msg, "%.63s", STE_ON_ST_WARNING);
                 } else if (e.ch == 'n' || e.ch == 'N') {
                     if (st.nbuilds >= MAX_BUILDS)
                         snprintf(st.msg, sizeof st.msg, "%d builds is as many as the page lists", MAX_BUILDS);
@@ -1867,6 +2065,16 @@ enum sp_result sp_run(struct ss_screen *ss, const char *cfg_path,
                     edit_row(&st);
                 break;
             case SI_ESC:
+                if (edit_only) {                 /* back to STL */
+                    if (st.cfg.dirty && !st.warned) {
+                        st.warned = 1;
+                        snprintf(st.msg, sizeof st.msg,
+                                 "unsaved changes - Save keeps them, ESC again drops them");
+                        break;
+                    }
+                    snprintf(chosen, chosen_len, "%s", st.sec);
+                    return SP_QUIT;
+                }
                 st.screen = SCR_BUILDS; st.msg[0] = '\0';
                 load_builds(&st);
                 break;
@@ -1892,4 +2100,245 @@ boot:
     }
     snprintf(chosen, chosen_len, "%s", st.boot);
     return SP_BOOT;
+}
+
+/* ================================================================== */
+/* the editor as a model, for STL's own settings window              */
+/* ================================================================== */
+/*
+ * The same state, rows and rules as the page's editor - build_rows,
+ * tick, edit_row, choose_accept, commit_edit and the picker run exactly
+ * as they do for the page - with the drawing and the keys left to the
+ * caller. One build at a time.
+ */
+static struct state mst;
+
+int spm_open(const char *cfg_path, const char *section)
+{
+    memset(&mst, 0, sizeof mst);
+    if (sc_load(&mst.cfg, cfg_path) != 0)
+        return -1;
+    load_builds(&mst);
+    snprintf(mst.sec, sizeof mst.sec, "%s", section);
+    mst.screen = SCR_EDIT;
+    mst.secs = -1;
+    mst.tab = SE_TAB_MACHINE;
+    engine_follow(&mst);                   /* an older metal build: say so */
+    if (*sound_follow(&mst) && !mst.msg[0])   /* an ST with DMA sound / lmc on */
+        snprintf(mst.msg, sizeof mst.msg, "not an STE: DMA sound and LMC off");
+    build_rows(&mst);
+    if (build_ste_video(&mst.cfg, mst.sec) && np_board_ste() == 0)
+        snprintf(mst.msg, sizeof mst.msg, "%.63s", STE_ON_ST_WARNING);
+    return 0;
+}
+
+int spm_tab(void)            { return mst.tab; }
+void spm_set_tab(int tab)
+{
+    mst.tab = (tab % SE_TAB_N + SE_TAB_N) % SE_TAB_N;
+    mst.sel = mst.top = 0;
+    mst.choosing = mst.picking = mst.editing = 0;
+    build_rows(&mst);
+}
+
+int spm_rows(void)           { return mst.nrow - 2; }   /* less Save, Boot */
+
+void spm_row(int i, struct spm_row *o)
+{
+    memset(o, 0, sizeof *o);
+    if (i < 0 || i >= spm_rows())
+        return;
+    const struct row *r = &mst.row[i];
+    const char *k = r->text;
+    const char *v = r->ord >= 0 ? sc_get_n(&mst.cfg, mst.sec, k, r->ord) : NULL;
+    char vbuf[SC_LINE_LEN];
+    snprintf(o->key, sizeof o->key, "%s", k);
+    o->on = r->ticked;
+    o->usable = usable(r);
+    o->why = r->why;
+    if (!o->why && r->blocked) {
+        snprintf(o->whybuf, sizeof o->whybuf, "needs %.20s",
+                 r->kind == ROW_SLOT && !strcasecmp(k, "hdd") ? "ide" :
+                 se_needs(k) ? se_needs(k) : k);
+        o->why = o->whybuf;
+    }
+    switch (r->kind) {
+    case ROW_LABEL:
+        o->kind = SPM_LABEL;
+        snprintf(o->name, sizeof o->name, "%s", !strcasecmp(k, "fdd") ? "Floppy drives" :
+                 !strcasecmp(k, "hostfs") ? "Host folders (hostfs)" : k);
+        return;
+    case ROW_ADD:
+        o->kind = SPM_ADD;
+        snprintf(o->name, sizeof o->name, "%s +", k);
+        snprintf(o->value, sizeof o->value, "add a drive");
+        o->is_text = 1;
+        return;
+    case ROW_SLOT: {
+        o->kind = SPM_SLOT;
+        snprintf(o->name, sizeof o->name, "  %s %s", k, r->label);
+        const char *val = "empty";
+        if (r->ticked && v) {
+            int sl;
+            if (is_disk(k))
+                val = slot_of(v, &sl);
+            else {
+                val = sp_row_value(k, v, vbuf, sizeof vbuf);
+                if (!strcasecmp(k, "hostfs") && val[1] == ':')
+                    val += 2 + (val[2] == ' ');
+            }
+        }
+        snprintf(o->value, sizeof o->value, "%s", val);
+        o->is_file = image_base_key(k) != NULL;
+        o->is_text = !o->is_file;
+        return;
+    }
+    default:
+        break;
+    }
+    o->kind = SPM_KEY;
+    snprintf(o->name, sizeof o->name, "%s", sp_row_label(k, v));
+    if (mst.tab == SE_TAB_DRIVES || se_kind(k) == SE_K_SWITCH) {
+        o->is_switch = 1;
+        snprintf(o->value, sizeof o->value, "%s", r->ticked ? "on" : "off");
+        return;
+    }
+    const char *val = row_value(&mst, r, vbuf, sizeof vbuf);
+    /* A list key with no line: the page shows what TICKING would write
+     * (beside an empty box); with no box here that read as the setting.
+     * Show what applies instead - the list's own "not set" choice, else
+     * "not set" (machine: config_file.c's st). */
+    if (!r->ticked && se_kind(k) == SE_K_LIST && !se_known_default(k)) {
+        int ns = se_index_exact(k, "");
+        val = ns >= 0 ? se_label(k, ns) :
+              !strcasecmp(k, "machine") ? "st (not set)" : "not set";
+    }
+    if ((r->why || r->blocked) && !r->ticked)
+        val = "empty";
+    /* metal: the box has the real ST's RAM */
+    if ((!strcasecmp(k, "stram_size") || !strcasecmp(k, "machine")) &&
+        engine_metal(&mst.cfg, mst.sec))
+        val = "follows the machine";
+    {   /* metal on a board without the chip: whatever the line says */
+        const char *bw = metal_board_why(&mst.cfg, mst.sec, k);
+        if (bw && !strcmp(bw, "not on this ST"))
+            val = "none";
+    }
+    snprintf(o->value, sizeof o->value, "%s", val);
+    o->is_list = se_count(k) > 0;
+    o->is_file = !o->is_list && image_base_key(k) != NULL;
+    o->is_text = !o->is_list && !o->is_file;
+    long lo, hi;
+    if (!o->why && se_kind(k) == SE_K_INT) {
+        if (se_int_range(k, &lo, &hi))
+            snprintf(o->whybuf, sizeof o->whybuf, "default %.10s, %d to %d",
+                     se_tick_value(k), (int)lo, (int)hi);
+        else
+            snprintf(o->whybuf, sizeof o->whybuf, "default %.10s", se_tick_value(k));
+        o->hint = o->whybuf;
+    }
+}
+
+static enum spm_mode mode_now(void)
+{
+    if (mst.choosing) return SPM_CHOOSE;
+    if (mst.picking)  return SPM_PICK;
+    if (mst.editing)  return SPM_EDIT;
+    return SPM_DONE;
+}
+
+static void sel_row(int i)
+{
+    mst.sel = i;
+    mst.choosing = mst.picking = mst.editing = 0;
+}
+
+enum spm_mode spm_activate(int i)
+{
+    if (i < 0 || i >= spm_rows())
+        return SPM_DONE;
+    sel_row(i);
+    edit_row(&mst);
+    enum spm_mode m = mode_now();
+    if (m == SPM_DONE)
+        build_rows(&mst);
+    return m;
+}
+
+enum spm_mode spm_toggle(int i)
+{
+    if (i < 0 || i >= spm_rows())
+        return SPM_DONE;
+    sel_row(i);
+    tick(&mst, 1);
+    enum spm_mode m = mode_now();
+    if (m == SPM_DONE)
+        build_rows(&mst);
+    return m;
+}
+
+int spm_choices(void)              { return mst.choosing ? se_count(mst.row[mst.sel].text) : 0; }
+const char *spm_choice(int i)      { return se_label(mst.row[mst.sel].text, i); }
+int spm_choice_off(int i)          { return choice_is_off(mst.row[mst.sel].text, i); }
+int spm_choice_cur(void)           { return mst.choice; }
+void spm_choose(int i)
+{
+    if (!mst.choosing)
+        return;
+    mst.choice = i;
+    choose_accept(&mst);
+    build_rows(&mst);
+}
+
+int spm_files(void)                { return mst.picking ? mst.nfiles : 0; }
+const char *spm_file(int i)        { return i >= 0 && i < mst.nfiles ? mst.files[i] : ""; }
+int spm_file_cur(void)             { return mst.pick - 1; }       /* -1 none */
+enum spm_mode spm_pick(int i)
+{
+    if (!mst.picking)
+        return mode_now();
+    mst.picking = 0;
+    if (i < 0) {                       /* type a name instead */
+        mst.editing = 1;
+        return SPM_EDIT;
+    }
+    snprintf(mst.edit, sizeof mst.edit, "%s", mst.files[i]);
+    commit_edit(&mst);
+    enum spm_mode m = mode_now();
+    if (m == SPM_DONE)
+        build_rows(&mst);
+    return m;
+}
+
+const char *spm_edit_text(void)    { return mst.edit; }
+enum spm_mode spm_commit(const char *text)
+{
+    snprintf(mst.edit, sizeof mst.edit, "%s", text ? text : "");
+    commit_edit(&mst);
+    enum spm_mode m = mode_now();      /* still editing = refused, see msg */
+    if (m == SPM_DONE)
+        build_rows(&mst);
+    return m;
+}
+
+void spm_cancel(void)
+{
+    mst.choosing = mst.picking = mst.editing = 0;
+    mst.msg[0] = '\0';
+    build_rows(&mst);
+}
+
+const char *spm_msg(void)          { return mst.msg; }
+int spm_dirty(void)                { return mst.cfg.dirty; }
+const char *spm_section(void)      { return mst.sec; }
+
+int spm_save(void)
+{
+    sp_fill_defaults(&mst.cfg);
+    if (sc_save(&mst.cfg, NULL) == 0) {
+        snprintf(mst.msg, sizeof mst.msg, "saved");
+        return 0;
+    }
+    snprintf(mst.msg, sizeof mst.msg, "SAVE FAILED - %.48s", sc_save_error(&mst.cfg));
+    return -1;
 }

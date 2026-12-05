@@ -39,17 +39,80 @@ command -v sudo >/dev/null || die "sudo is required but not installed."
 
 # ask VAR "Prompt" DEFAULT(y|n)
 #   honours env var $VAR (1/y/yes = yes); else prompts on a TTY; else uses default.
+# Every answer is recorded (step_note) for the summary at the end - and,
+# if the script stops early, for the one printed then (on_exit) - with
+# where it came from: asked, a VAR= setting, or the default.
+STEPS=()
+NO_TTY_SAID=
+step_note() { STEPS+=("$1|$2|$3"); }    # VAR yes|no|skip source
 ask() {
   local var="$1" prompt="$2" def="${3:-n}" ans
   if [ -n "${!var:-}" ]; then
-    case "${!var}" in 1|y|Y|yes) return 0 ;; *) return 1 ;; esac
+    case "${!var}" in
+      1|y|Y|yes) step_note "$var" yes "set: $var=${!var}"; return 0 ;;
+      *)         step_note "$var" no  "set: $var=${!var}"; return 1 ;;
+    esac
   fi
   if [ -t 0 ]; then
     read -r -p "$prompt [$([ "$def" = y ] && echo 'Y/n' || echo 'y/N')] " ans || true
-    case "${ans:-$def}" in y|Y|yes) return 0 ;; *) return 1 ;; esac
+    local src=asked
+    [ -z "$ans" ] && src="asked, Enter = default"
+    case "${ans:-$def}" in
+      y|Y|yes) step_note "$var" yes "$src"; return 0 ;;
+      *)       step_note "$var" no  "$src"; return 1 ;;
+    esac
   fi
-  [ "$def" = y ]
+  # no terminal (ssh without -t, input piped or redirected): say so once,
+  # or every question silently takes its default
+  if [ -z "$NO_TTY_SAID" ]; then
+    NO_TTY_SAID=1
+    warn "No terminal to ask in (the input is not a terminal): every question takes its default."
+    warn "Choose with settings instead, e.g.  SERVICE=1 BUILD=1 ./install-full.sh  (see --help)"
+  fi
+  if [ "$def" = y ]; then step_note "$var" yes "default, no terminal"; return 0; fi
+  step_note "$var" no "default, no terminal"
+  return 1
 }
+step_label() {
+  case "$1" in
+    KILLGUI)  echo "desktop off, console boot" ;;
+    TUNE)     echo "OS tuning (tools/pi4-tune.sh)" ;;
+    NOHZ)     echo "tickless kernel" ;;
+    BUILD)    echo "build the emulator" ;;
+    SERVICE)  echo "auto-start on boot (pistorm.service)" ;;
+    CADGUARD) echo "Ctrl+Alt+Del reboot off" ;;
+    WEB)      echo "web browser engine (psweb)" ;;
+    DOS)      echo "DOS games (psdos)" ;;
+    SAMBA)    echo "Samba share" ;;
+    MACFIX)   echo "atariclean + Samba for Macs" ;;
+    *)        echo "$1" ;;
+  esac
+}
+summary() {
+  [ ${#STEPS[@]} -gt 0 ] || return 0
+  echo "  Steps:"
+  local e v a src
+  for e in "${STEPS[@]}"; do
+    IFS='|' read -r v a src <<<"$e"
+    printf '    %-4s %-38s (%s)\n' "$a" "$(step_label "$v")" "$src"
+  done
+}
+# A failing command stops the script (set -e) - often without an obvious
+# message, and every step after it is silently not done. Say so, and what
+# was reached.
+INSTALL_MAIN=
+on_exit() {
+  local rc=$?
+  if [ "$rc" -ne 0 ] && [ -n "$INSTALL_MAIN" ]; then
+    {
+      echo
+      printf '\033[1;31m[x]\033[0m %s\n' "The installer stopped before the end (exit $rc): see the error above."
+      echo "  The steps after the last one below were not reached - nothing after it was done."
+      summary
+    } >&2
+  fi
+}
+trap on_exit EXIT
 
 # Inside a chroot (the APJ-OS SD-image build) systemd is not running and
 # `systemctl enable --now` refuses outright, so there units are only
@@ -125,12 +188,29 @@ uninstall() {
     warn "No [pistorm] Samba share — skipped"
   fi
 
+  # the OS tuning (tools/pi4-tune.sh): services, cloud-init, runtime unit,
+  # sysctl - before the boot files, which are restored from the older
+  # pre-install backups just below
+  if [ -d /var/backups/pi4-tune/orig ]; then
+    say "Reverting the OS tuning (tools/pi4-tune.sh --revert)"
+    sudo bash "$HERE/tools/pi4-tune.sh" --revert || warn "pi4-tune.sh --revert failed - see above"
+  fi
+
   # Boot files — restore the pre-install backups (exact inverse of the merge)
   if [ -e "$BOOT/config-bak.txt" ]; then
     say "Restoring config.txt from backup"
     sudo cp "$BOOT/config-bak.txt" "$BOOT/config.txt"
   else
     warn "No config-bak.txt — leaving config.txt as-is"
+  fi
+  # the tickless kernel's files (config.txt above no longer selects them)
+  if [ -d "$BOOT/nohz" ] || [ -d /lib/modules/6.18.50-v8-nohz ]; then
+    say "Removing the tickless kernel ($BOOT/nohz, /lib/modules/6.18.50-v8-nohz)"
+    if [ "$(uname -r)" = 6.18.50-v8-nohz ]; then
+      warn "it is the running kernel - its files are kept until after the reboot; run --uninstall again then"
+    else
+      sudo rm -rf "$BOOT/nohz" /lib/modules/6.18.50-v8-nohz
+    fi
   fi
   if [ -e "$BOOT/cmdline-bak.txt" ]; then
     say "Restoring cmdline.txt from backup"
@@ -164,6 +244,18 @@ Non-interactive env overrides (1/y/yes = yes, anything else = no):
   CADGUARD=1  mask Ctrl+Alt+Del console reboot (default yes)
   WEB=1       psweb + WPE WebKit browser engine
   DOS=1       psdos + DOSBox Pure (DOS games in DOSGEM, ~30 min build)
+  TUNE=1      tools/pi4-tune.sh: Linux on cores 0-1, the emulator alone on
+              2-3; unused services, cloud-init (after first boot) and the
+              serial console off - default yes (Pi 3 / 3A+ / Zero 2 W / Pi 4);
+              its KEEP_AVAHI, KEEP_NMBD, KEEP_SWAP, KEEP_DOCKER, KEEP_WINBIND,
+              KEEP_CLOUDINIT, KEEP_SERIAL, KEEP_WIFI are passed on to it
+  NOHZ=1      boot the tickless kernel (6.18.50-v8-nohz, tools/nohz-kernel)
+              - default yes; NOHZ=0 keeps the stock kernel
+  NOHZ_PKG=/path/nohz-kernel-6.18.50.tar.gz   a local package (default:
+              looked for in ../nohz-build/, tools/nohz-kernel/ and ../;
+              none there: downloaded from the GitHub release and checked
+              against the SHA-256 pinned here, NOHZ_SHA256)
+  NOHZ_URL=https://.../nohz-kernel-6.18.50.tar.gz   download from here
   MACFIX=1    atariclean + nightly timer + Samba Apple settings (default yes)
   SAMBA=1     guest [pistorm] Samba share
   KILLGUI=1   disable a desktop environment if one is found
@@ -174,6 +266,8 @@ EOF
   "") ;;
   *) die "Unknown argument '$1' (try --help)" ;;
 esac
+
+INSTALL_MAIN=1                               # on_exit reports an early stop from here
 
 # --------------------------------------------------------------------------
 # 0. Pre-flight (install path only): JIT requirements + no desktop environment
@@ -268,7 +362,7 @@ sudo apt-get install -y \
   libavformat-dev libavcodec-dev libavutil-dev \
   libswscale-dev libswresample-dev \
   libpoppler-glib-dev libcairo2-dev poppler-data fonts-urw-base35 \
-  libasound2-dev ffmpeg cifs-utils
+  libasound2-dev ffmpeg cifs-utils curl
 
 # ---- SDL3 -----------------------------------------------------------------
 # Debian ships libsdl3-dev from trixie (Raspberry Pi OS 13) onwards. On a
@@ -467,6 +561,103 @@ if [ -e "$HERE/configs/cmdline.txt" ]; then
 fi
 
 # --------------------------------------------------------------------------
+# 3a. Optional: tune the OS for the emulator (tools/pi4-tune.sh). Linux keeps
+#     cores 0-1, the emulator has 2-3 to itself; services nothing here uses
+#     go, and the ones that held up the boot (measured on the Pi 4 and the
+#     3A+: cloud-init after first boot ~5 s, nmbd 3.5 s, e2scrub_reap 1.6 s,
+#     samba-ad-dc 1.4 s, the serial console in the kernel's boot). Its own
+#     --revert undoes it; --uninstall below runs that.
+# --------------------------------------------------------------------------
+tune_model="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo unknown)"
+case "$tune_model" in
+  *"Pi 5"*|*"Pi 500"*|*"Compute Module 5"*)
+    say "Pi 5: tools/pi4-tune.sh is for Pi 3 / Zero 2 W / Pi 4 - skipped"
+    step_note TUNE skip "Pi 5" ;;
+  *)
+    if ask TUNE "Tune the OS for the emulator (tools/pi4-tune.sh)?" y; then
+      say "Tuning the OS (tools/pi4-tune.sh --apply)"
+      # KEEP_WIFI=1: its "auto" turns Wi-Fi off when wlan0 has no address
+      # yet - wrong during an install (apj-wifi may set it up at first boot)
+      # sudo starts from a clean environment: every KEEP_* the user set is
+      # passed on by name, or pi4-tune.sh would use its own defaults
+      tune_env=(KEEP_WIFI="${KEEP_WIFI:-1}")
+      for v in KEEP_AVAHI KEEP_SWAP KEEP_DOCKER KEEP_WINBIND KEEP_NMBD KEEP_CLOUDINIT KEEP_SERIAL; do
+        [ -n "${!v:-}" ] && tune_env+=("$v=${!v}")
+      done
+      say "  with ${tune_env[*]}"
+      sudo env "${tune_env[@]}" bash "$HERE/tools/pi4-tune.sh" --apply ||
+        warn "tools/pi4-tune.sh failed (see above) - the OS is left as it was"
+    fi ;;
+esac
+
+# --------------------------------------------------------------------------
+# 3b. Optional: the tickless kernel (tools/nohz-kernel/). The stock kernel's
+#     250 Hz tick lands on the emulation cores (2-3) and shows as raster
+#     jitter (Defender of the Crown's bottom lines); a kernel built with
+#     nohz_full stops it - cmdline.txt above already asks for nohz_full=2,3.
+#     The kernel is built in an arm64 VM (build-nohz-kernel.sh, about an
+#     hour); this installs the package it makes - a local one if there is
+#     one (NOHZ_PKG, ../nohz-build/, tools/nohz-kernel/, ../: so a new build
+#     can be tried before it is published), else the one on the GitHub
+#     release, refused unless it matches the SHA-256 pinned below - kept in
+#     the repo, not next to the download, so a swapped file on the release
+#     cannot pass. Pi 3 / 3A+ / Zero 2 W / Pi 4 - the Pi 5 keeps its own
+#     kernel.
+# --------------------------------------------------------------------------
+NOHZ_REL=6.18.50-v8-nohz
+nohz_pkg="${NOHZ_PKG:-}"
+if [ -z "$nohz_pkg" ]; then
+  for c in "$ROOT/nohz-build/nohz-kernel-6.18.50.tar.gz" \
+           "$HERE/tools/nohz-kernel/nohz-kernel-6.18.50.tar.gz" \
+           "$ROOT/nohz-kernel-6.18.50.tar.gz"; do
+    [ -f "$c" ] && { nohz_pkg="$c"; break; }
+  done
+fi
+# The release asset: nohz-kernel-6.18.50.tar.gz on the release tagged
+# nohz-kernel-6.18.50. Its SHA-256 (build-nohz-kernel.sh prints it; a new
+# build means a new value here): built 19 Nov 2026, tested on the Pi 4 and
+# the Pi 3A+.
+NOHZ_SHA256="${NOHZ_SHA256:-17b31e08f59dc02998b41896dddce53206f628073ff8ff73e6f2376b04ef5dfe}"
+NOHZ_URL="${NOHZ_URL:-https://github.com/gotaproblem/pistorm-atari-jit/releases/download/nohz-kernel-6.18.50/nohz-kernel-6.18.50.tar.gz}"
+nohz_fetch() {                                   # -> sets nohz_pkg, or returns 1
+  local d="$ROOT/nohz-build" f=nohz-kernel-6.18.50.tar.gz
+  mkdir -p "$d"
+  say "Downloading the tickless kernel: $NOHZ_URL"
+  if ! curl -fL --retry 2 -o "$d/$f.part" "$NOHZ_URL"; then
+    rm -f "$d/$f.part"
+    warn "download failed - stock kernel kept (NOHZ_PKG= a local package, or build one: tools/nohz-kernel/)"
+    return 1
+  fi
+  local got
+  got="$(sha256sum "$d/$f.part" | awk '{print $1}')"
+  if [ "$got" != "$NOHZ_SHA256" ]; then
+    rm -f "$d/$f.part"
+    warn "checksum mismatch (expected $NOHZ_SHA256, download $got) - refused, stock kernel kept"
+    return 1
+  fi
+  mv "$d/$f.part" "$d/$f"
+  say "SHA-256 OK: $got"
+  nohz_pkg="$d/$f"
+}
+nohz_model="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo unknown)"
+case "$nohz_model" in
+  *"Pi 5"*|*"Pi 500"*|*"Compute Module 5"*)
+    say "Pi 5: the tickless kernel is for Pi 3 / Zero 2 W / Pi 4 - skipped"
+    step_note NOHZ skip "Pi 5" ;;
+  *)
+    if [ "$(uname -r)" = "$NOHZ_REL" ] && grep -qx "os_prefix=nohz/" "$BOOT/config.txt"; then
+      say "The tickless kernel $NOHZ_REL is already the running kernel - left as it is"
+      step_note NOHZ skip "already the running kernel"
+    elif ask NOHZ "Boot the tickless kernel $NOHZ_REL (${nohz_pkg:-downloaded from the GitHub release})?" y; then
+      if [ -n "$nohz_pkg" ] && [ -f "$nohz_pkg" ] || nohz_fetch; then
+        say "Installing the tickless kernel $NOHZ_REL from $nohz_pkg"
+        sudo bash "$HERE/tools/nohz-kernel/install-nohz-kernel.sh" "$nohz_pkg" ||
+          warn "tickless kernel not installed (see above) - stock kernel kept"
+      fi
+    fi ;;
+esac
+
+# --------------------------------------------------------------------------
 # 4. Optional: build the emulator
 # --------------------------------------------------------------------------
 if ask BUILD "Build the emulator now (make)?" y; then
@@ -490,15 +681,24 @@ fi
 #    take tty1 away from getty (appliance style).
 # --------------------------------------------------------------------------
 if ask SERVICE "Auto-start the emulator on boot (systemd)?" n; then
-  # psctrl.cfg brings the setup page up on the ST monitor (and HDMI) at
-  # every boot, with its countdown; `countdown 0` in [psctrl], or adding
-  # --no-setup to ExecStart, boots the last build with no page.
+  # psctrl.cfg through run-pistorm.sh boots into STL (doc/STL.md) when
+  # ./stl is built (make builds it), else the setup page with its
+  # countdown; Environment=PISTORM_STL=0 in the unit brings the page back.
   CFG="${PISTORM_CFG:-psctrl.cfg}"
+  # run-pistorm.sh (it reads psctrl.cfg) acts on STL's and the emulator's
+  # exit codes: 42 relaunch, 43 shut Linux down, 0 stop - as by hand
+  if [ "$CFG" = psctrl.cfg ] && [ -f "$HERE/run-pistorm.sh" ]; then
+    EXEC="/bin/sh $HERE/run-pistorm.sh"
+  else
+    EXEC="$HERE/emulator --config ../configs/$CFG"
+  fi
   say "Installing pistorm.service (config: ../configs/$CFG)"
   sudo tee /etc/systemd/system/pistorm.service >/dev/null <<UNIT
 [Unit]
 Description=PiSTorm Atari emulator
-After=multi-user.target
+# not multi-user.target: that waits for NetworkManager and Samba (~20 s on
+# a Pi 3A+), and the emulator needs neither to start
+After=sound.target bluetooth.target
 Conflicts=getty@tty1.service
 
 [Service]
@@ -509,7 +709,7 @@ WorkingDirectory=$HERE
 # 192/256K EmuTOS image at this path - the Aranym EmuTOS in roms/ is for
 # the MAIN machine and will not work in the box)
 Environment=PISTORM_STBOX_TOS=$ROOT/roms/stbox-tos.rom
-ExecStart=$HERE/emulator --config ../configs/$CFG
+ExecStart=$EXEC
 Restart=on-failure
 RestartSec=2
 StandardInput=tty
@@ -553,6 +753,7 @@ if ask WEB "Install the web browser engine (psweb + WPE WebKit, ~200 MB of packa
   say "Installing WPE WebKit and the psweb build dependencies"
   sudo apt-get install -y \
     libwpewebkit-2.0-dev libwpe-1.0-dev libwpebackend-fdo-1.0-dev \
+    libgbm-dev libegl-dev libgles-dev \
     libwayland-dev libglib2.0-dev bubblewrap xdg-dbus-proxy \
     fonts-liberation fonts-dejavu-core
 
@@ -641,6 +842,10 @@ Environment=PSWEB_CPUS=2
 Environment=PSWEB_IDLE_S=600
 Environment=PSWEB_DOWNLOADS=$ROOT/atari-share/Downloads
 Environment=WEBKIT_SKIA_CPU_PAINTING_THREADS=1
+# compositing runs on the V3D by default (needs the render group above);
+# PSWEB_GPU=0 for the software path, PSWEB_FPS / PSWEB_IDLE_FPS for the
+# frame caps, PSWEB_DEBUG=1 / PSWEB_TRACE=1 to see where time goes -
+# set them in a drop-in (systemctl edit psweb.service), not here
 CPUAffinity=1
 Nice=10
 CPUWeight=20
@@ -864,11 +1069,25 @@ fi
 # --------------------------------------------------------------------------
 say "Done."
 echo
+summary
+echo
 echo "  Runtime tree : $ROOT"
 if [ -x "$HERE/emulator" ]; then
   echo "  Emulator     : $HERE/emulator  (built)"
 else
   echo "  Emulator     : not built yet  ->  make -C \"$HERE\""
+fi
+if [ -x "$HERE/stl" ]; then
+  echo "  STL          : $HERE/stl  (built - the machine boots into it;"
+  echo "                 doc/STL.md)"
+else
+  echo "  STL          : not built yet  ->  make -C \"$HERE\" stl"
+fi
+if [ -x "$HERE/stboxmetal" ]; then
+  echo "  stboxmetal   : $HERE/stboxmetal  (built - a psctrl.cfg build with"
+  echo "                 'engine metal' runs it; doc/STBOX-METAL.md)"
+else
+  echo "  stboxmetal   : not built yet  ->  make -C \"$HERE\" stboxmetal"
 fi
 echo "  Bring your own : TOS ROM -> $ROOT/roms/   (or use the bundled EmuTOS)"
 echo "                   games/images -> $ROOT/dkimages/"

@@ -50,6 +50,7 @@ typedef enum {
   CONFITEM_SHIFTER,
   CONFITEM_MACHINE,
   CONFITEM_STRAM_CACHE,
+  CONFITEM_FASTBOOT,
   CONFITEM_STRAM_DIRECT,
   CONFITEM_NATIVE_HDMI,
   CONFITEM_HDMI_ONLY,
@@ -117,6 +118,7 @@ static const config_switch_def config_switches[] = {
   { "shifter", CONFITEM_SHIFTER },
   { "machine", CONFITEM_MACHINE },
   { "stram_cache", CONFITEM_STRAM_CACHE },
+  { "fastboot", CONFITEM_FASTBOOT },
   { "stram_direct", CONFITEM_STRAM_DIRECT },
   { "native_hdmi", CONFITEM_NATIVE_HDMI },
   { "hdmi_only", CONFITEM_HDMI_ONLY },
@@ -1241,7 +1243,12 @@ struct emulator_config *load_config_file_section(char *filename,
            * believe they are on a Falcon - an experiment per build, not
            * a default. */
           cfg->machine_set = true;
-          if (strncasecmp(arg, "falcon", 6) == 0)
+          /* `tt`: TT TOS 3.0x on the ST board, its own chips answered on
+           * the Pi (platforms/atari/tt/tt_hw.c, doc/TT-DESIGN.md). TOS
+           * writes the TT _MCH itself; forcing the same value is a no-op */
+          if (strncasecmp(arg, "tt", 2) == 0)
+            { cfg->machine_mch = 0x00020000u; cfg->machine_kind = 4; }
+          else if (strncasecmp(arg, "falcon", 6) == 0)
             { cfg->machine_mch = 0x00030000u; cfg->machine_kind = 3; }
           else if (strncasecmp(arg, "megast", 6) == 0 ||
               strncasecmp(arg, "mst", 3) == 0)
@@ -1251,13 +1258,14 @@ struct emulator_config *load_config_file_section(char *filename,
           else if (strncasecmp(arg, "st", 2) == 0)
             { cfg->machine_mch = 0x00000000u; cfg->machine_kind = 0; }
           else { cfg->machine_set = false;
-                 printf ("[CFG] machine: unknown '%s' (st / ste / megast / falcon)\n", arg); break; }
+                 printf ("[CFG] machine: unknown '%s' (st / ste / megast / falcon / tt)\n", arg); break; }
           /* STE (and the Falcon, whose shifter registers are the STE's)
            * imply the STE shifter personality for the native mirror
            * unless the cfg set shifter explicitly */
           if (!cfg->shifter_set && (cfg->machine_kind == 1 || cfg->machine_kind == 3))
             cfg->shifter_ste = true;
           printf ("[CFG] Machine: %s - _MCH forced to 0x%08X%s\n",
+                  cfg->machine_kind == 4 ? "TT030 (TT TOS 3.0x)" :
                   cfg->machine_kind == 3 ? "Falcon (_MCH only)" :
                   cfg->machine_kind == 2 ? "Mega ST" :
                   cfg->machine_kind == 1 ? "STE" : "ST",
@@ -1294,6 +1302,13 @@ struct emulator_config *load_config_file_section(char *filename,
                   !cfg->blitter ? "disabled" :
                   cfg->blitter_real ? "real (pass-through)" : "emulated");
         }
+        break;
+
+      case CONFITEM_FASTBOOT:
+        /* `fastboot enabled`: skip TOS's cold-boot memory test and
+         * hard-disk spin-up wait (tos_fastboot_patch, emulator.c) */
+        cfg->fastboot = get_bool_default_true(parse_line + str_pos);
+        printf ("[CFG] fastboot %s\n", cfg->fastboot ? "enabled" : "disabled");
         break;
 
       case CONFITEM_STRAM_CACHE:
@@ -1550,7 +1565,17 @@ struct emulator_config *load_config_file_section(char *filename,
           cfg->jit = strtol(parse_line + str_pos, NULL, 0) != 0;
           printf ("[CFG] JIT %s (jit_power)\n", cfg->jit ? "enabled" : "disabled");
         }
+        if (!strcasecmp(cur_cmd, "lmc"))
+          cfg->lmc_set = true;          /* emulator.c: STE-class only */
         if (psctrl_settings_config_key(cur_cmd, parse_line + str_pos))
+          break;
+        /* `engine metal` and its metal_* keys belong to stboxmetal
+         * (emulator.c starts it for such a build before this parser
+         * runs); `engine emulator` is this program, the default. */
+        if (!strcasecmp(cur_cmd, "engine") || !strncasecmp(cur_cmd, "metal_", 6))
+          break;
+        /* `stl_icon` (and any stl_*): STL's own, where its icon sits */
+        if (!strncasecmp(cur_cmd, "stl_", 4))
           break;
         if (!strcasecmp(cur_cmd, "vga_render") ||
             !strcasecmp(cur_cmd, "loopcycles") ||
@@ -1598,14 +1623,39 @@ struct emulator_config *load_config_file_section(char *filename,
    * vector is set and halts. Below a 68030 there is no 32-bit bus for
    * TT-RAM/PSVIDEL. Whatever order the cpu and machine lines came in,
    * the build boots as a 68030. */
-  if (cfg->machine_set && cfg->machine_kind == 3 &&
+  if (cfg->machine_set && (cfg->machine_kind == 3 || cfg->machine_kind == 4) &&
       cfg->cpu_type != M68K_CPU_TYPE_68030 - 1)
   {
-    printf ("[CFG] machine falcon: cpu %s not allowed - Falcon TOS needs a "
+    /* TT TOS 3.06 as well: PMOVE to the TC and TTRs right after reset */
+    printf ("[CFG] machine %s: cpu %s not allowed - %s TOS needs a "
             "68030, forcing 68030\n",
+            cfg->machine_kind == 4 ? "tt" : "falcon",
             (cfg->cpu_type + 1 >= 0 && cfg->cpu_type + 1 < M68K_CPU_TYPES)
-              ? cpu_types[cfg->cpu_type + 1] : "?");
+              ? cpu_types[cfg->cpu_type + 1] : "?",
+            cfg->machine_kind == 4 ? "TT" : "Falcon");
     cfg->cpu_type = M68K_CPU_TYPE_68030 - 1;
+  }
+
+  /* A TT always has its 68882, and TT TOS 3.06 needs it from the first
+   * instructions: startup.S does FRESTORE before it has a vector table
+   * (bios/startup.S, "#if TOSVERSION >= 0x306 FRESTORE(zero)"), so with
+   * no FPU that is a line-F trap through an unset vector - a halt. */
+  if (cfg->machine_set && cfg->machine_kind == 4 && !cfg->fpu)
+  {
+    printf ("[CFG] machine tt: FPU on - TT TOS 3.06 executes FRESTORE at "
+            "reset and halts without one\n");
+    cfg->fpu = true;
+  }
+
+  /* a TT's screen is the TT Shifter's on the PSVIDEL renderer (tt_hw.c),
+   * and it has no Videl or DSP to arm */
+  if (cfg->machine_set && cfg->machine_kind == 4 && (cfg->psvidel || cfg->falcon_dsp))
+  {
+    printf ("[CFG] machine tt: %s%s%s ignored - a TT has no Videl or DSP\n",
+            cfg->psvidel ? "psvidel" : "", cfg->psvidel && cfg->falcon_dsp ? ", " : "",
+            cfg->falcon_dsp ? "falcon_dsp" : "");
+    cfg->psvidel = false;
+    cfg->falcon_dsp = false;
   }
 
   if (cfg->cpu_type < M68K_CPU_TYPE_68020 - 1)

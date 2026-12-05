@@ -42,6 +42,7 @@
 #include "platforms/atari/psvidel/psvidel.h"
 #include "platforms/atari/falcon/falcon.h"
 #include "platforms/atari/falcon/falcon_tos.h"
+#include "platforms/atari/tt/tt_hw.h"
 
 extern "C"
 {
@@ -61,6 +62,7 @@ extern "C"
     void ps_write_8(uint32_t address, uint16_t data);
     void ps_write_16(uint32_t address, uint16_t data);
     void ps_write_32(uint32_t address, uint32_t data);
+#include "platforms/atari/stram_wb.h"   /* PISTORM_WRBEHIND */
 
     uint8_t et4000_io_read8(ET4000State *, uint32_t);
     uint16_t et4000_io_read16(ET4000State *, uint32_t);
@@ -230,6 +232,7 @@ extern "C"
     void     dma_snoop_read   (uint32_t addr, uint32_t val, int size);
     uint8_t  fdd_gpip         (uint8_t other_gpip);
     void     mfp_note_eoi_write(uint32_t addr, uint32_t value, bool word);
+    void     pistorm_mfp_ier_note(uint32_t addr, uint32_t value, int size);
 }
 extern bool FDD_enabled;
 extern bool DMA_Sound_enabled;
@@ -305,6 +308,7 @@ extern volatile uint16_t st_palette[16];
 extern "C" void st_palette_log(unsigned idx, uint16_t val);  /* et4000.c */
 #include "platforms/atari/raster_trace.h"   /* PISTORM_RASTER_TRACE */
 #include "platforms/atari/video/shifter_mirror.h"   /* exact HDMI mirror */
+#include "platforms/atari/video/beam_clock.h"       /* BACK-DATED READS */
 
 #define STRAM_LOW_WRITE_THROUGH_SIZE 0x000005B4u
 #define STRAM_LOW_CONTROL_BANK_SIZE 0x00010000u
@@ -976,6 +980,7 @@ static void stram_shadow_program_base(void)
 {
     if (!stram_shadow_guest_base())
         return;                        /* nothing sane to mirror yet */
+    stram_wb_flush();
     ps_write_8(0x00FF8201u, (uae_u8)(g_shadow_base >> 16));
     ps_write_8(0x00FF8203u, (uae_u8)(g_shadow_base >> 8));
     if (g_shadow_ste_reg)             /* $FF820D is STE-only - see the
@@ -993,6 +998,7 @@ static void stram_shadow_refill(void)
     if (!scr || scr == g_shadow_src)
         return;
     const uae_u32 prev = g_shadow_src;
+    stram_wb_flush();                  /* queued writes carry the old mapping */
     g_shadow_src = scr;
     {   /* the first few moves, so the log says what the shadow believes
          * when something goes wrong later */
@@ -2696,7 +2702,8 @@ static void io_bput(uaecptr a, uae_u32 v){ PROF_IO_W(a); fc_data(); m68k_write_m
  * around each new writing pc goes to stderr once. */
 extern "C" int pistorm_tl_enabled(void);
 extern "C" void pistorm_tl_cpu(uint8_t k, uint8_t a, uint8_t b, uint8_t c, uint32_t d);
-/* Exact HDMI mirror calibration (shifter_mirror.c, via the governor):
+/* Exact HDMI mirror calibration (shifter_mirror.c, via the governor) and
+ * the beam clock's (beam_clock.c):
  * the real video counter and the tick its low byte was read at. The mid
  * byte is read again after: if it moved, the low byte wrapped between the
  * reads and the value is torn - the caller tries again on its next poll.
@@ -2734,6 +2741,19 @@ extern "C" int pistorm_shm_read_counter(uint32_t *cnt, uint64_t *t)
         c = c - g_shadow_base + g_shadow_src;
     *cnt = c;
     *t = t0 + (t1 - t0) / 2u;
+    return 1;
+}
+
+/* The GLUE's sync mode, for the HDMI mirror when the guest has never
+ * written it (shifter_mirror.c, sync_known). CPU thread, quiet: the
+ * guest's fc and bus error latch are untouched. */
+extern "C" int pistorm_shm_read_sync(uint8_t *v)
+{
+    uint8_t e = 0;
+    const uae_u32 s = ps_read_8_quiet(0x00FF820Au, 5, &e);
+    if (e)
+        return 0;
+    *v = (uint8_t)s;
     return 1;
 }
 
@@ -3202,8 +3222,167 @@ static inline uae_u32 hw_bus_wget(uaecptr a)
     return v;
 }
 
+/* BACK-DATED READS OF THE VIDEO COUNTER (PISTORM_BEAM_BACKDATE=0: off).
+ * A border routine waits for the beam by polling the counter's low byte
+ * and then pads by what it read. Turrican II's lower border (title, 12 Nov
+ * 2026): move.b $8209,d0 / cmp.b #$D0,d0 / bcs, then lsl.l by (~d0 & 31).
+ * The loop is 26 cycles on an ST - 13 bytes of counter - so the first
+ * value >= $D0 is never above $DF and 5 bits are enough. Here each
+ * pass is paced to the same 26 cycles (pistorm_gov_sync), but the bus read
+ * itself can start late - the bus was lent to ipl_task, the lock, a host
+ * hiccup. Up to ~0.75 us late the routine's own padding absorbs it. More,
+ * and the value read can be $E0 or above, the 5-bit count wraps, and both
+ * sync writes land 64 cycles (8 us) late: the return to 50 Hz comes after
+ * line 200's display start, that line takes 162 bytes, and every line
+ * under it - the reflection - is drawn 16 pixels across. Raster trace +
+ * IPL timeline of the first capture: all 72 frames whose water colours
+ * found the counter 2 bytes on had their 50 Hz write 430-436 us before
+ * them; the 1371 good frames, 438-446.
+ *
+ * So the guest is given the value the counter had when the read was DUE:
+ * the time the bus read took beyond the shortest seen is taken off, at the
+ * counter's rate (2 bytes per 4 cycles = 1 byte per 250 ns). Only while
+ * the counter is seen to be counting - this read and the last one, under
+ * 40 us apart, differ by what the time between them predicts - and by at
+ * most 24 bytes; the first read of a poll is never changed. Governed
+ * 68000 only.
+ *
+ * A BEAM-TIMED HANDLER's read reached late (cpu/events.cpp: a Timer B
+ * handler on the beam's clock, the guest behind real time at the read by
+ * pistorm_gov_read_behind_ns): the counter is given as it stood at the
+ * guest's time, from the beam clock (beam_clock.c) - the bytes it fetched
+ * between then and the read are taken off (bc_counter_advance,
+ * nominal display geometry; 0 in the border, where it stands still).
+ * Defender's first read is due in the border after line 261, where the
+ * counter shows $60; reached in line 262's display it read $70-$92 and
+ * shortened the routine's delay. Without a model, or across a counter
+ * reload, the read is left as it came. */
+extern "C" int64_t pistorm_gov_read_behind_ns, pistorm_gov_read_behind_at;   /* events.cpp */
+/* the last 32 reads of the counter's low byte: what the bus gave, what
+ * the guest got and why (B = back-dated in a beam-timed handler, P =
+ * back-dated in a poll, - = as read). Printed by the CPU_DIAG crash
+ * capture (cpu/newcpu.cpp pistorm_crash_capture). */
+extern "C" uint32_t pistorm_cur_pc(void);  /* cpu/newcpu.cpp */
+struct vcr_e { uint32_t pc; uint8_t raw, given; char why; int32_t behind_ns, dur_ns, adv; };
+static vcr_e g_vcr[32];
+static unsigned g_vcr_i;
+static inline void vcr_add(uint8_t raw, uint8_t given, char why, int64_t behind, int64_t dur, int adv)
+{
+    vcr_e *e = &g_vcr[g_vcr_i++ & 31];
+    e->pc = pistorm_cur_pc(); e->raw = raw; e->given = given; e->why = why;
+    e->behind_ns = (int32_t)behind; e->dur_ns = (int32_t)dur; e->adv = adv;
+}
+extern "C" void pistorm_vcr_dump(void)
+{
+    unsigned n = g_vcr_i < 32 ? g_vcr_i : 32;
+    fprintf(stderr, "[CRASH] last %u video-counter low-byte reads, oldest first "
+            "(pc raw->given why behind_ns read_ns advance):\n", n);
+    for (unsigned k = 0; k < n; k++) {
+        const vcr_e *e = &g_vcr[(g_vcr_i - n + k) & 31];
+        fprintf(stderr, "[CRASH]   %06X %02X->%02X %c %d %d %d\n", (unsigned)e->pc,
+                e->raw, e->given, e->why, (int)e->behind_ns, (int)e->dur_ns, e->adv);
+    }
+}
+extern int pistorm_gov_running;             /* events.cpp */
+/* PISTORM_BEAM_MODEL_READ=0: back-dated reads stay raw - advance */
+static int pistorm_beam_model_reads = -1;
+static inline int64_t beam_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+static uae_u32 beam_lo_read(uaecptr a)
+{
+    static int on = -1;
+    static int64_t dur_min = 0, last_t = 0;
+    static uae_u8 last_raw;
+    if (on < 0) {
+        const char *e = getenv("PISTORM_BEAM_BACKDATE");
+        on = !(e && *e == '0');
+        e = getenv("PISTORM_BEAM_MODEL_READ");
+        pistorm_beam_model_reads = !(e && *e == '0');
+    }
+    const int64_t t0 = beam_ns();
+    const uae_u8 raw = ps_read_8(a);
+    const int64_t t1 = beam_ns();
+    const int64_t dur = t1 - t0;
+    uae_u8 v = raw;
+
+    if (dur_min == 0 || dur < dur_min)
+        dur_min = dur;
+    else if (dur_min < dur && (t1 & 0x3FF) == 0)
+        dur_min++;                          /* creeps up: follows a slower bus */
+    const int64_t behind = pistorm_gov_read_behind_ns;
+    if (behind > 0) {
+        pistorm_gov_read_behind_ns = 0;
+    }
+    /* set by the sync just before this read (a few us at most); a value
+     * left by a read of another register is not this read's */
+    if (behind > 0 && t0 - pistorm_gov_read_behind_at < 20000) {
+        /* when the bus sampled it (the shortest read's latency into it),
+         * and the guest's time, in arch-timer ticks */
+        const double hz = bc_tick_hz();
+        const uint64_t tk1 = bc_ticks();
+        const uint64_t ts = tk1 - (uint64_t)((double)(dur - dur_min) * hz / 1e9);
+        const uint64_t tg = ts - (uint64_t)((double)behind * hz / 1e9);
+        const int adv = bc_counter_advance(tg, ts);
+        if (adv >= 0) {
+            v = (uae_u8)(raw - (uae_u8)adv);
+            /* raw - adv carries the error of when the bus sampled (ts):
+             * +-4 bytes, frame to frame (Defender, 4 Dec 2026: its beam
+             * lock's first read, always in line 262's left border where
+             * the counter stands at $60, was given $5E-$62; the second
+             * $6C-$78; the bottom border opened in some frames only). The
+             * counter at the guest's time is the model's value outright -
+             * the base's low byte is 0 on an ST - when it agrees with
+             * raw - adv within that error; else (an STE base low byte, a
+             * line-length trick) raw - adv stays. */
+            const int m = bc_counter_lo(tg);
+            if (m >= 0 && pistorm_beam_model_reads) {
+                const int d = (int)(int8_t)(uae_u8)(m - v);
+                if (d >= -12 && d <= 12)
+                    v = (uae_u8)m;
+            }
+            last_t = t1;
+            last_raw = raw;
+            rt_beam_read(raw, v, (uint32_t)dur);
+            rt_beam_where(0, tg, ts);
+            vcr_add(raw, v, 'B', behind, dur, adv);
+            return v;
+        }
+    }
+    char why = '-';
+    if (on && pistorm_gov_running && last_t && t1 - last_t < 40000) {
+        const int64_t late = dur - dur_min;
+        if (late >= 500) {
+            /* is it counting? bytes since the last read against the time */
+            const int exp_b = (int)((t1 - last_t) / 250);
+            const int got_b = (uae_u8)(raw - last_raw);
+            int d = got_b - (exp_b & 0xFF);
+            if (d > 127) d -= 256; else if (d < -128) d += 256;
+            if (d >= -8 && d <= 8) {
+                int back = (int)((late + 125) / 250);
+                if (back > 24) back = 24;
+                v = (uae_u8)(raw - (back & ~1));   /* the counter steps in words */
+                why = 'P';
+            }
+        }
+    }
+    last_t = t1;
+    last_raw = raw;
+    rt_beam_read(raw, v, (uint32_t)dur);
+    vcr_add(raw, v, why, behind, dur, -1);
+    return v;
+}
+
 static inline uae_u32 hw_bus_bget(uaecptr a)
 {
+    if (__builtin_expect((a & 0x00FFFFFFu) == 0x00FF8209u, 0)) {
+        uae_u32 v = beam_lo_read(a);
+        pistorm_buserr(a, 0, true, sz_byte);
+        return v;
+    }
     uae_u8 v = ps_read_8(a);
     pistorm_buserr(a, 0, true, sz_byte);
     return v;
@@ -3596,6 +3775,7 @@ extern "C" uint16_t ps_acia_kbd_read16(uint32_t addr);
 /* a 6850 master reset (CR1:CR0 = 11) empties the receiver - the
  * rescued bytes are part of it */
 extern "C" void     ps_acia_kbd_ctrl_written(uint8_t cr);
+extern "C" void     ps_mfp_ierb_written(uint32_t addr, uint32_t value, int size);
 static inline int kbd_acia_reg(uaecptr a)
 {
     return a == KBD_ACIA_CTRL || a == KBD_ACIA_DATA;
@@ -3721,6 +3901,7 @@ static inline uae_u32 hw_mfp_bget(uaecptr a)
         pistorm_buserr(a, 0, true, sz_byte);
         v = mfp_hub_read_shim(a, v);
         mfp_trace("R", a, v, 0);
+        rt_mfp_read(a, v);                 /* PISTORM_RASTER_TRACE: $FFFA21 */
         return v;
     }
 }
@@ -3733,9 +3914,11 @@ static inline void hw_mfp_lput(uaecptr a, uae_u32 v)
         return;
     }
     /* MFP registers live on odd addresses: a long write covers two */
+    pistorm_mfp_ier_note(a, v, 4);         /* newcpu.cpp IACK GUARD */
     mfp_hub_write_snoop(a + 1, (v >> 16) & 0xFF, 0);
     mfp_hub_write_snoop(a + 3, v & 0xFF, 0);
     hw_bus_lput(a, v);
+    ps_mfp_ierb_written(a, v, 4);          /* keyboard IRQ re-edge */
 }
 
 static inline void hw_mfp_wput(uaecptr a, uae_u32 v)
@@ -3749,6 +3932,7 @@ static inline void hw_mfp_wput(uaecptr a, uae_u32 v)
     mfp_note_eoi_write(a, v, true);
     mfp_hub_write_snoop(a, v, 1);
     hw_bus_wput(a, v);
+    ps_mfp_ierb_written(a, v, 2);          /* keyboard IRQ re-edge */
 }
 
 static inline void hw_mfp_bput(uaecptr a, uae_u32 v)
@@ -3762,6 +3946,7 @@ static inline void hw_mfp_bput(uaecptr a, uae_u32 v)
     mfp_note_eoi_write(a, v, false);
     mfp_hub_write_snoop(a, v, 0);
     hw_bus_bput(a, v);
+    ps_mfp_ierb_written(a, v, 1);          /* keyboard IRQ re-edge */
 }
 
 static inline uae_u32 hw_fdd_lget(uaecptr a)
@@ -3853,6 +4038,31 @@ static void psvidel_ste_mirror(uaecptr a, uae_u32 v, int size)
 /* cpu/events.cpp: put the guest on the real clock before a beam-timed
  * access (video counter, sync, resolution) - see pistorm_gov_sync(). */
 extern "C" void pistorm_gov_sync(void);
+extern "C" void pistorm_gov_sync_read(void);   /* the same, before a read */
+/* A PALETTE WRITE IN A BEAM-TIMED HANDLER goes out at the guest's time too
+ * (PISTORM_GOV_BEAM_PAL=0: as soon as the CPU thread gets to it). The
+ * handler's clock is the beam's (cpu/events.cpp, BEAM-TIMED HANDLERS), so
+ * a colour written N cycles into it lands where a real ST's would - the
+ * same place every frame. Without this it landed wherever the interpreter
+ * got to: No Second Prize (5 Dec 2026, raster trace): 23 Timer B handlers
+ * a frame, each 292-296 cycles of work before its two colour writes; the
+ * CPU thread got there 25-58 us after the line ended, a different amount
+ * each frame - the sky's colour bands jumped up and down by lines. A write
+ * the CPU thread reaches after its time still goes at once. */
+extern "C" int pistorm_gov_beam_live(void);    /* cpu/events.cpp */
+static int g_beam_pal = -1;
+static inline void beam_pal_sync(uaecptr a)
+{
+    a &= 0x00FFFFFFu;
+    if (a < 0x00FF8240u || a >= 0x00FF8260u)
+        return;
+    if (__builtin_expect(g_beam_pal < 0, 0)) {
+        const char *e = getenv("PISTORM_GOV_BEAM_PAL");
+        g_beam_pal = !(e && *e == '0');
+    }
+    if (g_beam_pal && pistorm_gov_beam_live())
+        pistorm_gov_sync();
+}
 static inline int beam_timed_reg(uaecptr a)
 {
     a &= 0x00FFFFFFu;
@@ -3903,7 +4113,34 @@ static int falcon_vbase_read(uaecptr a, int size, uae_u32 *out)
     return 1;
 }
 
-static uae_u32 hw_lget(uaecptr a)
+/* PISTORM_WRBEHIND: RAM writes still queued go to the bus before the
+ * guest touches the DMA/FDC registers ($FF8600-0F: real DMA reads and
+ * writes real RAM, and dma_snoop pulls it back) or WRITES the video base
+ * ($FF8200-03, $FF820C-0D: the screen shadow's mapping). One test when
+ * none wait.
+ * NOT the sync register $FF820A, which the first version included (the
+ * whole $FF8200-0F row): Turrican II's lower border, 12 Nov 2026 - the
+ * flush of the handler's stack frame and saved registers (~7 words, 5-7
+ * us) ran in front of the 60 Hz write, so whenever the routine's own
+ * padding was short the 60 and 50 Hz writes landed late (final counter
+ * value $D0 -> $DC should bring the write 3 us sooner after the read;
+ * measured 0.7), the return to 50 Hz came after line
+ * 200's display start and the reflection was drawn 16 pixels across. */
+static inline void stram_wb_io(uaecptr a, int wr)
+{
+    if (__builtin_expect(stram_wb_n != 0, 0)) {
+        a &= 0x00FFFFFFu;
+        if ((a & 0x00FFFFF0u) == 0x00FF8600u ||
+            (wr && ((a >= 0x00FF8200u && a <= 0x00FF8203u) ||
+                    (a >= 0x00FF820Cu && a <= 0x00FF820Du))))
+            stram_wb_flush_slow();
+    }
+}
+
+static void hw_bput(uaecptr a, uae_u32 v);   /* tt_hw: $FF8262 -> $FF8260 */
+static uae_u32 hw_lget_raw(uaecptr a); static uae_u32 hw_wget_raw(uaecptr a); static uae_u32 hw_bget_raw(uaecptr a);
+static void hw_lput_raw(uaecptr a, uae_u32 v); static void hw_wput_raw(uaecptr a, uae_u32 v); static void hw_bput_raw(uaecptr a, uae_u32 v);
+static uae_u32 hw_lget_raw(uaecptr a)
 {
     PROF_IO_R(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -3911,7 +4148,11 @@ static uae_u32 hw_lget(uaecptr a)
 #else
     g_buserr = 0;
     fc_data();
+    stram_wb_io(a, 0);
     a = hw_fold_addr(a);
+    /* TT030 registers (tt_hw.c): a long touching one as two words */
+    if (tt_hw_owns(a, 0) || tt_hw_owns(a + 3, 0))
+        return (hw_wget(a) << 16) | (hw_wget(a + 2) & 0xFFFFu);
 
     if (fpu_in_regs(a) || nova_io_alias_addr(a))
         return 0;
@@ -3997,7 +4238,7 @@ static uae_u32 hw_lget(uaecptr a)
 #endif
 }
 
-static uae_u32 hw_wget(uaecptr a)
+static uae_u32 hw_wget_raw(uaecptr a)
 {
     PROF_IO_R(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4005,9 +4246,12 @@ static uae_u32 hw_wget(uaecptr a)
 #else
     g_buserr = 0;
     fc_data();
+    stram_wb_io(a, 0);
     a = hw_fold_addr(a);
+    if (tt_hw_owns(a, 0))                   /* TT030 registers (tt_hw.c) */
+        return tt_hw_read(a, 2);
     if (__builtin_expect(beam_timed_reg(a), 0))
-        pistorm_gov_sync();
+        pistorm_gov_sync_read();
 
     if (fpu_in_regs(a))
         return 0;
@@ -4084,7 +4328,7 @@ static uae_u32 hw_wget(uaecptr a)
 #endif
 }
 
-static uae_u32 hw_bget(uaecptr a)
+static uae_u32 hw_bget_raw(uaecptr a)
 {
     PROF_IO_R(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4092,9 +4336,12 @@ static uae_u32 hw_bget(uaecptr a)
 #else
     g_buserr = 0;
     fc_data();
+    stram_wb_io(a, 0);
     a = hw_fold_addr(a);
+    if (tt_hw_owns(a, 0))                   /* TT030 registers (tt_hw.c) */
+        return tt_hw_read(a, 1);
     if (__builtin_expect(beam_timed_reg(a), 0))
-        pistorm_gov_sync();
+        pistorm_gov_sync_read();
 
     if (fpu_in_regs(a))
         return 0;
@@ -4171,7 +4418,7 @@ static uae_u32 hw_bget(uaecptr a)
 #endif
 }
 
-static void hw_lput(uaecptr a, uae_u32 v)
+static void hw_lput_raw(uaecptr a, uae_u32 v)
 {
     PROF_IO_W(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4179,6 +4426,7 @@ static void hw_lput(uaecptr a, uae_u32 v)
 #else
     g_buserr = 0;
     fc_data();
+    stram_wb_io(a, 1);
     a = hw_fold_addr(a);
     /* memcfg ($FF8001) has no HW_PAGE case of its own and fell through
      * to hw_bus_* unsnooped - the model missed every guest memcfg write
@@ -4186,6 +4434,16 @@ static void hw_lput(uaecptr a, uae_u32 v)
     stram_memcfg_snoop(a, v, 4);
     v = pistorm_stram_memcfg_bus_value(a, v, 4);   /* the chip keeps the
                                                       board's own value */
+    v = tt_hw_bus_value(a, v, 4);           /* TT: no external sync      */
+    /* TT030 registers (tt_hw.c): a long touching one as two words; the
+     * ST palette, which the TT shares, is snooped on its way to the chip */
+    if (tt_hw_owns(a, 1) || tt_hw_owns(a + 2, 1))
+    {
+        hw_wput(a, v >> 16);
+        hw_wput(a + 2, v & 0xFFFFu);
+        return;
+    }
+    tt_hw_snoop(a, v, 4);
     /* Falcon TOS: a long at $FF8604 is data then mode - as two words,
      * so the data byte reaches the 5380 register the old mode selects
      * and the mode word still goes to the real DMA chip */
@@ -4222,10 +4480,16 @@ static void hw_lput(uaecptr a, uae_u32 v)
              * register whose first attempt actually landed. Games/demos that
              * race the beam need single-shot writes - the shifter output is
              * the reference display for those. */
+        {
+            beam_pal_sync(a);
+            const uint64_t rta = rt_tick();
             st_video_snoop32(a, (uint32_t)v);
             psvidel_video_snoop(a, (uint32_t)v, 4);
+            const uint64_t rtb = rt_tick();
             hw_bus_lput(a, v);
+            rt_sync(a, (uint32_t)v, 4, rta, rtb); /* PISTORM_RASTER_TRACE */
             shm_io_write(a, (uint32_t)v, 4);   /* stamped as it landed */
+        }
             stram_shadow_video_after(a, 4);
             break;
         case HW_PAGE_FDD_DMA:
@@ -4288,7 +4552,7 @@ static void hw_lput(uaecptr a, uae_u32 v)
 #endif
 }
 
-static void hw_wput(uaecptr a, uae_u32 v)
+static void hw_wput_raw(uaecptr a, uae_u32 v)
 {
     PROF_IO_W(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4296,10 +4560,19 @@ static void hw_wput(uaecptr a, uae_u32 v)
 #else
     g_buserr = 0;
     fc_data();
+    stram_wb_io(a, 1);
     a = hw_fold_addr(a);
     stram_memcfg_snoop(a, v, 2);   /* see hw_lput */
     v = pistorm_stram_memcfg_bus_value(a, v, 2);
+    v = tt_hw_bus_value(a, v, 2);           /* TT: no external sync       */
     falcon_tos_snoop(a, v, 2);
+    tt_hw_snoop(a, v, 2);                   /* the ST palette, on a TT    */
+    if (tt_hw_owns(a, 1)) {                 /* TT030 registers (tt_hw.c)  */
+        int st = tt_hw_write(a, v & 0xFFFFu, 2);
+        if (st >= 0)                        /* an ST mode in $FF8262: the */
+            hw_bput(0x00FF8260u, (uae_u32)st);   /* ST Shifter shows it  */
+        return;
+    }
 
     if (fpu_in_regs(a))
         return;
@@ -4331,8 +4604,14 @@ static void hw_wput(uaecptr a, uae_u32 v)
             psvidel_video_snoop(a, v & 0xFFFFu, 2);
             if (__builtin_expect(beam_timed_reg(a), 0))
                 pistorm_gov_sync();
+            else
+                beam_pal_sync(a);
+        {
+            const uint64_t rtb = rt_tick();
             hw_bus_wput(a, v);
+            rt_sync(a, (uint32_t)v, 2, rtb, rtb); /* PISTORM_RASTER_TRACE */
             shm_io_write(a, (uint32_t)v, 2);   /* stamped as it landed */
+        }
             if (__builtin_expect(pistorm_tl_enabled(), 0))
                 tl_video_write(a, v, 2);
             stram_shadow_video_after(a, 2);
@@ -4402,7 +4681,7 @@ static void hw_wput(uaecptr a, uae_u32 v)
 #endif
 }
 
-static void hw_bput(uaecptr a, uae_u32 v)
+static void hw_bput_raw(uaecptr a, uae_u32 v)
 {
     PROF_IO_W(a);
 #if PISTORM_LEGACY_MEM_HOOKS
@@ -4410,10 +4689,18 @@ static void hw_bput(uaecptr a, uae_u32 v)
 #else
     g_buserr = 0;
     fc_data();
+    stram_wb_io(a, 1);
     a = hw_fold_addr(a);
     stram_memcfg_snoop(a, v, 1);   /* see hw_lput */
     v = pistorm_stram_memcfg_bus_value(a, v, 1);
+    v = tt_hw_bus_value(a, v, 1);           /* TT: no external sync       */
     falcon_tos_snoop(a, v, 1);
+    if (tt_hw_owns(a, 1)) {                 /* TT030 registers (tt_hw.c)  */
+        int st = tt_hw_write(a, v & 0xFFu, 1);
+        if (st >= 0)
+            hw_bput(0x00FF8260u, (uae_u32)st);
+        return;
+    }
 
     if (fpu_in_regs(a))
         return;
@@ -4442,8 +4729,14 @@ static void hw_bput(uaecptr a, uae_u32 v)
             psvidel_video_snoop(a, v & 0xFFu, 1);
             if (__builtin_expect(beam_timed_reg(a), 0))
                 pistorm_gov_sync();
+            else
+                beam_pal_sync(a);
+        {
+            const uint64_t rtb = rt_tick();
             hw_bus_bput(a, v);
+            rt_sync(a, (uint32_t)v, 1, rtb, rtb); /* PISTORM_RASTER_TRACE */
             shm_io_write(a, (uint32_t)v, 1);   /* stamped as it landed */
+        }
             if (__builtin_expect(pistorm_tl_enabled(), 0))
                 tl_video_write(a, v, 1);
             stram_shadow_video_after(a, 1);
@@ -4510,6 +4803,73 @@ static void hw_bput(uaecptr a, uae_u32 v)
     }
 #endif
 }
+
+/* PISTORM_IO_TRACE=<file>: every guest access to $FF8000-$FFFFFF, in
+ * Hatari's --trace io_read,io_write format ("IO read.b $ffff8e09 = $01
+ * pc=e00086"), so a run can be diffed line by line against Hatari's. The
+ * outermost access only (a long split into words logs once, as a long).
+ * Stops after PISTORM_IO_TRACE_MAX lines (default 400000). */
+static FILE *g_iot;
+static long g_iot_left = -1;
+static int g_iot_depth;
+static uae_u32 g_iot_pc;
+static inline int iot_on(void)
+{
+    if (__builtin_expect(g_iot_left == -1, 0)) {
+        const char *e = getenv("PISTORM_IO_TRACE");
+        const char *m = getenv("PISTORM_IO_TRACE_MAX");
+        g_iot_left = 0;
+        if (e && *e && (g_iot = fopen(e, "w")) != NULL) {
+            setvbuf(g_iot, NULL, _IOLBF, 0);
+            g_iot_left = (m && *m) ? strtol(m, NULL, 0) : 400000;
+            fprintf(stderr, "[IOTRACE] I/O accesses to %s (first %ld)\n", e, g_iot_left);
+        }
+    }
+    /* a bus error longjmps out of a hw_*_raw call and leaves the depth
+     * up: an access from another instruction is outermost again */
+    if (g_iot_depth && regs.instruction_pc != g_iot_pc)
+        g_iot_depth = 0;
+    return g_iot_left > 0 && g_iot_depth == 0;
+}
+static void iot_line(int w, int size, uaecptr a, uae_u32 v)
+{
+    /* identical consecutive lines fold into "N repeats of: <line>", as
+     * Hatari's trace does (a polled register would fill any cap); a
+     * long run is flushed every 100000 so a hang in a poll still shows */
+    static const char *fmt[] = { "", "$%02x", "$%04x", "", "$%08x" };
+    static char last[96];
+    static unsigned long reps;
+    char val[16], line[96];
+    snprintf(val, sizeof val, fmt[size], (unsigned)v);
+    snprintf(line, sizeof line, "IO %s.%c $%08x = %s pc=%x", w ? "write" : "read",
+             size == 1 ? 'b' : size == 2 ? 'w' : 'l',
+             (unsigned)(0xFF000000u | (a & 0x00FFFFFFu)), val,
+             (unsigned)(regs.instruction_pc & 0x00FFFFFFu));
+    if (!strcmp(line, last)) {
+        if (++reps >= 100000) { fprintf(g_iot, "%lu repeats of: %s\n", reps, last); reps = 0; }
+        return;
+    }
+    if (reps) { fprintf(g_iot, "%lu repeats of: %s\n", reps, last); reps = 0; }
+    strcpy(last, line);
+    fprintf(g_iot, "%s\n", line);
+    if (--g_iot_left == 0) { fprintf(g_iot, "IOTRACE: limit reached\n"); fclose(g_iot); g_iot = NULL; }
+}
+#define IOT_GET(n, sz) \
+static uae_u32 hw_##n(uaecptr a) \
+{ \
+    if (!iot_on()) return hw_##n##_raw(a); \
+    g_iot_pc = regs.instruction_pc; g_iot_depth++; uae_u32 v = hw_##n##_raw(a); g_iot_depth--; \
+    iot_line(0, sz, a, v); return v; \
+}
+#define IOT_PUT(n, sz) \
+static void hw_##n(uaecptr a, uae_u32 v) \
+{ \
+    if (!iot_on()) { hw_##n##_raw(a, v); return; } \
+    iot_line(1, sz, a, v & (sz == 1 ? 0xFFu : sz == 2 ? 0xFFFFu : 0xFFFFFFFFu)); \
+    g_iot_pc = regs.instruction_pc; g_iot_depth++; hw_##n##_raw(a, v); g_iot_depth--; \
+}
+IOT_GET(lget, 4) IOT_GET(wget, 2) IOT_GET(bget, 1)
+IOT_PUT(lput, 4) IOT_PUT(wput, 2) IOT_PUT(bput, 1)
 
 static int hw_check(uaecptr a, uae_u32 sz) { return 0; }
 static uae_u8 *hw_xlate(uaecptr a) { return natmem_offset + a; }
@@ -4659,6 +5019,31 @@ static inline void shm_ram_w(uaecptr a, int sz, uae_u32 v)
     }
 }
 
+/* The write-through itself. PISTORM_WRBEHIND=1: a write made while an
+ * interrupt handler runs waits in a FIFO and reaches the bus when the
+ * handler ends (platforms/atari/stram_wb.c - why, and the rules). */
+extern int pistorm_handler_running(void);          /* newcpu.cpp */
+extern int pistorm_irq_deliverable(void);
+extern "C" int stram_wb_irq_due(void) { return pistorm_irq_deliverable(); }
+static inline void stram_bus_put(uae_u32 bus_a, uae_u32 v, int size)
+{
+    fc_data();
+    if (__builtin_expect(stram_wb_on, 0)) {
+        const int in_h = pistorm_handler_running();
+        if (in_h || stram_wb_n) {
+            if (size == 4) {
+                stram_wb_slow(bus_a, v >> 16, 2, fc, in_h);
+                stram_wb_slow(bus_a + 2, v & 0xFFFFu, 2, fc, in_h);
+            } else
+                stram_wb_slow(bus_a, v, size, fc, in_h);
+            return;
+        }
+    }
+    if (size == 4)      ps_write_32(bus_a, v);
+    else if (size == 2) ps_write_16(bus_a, (uint16_t)v);
+    else                ps_write_8(bus_a, (uint8_t)v);
+}
+
 static void sr_lput(uaecptr a, uae_u32 v)
 {
     PROF_STRAM_W(a);
@@ -4672,8 +5057,7 @@ static void sr_lput(uaecptr a, uae_u32 v)
     stram_snoop_lowram(a, 4);
     if (stram_needs_bus_write(a, 4)) {
         uae_u32 bus_a = stram_bus_addr(a);   /* screen -> shadow */
-        fc_data();
-        ps_write_32(bus_a, v); // write-through to bus
+        stram_bus_put(bus_a, v, 4);         // write-through to bus
     }
     pistorm_smc(a, 4);
 }
@@ -4686,8 +5070,7 @@ static void sr_wput(uaecptr a, uae_u32 v)
     stram_snoop_lowram(a, 2);
     if (stram_needs_bus_write(a, 2)) {
         uae_u32 bus_a = stram_bus_addr(a);   /* screen -> shadow */
-        fc_data();
-        ps_write_16(bus_a, (uint16_t)v);
+        stram_bus_put(bus_a, v, 2);
     }
     pistorm_smc(a, 2);
 }
@@ -4700,8 +5083,7 @@ static void sr_bput(uaecptr a, uae_u32 v)
     stram_snoop_lowram(a, 1);
     if (stram_needs_bus_write(a, 1)) {
         uae_u32 bus_a = stram_bus_addr(a);   /* screen -> shadow */
-        fc_data();
-        ps_write_8(bus_a, (uint8_t)v);
+        stram_bus_put(bus_a, v, 1);
     }
     pistorm_smc(a, 1);
 }
@@ -4745,6 +5127,7 @@ extern "C" void pistorm_blit_write16(uint32_t a, uint16_t v)
     if (stram_needs_bus_write(a, 2))
     {
         uint8_t old_fc = fc;
+        stram_wb_flush();               /* older handler writes first */
         fc = 5;
         g_buserr = 0;
         ps_write_16(stram_bus_addr(a), v);   /* screen -> shadow */
@@ -4778,6 +5161,7 @@ extern "C" void pistorm_dma_write_stram(uint32_t a, const uint8_t *src, uint32_t
     const uint8_t old_fc = fc;
     int fc_set = 0;
     uint32_t i = 0;
+    stram_wb_flush();                   /* older handler writes first */
     while (i < n) {
         const uint32_t ad = a + i;
         if (!(ad & 1u) && i + 1u < n) {                  /* a whole word */
@@ -5982,6 +6366,7 @@ extern "C" void jit_mem_init(void)
      * direct-mapped regions. IDE (0xF00000) and HW (0xFF8000) stay on the bus. */
     // map_region(0,           0x01000000,       &pistorm_dummy_bank);
     map_region(0, GUEST_RESERVE, &pistorm_dummy_bank); //&pistorm_io_bank);
+    stram_wb_init();                    /* PISTORM_WRBEHIND */
     map_region(0, ST_RAM_SIZE, &pistorm_stram_bank);
     if (emulator_config_stram_direct_enabled()) {
         /* Fast mirror-only RAM is deliberately separate from stram_cache.
@@ -6029,6 +6414,10 @@ extern "C" void jit_mem_init(void)
 
     /* PSVIDEL (cfg `psvidel`): the Videl registers are always emulated;
      * the 0xA0000000 window needs a 32-bit bus */
+    /* `machine tt`: the TT Shifter's modes are drawn on HDMI by the PSVIDEL
+     * renderer (no Videl, no video RAM window - tt_hw.c feeds it) */
+    if (emulator_config_machine_kind() == 4 && !emulator_config_psvidel_enabled())
+        psvidel_init_tt(natmem_offset, GUEST_RESERVE);
     if (emulator_config_psvidel_enabled())
     {
         if (psvidel_init(natmem_offset, GUEST_RESERVE, !pistorm_addr24))

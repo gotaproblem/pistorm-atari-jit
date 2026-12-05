@@ -37,7 +37,19 @@ extern void     fdd_dma_copy_to_ram(uint32_t addr, const uint8_t *buf,
 extern void     fdd_dma_copy_from_ram(uint32_t addr, uint8_t *buf,
                                       uint32_t count);
 
-#define ACSI_LOG(...) do { fprintf(stderr, "[ACSI] " __VA_ARGS__); \
+#include <time.h>
+/* seconds since the first [ACSI] line, so a trace shows where a driver
+ * waits (an absent ID's timeout, a slow command) */
+static double acsi_t(void)
+{
+    static struct timespec t0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    if (!t0.tv_sec && !t0.tv_nsec) t0 = t;
+    return (double)(t.tv_sec - t0.tv_sec) + (double)(t.tv_nsec - t0.tv_nsec) * 1e-9;
+}
+#define ACSI_LOG(...) do { fprintf(stderr, "[ACSI %8.3f] ", acsi_t()); \
+                           fprintf(stderr, __VA_ARGS__); \
                            fprintf(stderr, "\n"); } while (0)
 
 /* Per-command trace, PISTORM_ACSI_DEBUG=1. Prints the whole CDB, the
@@ -608,7 +620,12 @@ bool acsi_cmd_byte(uint8_t v, bool first_byte)
     if (first_byte) {
         int id = (v >> 5) & 7;
         if (tgt[id].fd < 0) {
-            /* not one of ours: the real bus owns this command */
+            /* not one of ours: the real bus owns this command - a real
+             * drive there answers, none: the driver waits for its own
+             * timeout */
+            if (acsi_trace())
+                ACSI_LOG("ID %d: no image attached - command $%02X to the real bus",
+                         id, (unsigned)(v & 0x1F));
             acsi_release();
             return false;
         }

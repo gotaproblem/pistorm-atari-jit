@@ -51,17 +51,20 @@ CFILES = config_file/config_file.c \
          platforms/atari/falcon/dsp56k.c \
          platforms/atari/falcon/falcon_hw.c \
          platforms/atari/falcon/falcon_tos.c \
+         platforms/atari/tt/tt_hw.c \
          platforms/atari/falcon/falcon_audio.c \
          platforms/atari/avrecord.c \
          platforms/atari/video/vidplane.c \
          platforms/atari/video/vidplay.c \
          platforms/atari/video/shifter_mirror.c \
+         platforms/atari/video/beam_clock.c \
          platforms/atari/kbd_usb.c \
          platforms/atari/joy_usb.c \
          platforms/atari/web/psweb_client.c \
          platforms/atari/dos/psdos_client.c \
          platforms/atari/mfp_hub.c \
          platforms/atari/raster_trace.c \
+         platforms/atari/stram_wb.c \
          platforms/atari/setup/shifter_setup.c \
          platforms/atari/setup/setup_input.c \
          platforms/atari/setup/setup_cfg.c \
@@ -88,6 +91,7 @@ CFILES += platforms/atari/psctrl/psctrl_tunables.c \
           config_file/config_file_save.c \
           platforms/atari/stbox/stbox.c \
           platforms/atari/stbox/stbox_host.c \
+          platforms/atari/stbox/stbox_diskimg.c \
           platforms/atari/stbox/stbox_render.c \
           platforms/atari/stbox/stbox_psg.c \
           platforms/atari/stbox/stbox_realfdc.c \
@@ -278,8 +282,11 @@ endif
 ifeq ($(shell pkg-config --exists libswresample && echo ok),)
 MISSING_DEPS += libswresample-dev
 endif
+# stl-host builds on any Linux with nothing installed: no check for it
+ifneq ($(MAKECMDGOALS),stl-host)
 ifneq ($(strip $(MISSING_DEPS)),)
 $(error Missing build dependencies: $(MISSING_DEPS)  ->  sudo apt install $(MISSING_DEPS))
+endif
 endif
 
 ifeq ($(strip $(SLIRP_LIBS)),)
@@ -371,12 +378,12 @@ HEAVY_OBJS = $(CPU_CPP:.cpp=.o) $(JIT_CPP:.cpp=.o)
 $(HEAVY_OBJS): OPT := $(HEAVY_OPT)
 
 DELETEFILES = $(COBJS) $(CPPOBJS) $(COBJS:%.o=%.d) $(CPPOBJS:%.o=%.d) \
-              $(TARGET) ataritest setupvtest .ffmpeg-choice
+              $(TARGET) ataritest setupvtest stl stl-host .ffmpeg-choice
 
 # -----------------------------------------------------------------
 # Rules
 # -----------------------------------------------------------------
-all: $(TARGET) ataritest
+all: $(TARGET) ataritest stboxmetal stl
 
 # WHY THE STAMP FILE. Which FFmpeg gets linked is decided by an rpath, and an
 # rpath is baked in at LINK time - but nothing in the object files changes when
@@ -466,6 +473,71 @@ SETUP_SRC = platforms/atari/setup/shifter_setup.c \
 setupvtest: platforms/atari/setup/setupvtest.c $(SETUP_SRC) gpio/ps_protocol.c gpio/bus_lock.c
 	$(CC) $^ -o $@ $(CFLAGS) -Iplatforms/atari/setup -ldrm
 
+# STBOX on the metal: the sandbox ST in the Pi driving the real ST's Shifter,
+# YM and IKBD (platforms/atari/stbox/stbox_metal.c). Built with `all`: the
+# setup page starts it for a psctrl.cfg build with `engine metal`. By hand:
+# stop the emulator first, then sudo ./stboxmetal --tos ROM --disk IMG.
+METAL_SRC = platforms/atari/stbox/stbox_metal.c platforms/atari/stbox/stbox.c \
+            platforms/atari/stbox/stbox_blit.c platforms/atari/psctrl/psctrl_tunables.c \
+            third_party/musashi/m68kcpu.c third_party/musashi/m68kops.c \
+            third_party/musashi/m68kdasm.c third_party/musashi/softfloat/softfloat.c \
+            platforms/atari/setup/shifter_setup.c gpio/ps_protocol.c gpio/bus_lock.c \
+            platforms/atari/joy_usb.c platforms/atari/IDE.c platforms/atari/idedriver.c \
+            platforms/atari/disk_order.c platforms/atari/fdd/acsi.c platforms/atari/setup/setup_cfg.c \
+            platforms/atari/stbox/stbox_render.c platforms/atari/et4000/et4000_drm.c \
+            platforms/atari/stbox/stbox_psg.c platforms/atari/stbox/stbox_dmasnd.c \
+            platforms/atari/stbox/stbox_diskimg.c platforms/atari/setup/native_probe.c \
+            platforms/atari/audio/dmasnd_hdmi.c platforms/atari/audio/emu2149.c
+# stboxmetal and stl link the emulator's own object files for the sources
+# they share with it (Musashi, stbox, IDE, setup, gpio...): those compile to
+# the same code either way - the extra -I paths and -DPISTORM_REAL_SDL3 change
+# nothing there (the SDL3 units already get it in the emulator's rules) - so
+# each is compiled once, not once per binary. Only their own sources
+# (stbox_metal.c, platforms/stl/) go to obj/metal and obj/stl.
+METAL_CFLAGS = -I. -Iplatforms/atari/setup -Iplatforms/atari -Iplatforms/atari/stbox \
+               -Ithird_party/musashi -Ithird_party/musashi/softfloat \
+               -DPISTORM_REAL_SDL3 $(SDL3_CFLAGS)
+METAL_OWN = platforms/atari/stbox/stbox_metal.c
+METAL_OBJ = $(METAL_OWN:%.c=obj/metal/%.o) $(patsubst %.c,%.o,$(filter-out $(METAL_OWN),$(METAL_SRC)))
+obj/metal/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(METAL_CFLAGS) -MMD -MP -c -o $@ $<
+stboxmetal: $(METAL_OBJ)
+	$(CC) $(METAL_OBJ) -o $@ $(CFLAGS) -lm -ldrm $(SDL3_LIBS) -lmpg123 -ldl -lpthread
+
+# Hybrid STBOX go/no-go: can timed writes hit the real beam to one bus slot?
+# Not part of `all`: stop the emulator first, then sudo ./beamtest.
+beamtest: tools/beamtest/beamtest.c platforms/atari/setup/shifter_setup.c gpio/ps_protocol.c gpio/bus_lock.c
+	$(CC) $^ -o $@ $(CFLAGS) -Iplatforms/atari/setup -lm
+
+# STL, the front end the machine boots into (platforms/stl/, doc/STL.md).
+# Built with `all`: run-pistorm.sh starts it in place of the setup page and
+# starts the build it picks. By hand: stop the service first, then
+# sudo ./stl --config ../configs/psctrl.cfg
+STL_COMMON = platforms/stl/stl.c platforms/stl/stl_gfx.c \
+               platforms/stl/stl_env.c platforms/stl/stl_sys.c \
+               platforms/stl/stl_input.c platforms/stl/stl_settings.c \
+               platforms/stl/stl_status.c platforms/stl/stl_files.c platforms/stl/stl_fat.c platforms/stl/stl_view.c platforms/stl/stl_net.c platforms/stl/stl_prefs.c platforms/stl/stl_zip.c \
+               platforms/atari/setup/setup_cfg.c \
+               platforms/atari/setup/setup_input.c platforms/atari/setup/shifter_setup.c \
+               platforms/atari/setup/setup_page.c platforms/atari/setup/setup_enums.c
+STL_SRC = $(STL_COMMON) platforms/stl/stl_hw.c platforms/atari/setup/setup_hdmi.c \
+            platforms/atari/setup/native_probe.c gpio/ps_protocol.c gpio/bus_lock.c
+STL_HDR = platforms/stl/stl.h platforms/stl/stl_input.h platforms/stl/stl_settings.h platforms/stl/stl_files.h platforms/stl/stl_fat.h platforms/stl/stl_view.h platforms/stl/stl_net.h platforms/stl/stl_prefs.h platforms/stl/stl_zip.h
+STL_OWN = $(filter platforms/stl/%,$(STL_SRC))
+STL_OBJ = $(STL_OWN:%.c=obj/stl/%.o) $(patsubst %.c,%.o,$(filter-out $(STL_OWN),$(STL_SRC)))
+obj/stl/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Iplatforms/atari/setup -Iplatforms/stl -MMD -MP -c -o $@ $<
+stl: $(STL_OBJ)
+	$(CC) $(STL_OBJ) -o $@ $(CFLAGS) -ldrm -lz
+
+# The same desktop on any Linux, no board: draws to a .ppm for checking the
+# layout (./stl-host --config configs/psctrl.cfg.default --shot out.ppm).
+stl-host: $(STL_COMMON) platforms/stl/stl_host_stub.c $(STL_HDR)
+	$(CC) $(STL_COMMON) platforms/stl/stl_host_stub.c -o $@ -O2 -Wall -Wextra -pthread \
+	      -I. -Igpio -Iplatforms/atari/setup -Iplatforms/stl -lz
+
 # GCC 14 ICEs in the second scheduling pass (sched-deps.cc add_dependence_1)
 # on ps_acia_kbd_rescue() with the cortex-a53 pipeline model, i.e. only on
 # PI3 / PI02W builds. The pass is a minor win in bit-bang GPIO code anyway.
@@ -479,6 +551,7 @@ gpio/ps_protocol.o: CFLAGS += -fno-schedule-insns2
 
 clean:
 	rm -f $(DELETEFILES)
+	rm -rf obj
 
 # Fetch (or, failing that, build) the V4L2-Request FFmpeg into ./ffmpeg, which
 # is what gives the Pi 4 hardware HEVC. Deliberately NOT a dependency of `all`:
@@ -504,4 +577,4 @@ ffmpeg-status:
 
 .PHONY: all clean ffmpeg-status
 
--include $(COBJS:%.o=%.d) $(CPPOBJS:%.o=%.d)
+-include $(COBJS:%.o=%.d) $(CPPOBJS:%.o=%.d) $(METAL_OBJ:%.o=%.d) $(STL_OBJ:%.o=%.d)

@@ -26,6 +26,7 @@
 #include "platforms/atari/setup/setup_cfg.h"
 #include "platforms/atari/setup/setup_page.h"
 #include "platforms/atari/setup/native_probe.h"
+#include "platforms/atari/setup/shifter_setup.h"
 #include "platforms/atari/setup/setup_input.h"
 #include "platforms/atari/setup/setup_hdmi.h"
 #include "platforms/atari/psctrl/psctrl_tunables.h"
@@ -39,6 +40,7 @@
 #include "platforms/atari/psvidel/psvidel.h"
 #include "platforms/atari/falcon/falcon.h"
 #include "platforms/atari/falcon/falcon_tos.h"
+#include "platforms/atari/tt/tt_hw.h"
 #include "sysdeps.h"
 #include "threaddep/thread.h"
 
@@ -221,6 +223,15 @@ volatile uint32_t pistorm_ipl_call_max_op = 0;
 #define HOSTOP_NF          0x80000000u
 #define HOSTOP_JIT_COMPILE 0x40000000u
 volatile uint32_t pistorm_cpu_hostop = 0;
+/* STALL PROBE (PISTORM_IPL_TIMELINE + PISTORM_STALL_US): what the CPU
+ * thread is in, set by the few places that can hold it off the guest's
+ * instructions. 0 guest code, 1 governor wait, 2 write-behind drain,
+ * 3 write-behind flush, 4 IACK, 5 yielding the bus to another thread. */
+extern "C" { volatile uint8_t pistorm_cpu_phase = 0; }
+extern "C" void pistorm_cpu_peek(uint32_t *pc, uint32_t *icnt, uint8_t *mask,
+                                 uint8_t *in_handler);
+extern "C" uint32_t ps_cpu_seq_peek(void);
+extern "C" unsigned stram_wb_n;
 #define IPL_LATE_SLOTS 8
 volatile uint32_t pistorm_ipl_late_op[IPL_LATE_SLOTS];
 volatile unsigned pistorm_ipl_late_n[IPL_LATE_SLOTS];
@@ -304,6 +315,41 @@ static const char *const tl_act[8] = {
   "line", "LATCH", "skip-hbl-rte", "skip-refract", "-", "-", "-", "LATCH-hub6"
 };
 static const char *const tl_why[4] = { "-", "av_held", "<=g_irq", "<=mask" };
+/* PISTORM_PC_PROFILE=file: every 1 ms (real time) the guest pc, SR
+ * mask, CPU-thread phase (STALL PROBE codes) and the bus transactions
+ * the CPU thread made since the last sample. Where a slow boot spends
+ * its time, and whether that time is bus traffic or guest code. */
+static void *pc_profile_task(void *arg)
+{
+  FILE *f = fopen((const char *)arg, "w");
+  if (!f) {
+    fprintf(stderr, "[PCPROF] cannot open %s\n", (const char *)arg);
+    return NULL;
+  }
+  fprintf(f, "# ms pc mask phase bus_txn_since_last (phase: 0 guest 1 gov-wait "
+             "2 wb-drain 3 wb-flush 4 iack 5 bus-yield)\n");
+  struct timespec t0, ts = { 0, 1000000 };
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  uint32_t last_seq = ps_cpu_seq_peek();
+  unsigned n = 0;
+  for (;;) {
+    nanosleep(&ts, NULL);
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    uint32_t pc = 0, ic = 0;
+    uint8_t mask = 0, hnd = 0;
+    pistorm_cpu_peek(&pc, &ic, &mask, &hnd);
+    const uint32_t seq = ps_cpu_seq_peek();
+    const double ms = (now.tv_sec - t0.tv_sec) * 1e3 + (now.tv_nsec - t0.tv_nsec) / 1e6;
+    fprintf(f, "%.1f %06X %u %u %u\n", ms, pc, mask, pistorm_cpu_phase,
+            (unsigned)((seq - last_seq) / 2u));
+    last_seq = seq;
+    if (++n % 1000 == 0)
+      fflush(f);
+  }
+  return NULL;
+}
+
 static void *tl_writer(void *)
 {
   const char *fn = getenv("PISTORM_IPL_TIMELINE_LOG");
@@ -320,7 +366,11 @@ static void *tl_writer(void *)
              "# us  X exception-nr iack-result sr-mask pc  (CPU took it;\n"
              "#       iack FE = bus IACK failed, FF = none)\n"
              "# us  M old->new interrupt mask, pc  (RTE / move to SR)\n"
-             "# us  W reg=val [video counter - base = line:byte]\n");
+             "# us  W reg=val [video counter - base = line:byte]\n"
+             "# us  S/N/T stall probe: an interrupt latched > PISTORM_STALL_US ago and\n"
+             "#       not taken - CPU phase, g_irq, mask, pc / instructions done,\n"
+             "#       write-behind queue, in-handler, age / bus transaction count\n"
+             "# us  Q level-6 IACK result the CPU did not deliver; A slow IACK\n");
   uint32_t pos[2] = { 0, 0 };
   uint64_t t0 = 0;
   const uint64_t hz = psctrl_cntfrq ? psctrl_cntfrq : 54000000ULL;
@@ -375,6 +425,23 @@ static void *tl_writer(void *)
           else
             fprintf(f, "%.1f W %02X=%02X off=%u %u:%u\n", us, e.a, e.b,
                     e.d, e.d / 160u, e.d % 160u);
+          break;
+        case 'S':                         /* stall probe, ipl_task */
+          fprintf(f, "%.1f S phase=%u g_irq=%u mask=%u pc=%06X\n", us, e.a, e.b, e.c, e.d);
+          break;
+        case 'N':
+          fprintf(f, "%.1f N instr=%u wbq=%u hnd=%u age=%uus\n", us, e.d, e.a, e.b, e.c * 4u);
+          break;
+        case 'T':
+          fprintf(f, "%.1f T bus_seq=%u %s\n", us, e.d, (e.d & 1) ? "IN-TXN" : "idle");
+          break;
+        case 'Q':                         /* CPU: level-6 interrupt not taken */
+          fprintf(f, "%.1f Q level=%u iack=%02X%s taken=%u clear=%u pc=%06X\n", us, e.a, e.b,
+                  e.c & 4 ? "(FE)" : "", e.c & 1, (e.c >> 1) & 1, e.d);
+          break;
+        case 'A':                         /* CPU: a slow bus IACK */
+          fprintf(f, "%.1f A level=%u vec=%02X iack_us=%.1f\n", us, e.a, e.b,
+                  (double)e.d * 1e6 / (double)hz);
           break;
         case 'K':                         /* mirror calibration read */
           fprintf(f, "%.1f K %06X %s\n", us, e.d,
@@ -669,9 +736,11 @@ extern "C" void mfp_note_write(uint32_t addr, uint32_t value, bool word)
 
 }
 
+extern "C" void pistorm_mfp_ier_note(uint32_t addr, uint32_t value, int size);
 extern "C" void mfp_note_eoi_write(uint32_t addr, uint32_t value, bool word)
 {
   rt_mfp(addr, value, word);             /* PISTORM_RASTER_TRACE */
+  pistorm_mfp_ier_note(addr, value, word ? 2 : 1);   /* newcpu.cpp IACK GUARD */
   mfp_note_write(addr, value, word);
 }
 
@@ -856,6 +925,16 @@ static void *ipl_stats_task(void *)
 
     e2 = pistorm_ipl_ep2;  e4 = pistorm_ipl_ep4;  e6 = pistorm_ipl_ep6;
     d2 = pistorm_ipl_lat2; d4 = pistorm_ipl_lat4; d6 = pistorm_ipl_lat6;
+    /* VBLs taken: read at the same moment as the episode counters and
+     * scaled to the real length of the window. Before, it was read after
+     * the first fprintf; a slow log write in between (Bad Apple, regress
+     * 12 Nov: "taken=70/s" in the same second as ep4=60, every level-4
+     * gap 15-25 ms) moved the window, so a 60 Hz screen read 61 or 70. */
+    const uint32_t vbl_now = pistorm_vbl_taken;
+    const unsigned vrearm_now = pistorm_ipl_vbl_rearm, hrearm_now = pistorm_ipl_hbl_rearm;
+    struct timespec vts;
+    clock_gettime(CLOCK_MONOTONIC, &vts);
+    const uint64_t vns = (uint64_t)vts.tv_sec * 1000000000ull + (uint64_t)vts.tv_nsec;
 
     fprintf(stderr,
             "[ipl] ep2=%u ep4=%u ep6=%u | del2=%u del4=%u del6=%u  (per second)\n",
@@ -863,13 +942,16 @@ static void *ipl_stats_task(void *)
     {
       static uint32_t pv;
       static unsigned pr;
-      uint32_t nv = pistorm_vbl_taken;
+      static uint64_t pvns;
+      uint32_t nv = vbl_now;
       static unsigned ph;
-      unsigned nr = pistorm_ipl_vbl_rearm, nh = pistorm_ipl_hbl_rearm;
+      unsigned nr = vrearm_now, nh = hrearm_now;
+      const uint64_t win = pvns ? vns - pvns : 1000000000ull;
+      const unsigned per_s = (unsigned)(((uint64_t)(nv - pv) * 1000000000ull + win / 2) / win);
       fprintf(stderr, "[ipl]   vbl: taken=%u/s pre-empted+re-latched=%u/s"
               "  hbl: held level re-armed=%u/s\n",
-              (unsigned)(nv - pv), nr - pr, nh - ph);
-      pv = nv; pr = nr; ph = nh;
+              per_s, nr - pr, nh - ph);
+      pv = nv; pr = nr; ph = nh; pvns = vns;
     }
     {
       static unsigned pp, pb, pt;
@@ -913,6 +995,20 @@ static void *ipl_stats_task(void *)
         fprintf(stderr, "[ipl]   cycle hand-offs: %u/s (membarrier), overlaps %u total\n",
                 nmb - pmb, ps_handoff_overlap_n);
         pmb = nmb;
+      }
+      {
+        extern int stram_wb_on;         /* PISTORM_WRBEHIND, stram_wb.c */
+        extern unsigned long stram_wb_deferred, stram_wb_direct_after,
+                             stram_wb_pushed, stram_wb_flushes, stram_wb_max;
+        if (stram_wb_on) {
+          static unsigned long pd, pa, pp, pf;
+          unsigned long d = stram_wb_deferred, a = stram_wb_direct_after,
+                        pu = stram_wb_pushed, f = stram_wb_flushes;
+          fprintf(stderr, "[ipl]   write-behind: %lu/s deferred in handlers, %lu/s queued "
+                  "behind them, %lu/s pushed out (full), %lu/s forced flushes, deepest %lu\n",
+                  d - pd, a - pa, pu - pp, f - pf, stram_wb_max);
+          pd = d; pa = a; pp = pu; pf = f;
+        }
       }
       {
         uint64_t cmax = pistorm_ipl_call_max;
@@ -1004,6 +1100,24 @@ static void *ipl_stats_task(void *)
               ps_gpip7_stable ? "colour" : "MONO",
               ps_gpip7_reads, ps_gpip7_glitches);
     }
+    /* What is on the screen, for tools/regress games: a hash of the 32000
+     * bytes at the guest's screen base, read from the emulator's RAM image
+     * (no bus access), and the guest pc at that moment. A hash that stops
+     * changing is a static screen; the pc says whether it is the program's
+     * code or TOS's. */
+    if (natmem_offset) {
+      const uint32_t sb = ((uint32_t)rtg.high << 16) | ((uint32_t)rtg.mid << 8);
+      uint32_t h = 2166136261u, spc = 0, sic = 0;
+      uint8_t smask = 0, shnd = 0;
+      if (sb + 32000u <= 0x00400000u) {
+        const uint8_t *q = natmem_offset + sb;
+        for (unsigned i = 0; i < 32000u; i++)
+          h = (h ^ q[i]) * 16777619u;
+      }
+      pistorm_cpu_peek(&spc, &sic, &smask, &shnd);
+      fprintf(stderr, "[ipl]   screen: base=%06X crc=%08X pc=%06X\n",
+              (unsigned)sb, (unsigned)h, (unsigned)spc);
+    }
 
     /* A screen in 320x200 at 50 Hz makes 50 VBLs. More than 60 delivered
      * in a second is the fault, so dump what led up to it - once. */
@@ -1040,10 +1154,19 @@ static void *ipl_stats_task(void *)
  * memory from (bits 5, 4, 1; bits 3-2 = 01, two ROM wait states). */
 static int g_falcon_tos;
 int emulator_falcon_tos(void) { return g_falcon_tos; }
+/* TOS 3.0x on `machine tt`: the TT's own chips answered on the Pi
+ * (platforms/atari/tt/tt_hw.c, doc/TT-DESIGN.md) */
+static int g_tt;
+int emulator_tt(void) { return g_tt; }
 
 extern "C" uint32_t pistorm_stram_top(void);   /* pistorm_natmem.cpp */
 static void falcon_tos_arm(int cold)
 {
+  if (g_tt) {                          /* a TT: RTC, SCC, 5380 (falcon_tos) */
+    falcon_tos_reset();                /* and the TT's own (tt_hw)          */
+    tt_hw_reset(cold);
+    return;
+  }
   if (!g_falcon_tos)
     return;
   falcon_tos_reset();                  /* RTC interrupt bits, SCC pointers */
@@ -1099,6 +1222,32 @@ static void *ipl_task(void *)
       else
         fprintf(stderr, "[MAIN] PISTORM_IPL_PASS_NS=%s ignored (250..100000)\n", e);
     }
+  }
+  /* IDLE CPU, FAST LOOK: see the wait at the end of the pass */
+  uint64_t ipl_idle_ns = 1000;
+  {
+    const char *e = getenv("PISTORM_IPL_IDLE_NS");
+    if (e && *e)
+    {
+      long v = atol(e);
+      if (v == 0 || (v >= 250 && v <= 100000))
+      {
+        ipl_idle_ns = (uint64_t)v;
+        fprintf(stderr, "[MAIN] IPL sampled every %ld ns while the CPU thread waits "
+                "(PISTORM_IPL_IDLE_NS; default 1000, 0 = off)\n", v);
+      }
+      else
+        fprintf(stderr, "[MAIN] PISTORM_IPL_IDLE_NS=%s ignored (0, or 250..100000)\n", e);
+    }
+  }
+  uint64_t ipl_pass_ticks, ipl_idle_ticks;
+  {
+    uint64_t f;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    if (!f)
+      f = 54000000ULL;                  /* Pi 4 arch-timer fallback */
+    ipl_pass_ticks = ipl_pass_ns * f / 1000000000ULL;
+    ipl_idle_ticks = ipl_idle_ns * f / 1000000000ULL;
   }
   /* av_held for level 2 expires after one line - see "HBL HELD" below */
   uint64_t av2_rearm_ticks, av2_tick = 0;
@@ -1207,6 +1356,15 @@ static void *ipl_task(void *)
    * it, the follow-up stops here; MakeFromSR (newcpu.cpp) requests the
    * exit itself, on its own thread, when the mask comes back down. */
   const uint64_t kick_retry_ticks = psctrl_cntfrq / 100000u;      /* 10 us */
+  /* STALL PROBE threshold (timeline only): PISTORM_STALL_US, default 25,
+   * 0 = off; then a sample every 5 us while it lasts */
+  uint64_t stall_ticks = 0, stall_last = 0;
+  const uint64_t stall_every = psctrl_cntfrq / 200000u;           /* 5 us  */
+  {
+    const char *se = getenv("PISTORM_STALL_US");
+    unsigned long su = se ? strtoul(se, NULL, 10) : 25ul;
+    stall_ticks = (uint64_t)su * psctrl_cntfrq / 1000000ull;
+  }
   const uint64_t dlv_late_ticks   = psctrl_cntfrq / 1000u;        /* 1 ms  */
   /* KEYBOARD ACIA RESCUE. A level 6 pending and unmasked this long has
    * not been taken because the CPU thread is somewhere it cannot take
@@ -1336,6 +1494,20 @@ static void *ipl_task(void *)
           acia_polled = kn;
           (void)ps_acia_kbd_rescue();
         }
+      }
+      if (kick_armed && tl_on == 1 && stall_ticks &&
+          kn - kick_latch_tick >= stall_ticks && kn - stall_last >= stall_every)
+      {
+        /* STALL PROBE: latched, unmasked, still not taken */
+        uint32_t spc = 0, sic = 0;
+        uint8_t smask = 0, shnd = 0;
+        stall_last = kn;
+        pistorm_cpu_peek(&spc, &sic, &smask, &shnd);
+        uint64_t age_us = (kn - kick_latch_tick) * 1000000ull / psctrl_cntfrq;
+        tl_push(0, 'S', pistorm_cpu_phase, g_irq, smask, spc);
+        tl_push(0, 'N', stram_wb_n > 255 ? 255 : (uint8_t)stram_wb_n, shnd,
+                age_us / 4 > 255 ? 255 : (uint8_t)(age_us / 4), sic);
+        tl_push(0, 'T', 0, 0, 0, ps_cpu_seq_peek());
       }
       if (kick_armed && kn - kick_last_tick >= kick_retry_ticks)
       {
@@ -1950,8 +2122,33 @@ static void *ipl_task(void *)
      * write landed anywhere in the first ~130 pixels of the line. Each
      * sample stops the CPU thread's bus for the hand-off (~0.7 us), so a
      * shorter period costs bus time: PISTORM_IPL_PASS_NS sets it.
+     *
+     * IDLE CPU, FAST LOOK (PISTORM_IPL_IDLE_NS, default 1000; 0 = off).
+     * That cost is only paid while the CPU thread is using the bus. While
+     * it sits in a governor wait (pistorm_cpu_phase 1) it is not, and a
+     * sample costs it nothing - yet the wait ends only when g_irq is set,
+     * i.e. at this loop's next look. So while it waits, look every 1 us.
+     * A real 68000 sees its IPL lines at the end of the instruction in
+     * hand: the MFP's request 4 cycles after it rises, plus the tail of
+     * the instruction (Hatari mfp.c MFP_IRQ_DELAY_TO_CPU). Measured here
+     * (Turrican II raster trace, 17 Nov 2026): Timer B seen 7.5 us late at
+     * the median, 17.9 us at the 95th percentile, 62.8 us at worst - up to
+     * a quarter of a line, a different amount every frame: the colour
+     * changes and register writes an interrupt makes wander along the line
+     * and now and then onto the next. With the CPU waiting (most of the
+     * time at 8 MHz) that becomes ~1 us plus the 2 us confirm.
      */
-    wait_ns (ipl_pass_ns);
+    {
+      uint64_t w0, w;
+      __asm__ volatile("mrs %0, cntvct_el0" : "=r"(w0));
+      do
+      {
+        asm volatile("yield" ::: "memory");
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(w));
+        if (ipl_idle_ticks && w - w0 >= ipl_idle_ticks && pistorm_cpu_phase == 1)
+          break;
+      } while (w - w0 < ipl_pass_ticks);
+    }
 
   }
 
@@ -2332,10 +2529,17 @@ void restore_tty(void)
   fcntl(STDIN_FILENO, F_SETFL, oldf);
 }
 
+/* what the ST and HDMI are left showing when nothing runs after us */
+#define GOODBYE_STOP1 "The emulator has stopped"
+#define GOODBYE_STOP2 "To start it again:  sudo systemctl restart pistorm"
+#define GOODBYE_HALT1 "The Pi is shutting down"
+#define GOODBYE_HALT2 "Switch the Atari off when the Pi's activity light stops"
+
 void sigint_handler(int sig_num)
 {
   (void) sig_num;
   orderly_teardown();
+  ss_goodbye(GOODBYE_STOP1, GOODBYE_STOP2);   /* Ctrl+C, systemctl stop */
   _exit(0);
 }
 
@@ -2356,6 +2560,10 @@ void sigint_handler(int sig_num)
 extern "C" void pistorm_request_exit(int mode)
 {
   orderly_teardown();
+  if (mode == 2)                  /* 43: Linux shuts down after us        */
+    ss_goodbye(GOODBYE_HALT1, GOODBYE_HALT2);
+  else if (mode == 0)             /* 0: the console (or STL, which draws  */
+    ss_goodbye(GOODBYE_STOP1, GOODBYE_STOP2);  /* over it straight away) */
   _exit(mode == 1 ? 42 : mode == 2 ? 43 : 0);
 }
 
@@ -2379,6 +2587,44 @@ extern "C" void pistorm_power_lost(void)
   _exit(42);
 }
 
+
+/* `fastboot enabled`: TOS 2.06 (and the later TOSes built the same way)
+ * runs its cold-boot block only while hz200 < 16000, the first 80 s after
+ * reset. Inside it are the ROM CRC check and the memory test, and the
+ * block does not end when the test does: it draws a bar and waits for
+ * hz200 to reach 16000 so a hard disk can spin up, unless a key is
+ * pressed (TOS 2.06 UK, $E0097A):
+ *     move.l  #16000,d7 ; cmp.l $4BA,d7 ; bcs.w past_the_wait
+ * and the CRC check ($E007EC):
+ *     cmpi.l  #16000,$4BA ; bcc.w past_the_check
+ * A warm reset (hz200 already past 16000) takes both branches. Making
+ * the two branches unconditional gives every boot the warm-reset path:
+ * nothing else changes. The patterns are searched for, not addressed,
+ * so any ROM holding them is patched and any other ROM (TOS 1.0x,
+ * EmuTOS) is left as it is. The RAM image is patched, never the file. */
+static void tos_fastboot_patch(uint8_t *rom, int size)
+{
+  static const uint8_t wait_pat[] = { 0x2E,0x3C,0x00,0x00,0x3E,0x80,
+                                      0xBE,0xB9,0x00,0x00,0x04,0xBA, 0x65,0x00 };
+  static const uint8_t crc_pat[]  = { 0x0C,0xB9,0x00,0x00,0x3E,0x80,
+                                      0x00,0x00,0x04,0xBA, 0x64,0x00 };
+  int nwait = 0, ncrc = 0;
+  if (!rom || size < 16)
+    return;
+  for (int i = 0; i + (int)sizeof wait_pat <= size; i += 2) {
+    if (!memcmp(rom + i, wait_pat, sizeof wait_pat)) {
+      rom[i + 12] = 0x60;            /* bcs.w -> bra.w */
+      printf ("[ROM] fastboot: memory test / hard-disk wait skipped (ROM+$%05X)\n", i + 12);
+      nwait++;
+    } else if (!memcmp(rom + i, crc_pat, sizeof crc_pat)) {
+      rom[i + 10] = 0x60;            /* bcc.w -> bra.w */
+      printf ("[ROM] fastboot: cold-boot ROM CRC check skipped (ROM+$%05X)\n", i + 10);
+      ncrc++;
+    }
+  }
+  if (!nwait && !ncrc)
+    printf ("[ROM] fastboot: this ROM has no cold-boot wait to skip\n");
+}
 
 void *cpu_task(void *)
 {
@@ -2543,6 +2789,29 @@ int main (int argc, char *argv[])
   time_t t;
   char config_file[256];
   int  no_setup = 0;              /* --no-setup: never show the setup page */
+  char forced_build[32] = "";     /* --build <section>: the build to boot */
+
+  /* STL: when ./stl is built, the machine boots into it, not into the
+   * setup page. A service (or a hand-typed command) that still starts the
+   * emulator directly - the old pistorm.service ran ./emulator - is handed
+   * to run-pistorm.sh, which starts STL and runs this emulator again
+   * with --no-setup --build <the build STL chose>. Never when the
+   * emulator was given a build or --no-setup, and PISTORM_STL=0 keeps
+   * the setup page (run-pistorm.sh sets it for its own page loop). */
+  {
+    int direct = 1;
+    for (int a = 1; a < argc; a++)
+      if (!strcmp(argv[a], "--build") || !strcmp(argv[a], "--no-setup"))
+        direct = 0;
+    const char *pa = getenv("PISTORM_STL");
+    if (direct && !(pa && !strcmp(pa, "0")) &&
+        access("./stl", X_OK) == 0 && access("./run-pistorm.sh", R_OK) == 0) {
+      printf("[MAIN] STL is built: starting it through run-pistorm.sh\n");
+      fflush(stdout);
+      execl("/bin/sh", "sh", "./run-pistorm.sh", (char *)NULL);
+      perror("[MAIN] exec run-pistorm.sh");   /* fall through: the page */
+    }
+  }
 
   /* Claim the bus before anything touches the GPIO (gpio/bus_lock.c).
    * Two processes driving the same pins mid-cycle is not a cosmetic
@@ -2668,6 +2937,17 @@ int main (int argc, char *argv[])
       continue;
     }
 
+    /* --build <section>: boot this psctrl.cfg build, no setup page. STL
+     * (platforms/stl/) picks the build and run-pistorm.sh passes it. */
+    if (strcmp(argv[g], "--build") == 0 && g + 1 < argc)
+    {
+      g++;
+      memset(forced_build, 0, sizeof forced_build);
+      strncpy(forced_build, argv[g], sizeof forced_build - 1);
+      no_setup = 1;
+      continue;
+    }
+
     if (strcmp(argv[g], "--config") == 0)
     {
       if (g + 1 >= argc)
@@ -2711,8 +2991,8 @@ int main (int argc, char *argv[])
   char boot_section[32];
   int  have_sections = 0;
   memset(boot_section, 0, sizeof boot_section);
-  /* First start on this board: no [native] build yet. Ask the board what
-   * it is and write one (native_probe.c) - now, with the 68k halted and
+  /* First start on this board: no My Machine ([my-machine]) build yet. Ask
+   * the board what it is and write one (native_probe.c) - now, with the 68k halted and
    * nothing loaded, so the page lists it. The real TOS is copied to
    * rom_path/native-tos.rom on the way. PISTORM_NATIVE_PROBE=0 skips it. */
   {
@@ -2735,6 +3015,20 @@ int main (int argc, char *argv[])
        * would feed countdown/boot to the .cfg parser and nothing else. */
       if (last && *last && strcasecmp(last, "psctrl"))
         strncpy(boot_section, last, sizeof boot_section - 1);
+      if (forced_build[0]) {
+        char all[64][SC_SEC_LEN];
+        int nall = sc_sections(&probe, all, 64), found = 0;
+        for (int i = 0; i < nall; i++)
+          if (!strcasecmp(all[i], forced_build))
+            found = 1;
+        if (!found) {
+          fprintf(stderr, "[CFG] *** --build %s: no such section in %s ***\n",
+                  forced_build, config_file);
+          return 1;
+        }
+        memset(boot_section, 0, sizeof boot_section);
+        strncpy(boot_section, forced_build, sizeof boot_section - 1);
+      }
 
       if (!no_setup && countdown > 0) {
         static struct ss_screen scr;
@@ -2768,6 +3062,51 @@ int main (int argc, char *argv[])
         }
       }
       printf("[CFG] booting section [%s]\n", boot_section);
+
+      /* `engine metal`: this build is run by stboxmetal (the box ST in the
+       * Pi, driving the real Shifter, YM and IKBD - stbox_metal.c), not by
+       * this emulator. It takes the process over: same PID, same console,
+       * and its exit code goes to run-pistorm.sh as ours would (42 from
+       * its Ctrl+Alt+Undo = back to this page). The bus lock is handed
+       * over first - stboxmetal takes its own. The file is re-read: the
+       * page may just have switched the engine. */
+      {
+        const char *eng;
+        if (sc_load(&probe, config_file) == 0 &&
+            (eng = sc_get(&probe, boot_section, "engine")) &&
+            !strncasecmp(eng, "metal", 5)) {
+#ifdef PI5
+          /* metal is Pi 4 only: it times its writes to the real Shifter
+           * to one 500 ns bus slot, and through the Pi 5's RP1 a bus
+           * write takes 2.7-6.8 us (beamtest, 5 Dec 2026). Exit 1: under
+           * STL that is "ended", and STL comes back. */
+          fprintf(stderr, "[CFG] *** [%s] is a metal build: metal runs on a Pi 4 only "
+                          "(the Pi 5's GPIO is too slow for its bus timing). Use an "
+                          "emulator build on this Pi. ***\n", boot_section);
+          return 1;
+#endif
+          char self[512], prog[600];
+          ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+          if (n > 0) {
+            self[n] = '\0';
+            char *slash = strrchr(self, '/');
+            if (slash) *slash = '\0';
+            snprintf(prog, sizeof prog, "%s/stboxmetal", self);
+          } else
+            snprintf(prog, sizeof prog, "./stboxmetal");
+          printf("[CFG] [%s] has engine metal - starting %s\n", boot_section, prog);
+          fflush(stdout);
+          fflush(stderr);
+          pistorm_bus_unlock();
+          char *const args[] = { prog, (char *)"--config", (char *)config_file,
+                                 (char *)"--build", boot_section, NULL };
+          execv(prog, args);
+          fprintf(stderr, "[CFG] *** cannot start %s: %s - run make (it builds "
+                          "stboxmetal), or set the build's engine to emulator ***\n",
+                  prog, strerror(errno));
+          return 1;
+        }
+      }
     }
   }
 
@@ -2783,6 +3122,27 @@ int main (int argc, char *argv[])
     return 1;
   }
   emulator_config_set_current(config);
+  /* THE STE SHIFTER ON AN ST BOARD. `shifter ste` (machine ste) gives the
+   * guest the STE video registers - fine screen address $FF820D, line
+   * width $FF820F, fine scroll $FF8265 - and the HDMI mirror plays them.
+   * A plain ST's Shifter has none of them, so a program that uses them
+   * shows wrong on the ST monitor: Bad Apple puts every frame at
+   * base+$10 (the ST starts it 32 pixels early - picture shifted right),
+   * FastBobs sets 256-byte lines (the ST draws them 160 apart). Nothing
+   * here re-lays the screen for the ST (no extra buffer: they cost time),
+   * so the STE build always has HDMI on, and an ST board says so. */
+  if (emulator_config_shifter_ste()) {
+    if (!config->native_hdmi) {
+      config->native_hdmi = true;
+      fprintf(stderr, "[CFG] shifter ste: native_hdmi switched on - the HDMI mirror "
+             "is the display that shows STE video right\n");
+    }
+    if (np_board_ste() == 0)
+      fprintf(stderr, "[STE] WARNING: shifter ste on an ST board - the ST's Shifter has "
+             "no $FF820D/$FF820F/$FF8265, so STE screens (fine screen address, "
+             "line width, fine scroll) can be wrong on the ST monitor. HDMI "
+             "shows them right.\n");
+  }
   /* Order matters: the .cfg has already set whatever tunables it named
    * (load_config_file hands unknown keys to psctrl_settings_config_key),
    * and this now lets a PISTORM_* in the launch script override it, which
@@ -2829,6 +3189,9 @@ int main (int argc, char *argv[])
               config->rom.rom_size / 1024,
               (unsigned) ROM_START, (unsigned) ROM_END);
 
+      if (config->fastboot)
+        tos_fastboot_patch (config->rom.rom_ptr, config->rom.rom_size);
+
       /* Falcon TOS (4.0x: the version word at ROM+2) on `machine falcon`:
        * it drives Videl, the sound matrix and the DSP from its first
        * instructions, so they are armed at power-on and after every reset
@@ -2842,6 +3205,14 @@ int main (int argc, char *argv[])
         const char *e = getenv("PISTORM_FALCON_TOS");
         if (e && *e)
           g_falcon_tos = (*e == '1');
+        /* TT TOS (3.0x) on `machine tt` */
+        g_tt = (emulator_config_machine_kind() == 4 && (ver & 0xFF00u) == 0x0300u);
+        if (emulator_config_machine_kind() == 4 && !g_tt)
+          printf ("[INIT] machine tt: TOS %u.%02X is not TT TOS (3.0x) - the TT's chips stay off\n",
+                  ver >> 8, ver & 0xFFu);
+        else if (g_tt)
+          printf ("[INIT] TT TOS %u.%02X: TT Shifter (HDMI), TT MFP, SCU, RTC, SCC and 5380 on the Pi\n",
+                  ver >> 8, ver & 0xFFu);
         if (g_falcon_tos)
           printf ("[INIT] Falcon TOS %u.%02X: Videl, DSP and sound matrix armed from reset\n",
                   ver >> 8, ver & 0xFFu);
@@ -2994,7 +3365,8 @@ int main (int argc, char *argv[])
   {
     extern int emulator_config_machine_kind(void);
     bool ste_class = (emulator_config_machine_kind() == 1 ||
-                      emulator_config_machine_kind() == 3);  /* STE, Falcon */
+                      emulator_config_machine_kind() == 3 ||  /* STE, Falcon, */
+                      emulator_config_machine_kind() == 4);   /* TT: its DMA sound */
     /* on with no line; `dma_sound disabled` turns it off on these two */
     want_dmasnd = ste_class && (!config->dma_sound_set || config->dma_sound);
     if (config->dma_sound && !ste_class)
@@ -3004,6 +3376,11 @@ int main (int argc, char *argv[])
       PS_INFO ("[CFG] machine STE-class: DMA sound OFF (dma_sound disabled)\n");
     else if (want_dmasnd)
       PS_INFO ("[CFG] machine STE-class: DMA sound ON\n");
+    /* The LMC1992 shadow hears Microwire writes only through the DMA
+     * sound bank, so without DMA sound an `lmc` line does nothing. */
+    if (config->lmc_set && !want_dmasnd)
+      printf ("[CFG] lmc line IGNORED - the LMC1992 is STE sound hardware "
+              "(needs `machine ste` with DMA sound) - remove it\n");
   }
   /* the Falcon DAC (falcon_dsp) plays through the same SDL device */
   if (want_dmasnd || config->ym2149 || config->falcon_dsp) {
@@ -3091,6 +3468,18 @@ int main (int argc, char *argv[])
         pthread_setname_np(stats_tid, "pistorm: iplstat");
         pthread_detach(stats_tid);
         printf("[MAIN] IPL stats enabled (1 Hz)\n");
+      }
+    }
+  }
+  {
+    static const char *pcp;
+    pcp = getenv("PISTORM_PC_PROFILE");
+    if (pcp && *pcp) {
+      pthread_t pcp_tid;
+      if (pthread_create(&pcp_tid, NULL, pc_profile_task, (void *)pcp) == 0) {
+        pthread_setname_np(pcp_tid, "pistorm: pcprof");
+        pthread_detach(pcp_tid);
+        printf("[MAIN] guest pc profile every 1 ms -> %s\n", pcp);
       }
     }
   }
@@ -4186,6 +4575,9 @@ extern "C"
     if (JOY_USB_enabled && joy_usb_ste_addr(address))
       joy_usb_ste_write(address, 1, value);   /* STE joypad column select */
     ps_write_8 (address, (uint8_t)value);
+    if (address == 0x00FFFC00)
+      ps_acia_kbd_cr_note ((uint8_t)value);   /* for the keyboard IRQ re-edge */
+    ps_mfp_ierb_written (address, value, 1);
   }
 
 #if (0)
@@ -4322,6 +4714,9 @@ extern "C"
     if (JOY_USB_enabled && joy_usb_ste_addr(address))
       joy_usb_ste_write(address, 2, value);   /* STE joypad column select */
     ps_write_16 (address, (uint16_t)value);
+    if (address == 0x00FFFC00)
+      ps_acia_kbd_cr_note ((uint8_t)(value >> 8));
+    ps_mfp_ierb_written (address, value, 2);
   }
 
   void m68k_write_memory_32 (unsigned int address, unsigned int value)
@@ -4429,6 +4824,7 @@ extern "C"
       joy_usb_ste_write(address, 4, value);   /* STE joypad column select */
     cpu_data_fc();
     ps_write_32 (address, value);
+    ps_mfp_ierb_written (address, value, 4);
   }
 
 } // end extern "C"

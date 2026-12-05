@@ -81,6 +81,9 @@ static struct {
     uint32_t phys;               /* 32-bit display base                    */
 
     uint32_t gen;                /* model generation                       */
+
+    int      tt;                 /* a TT030: the TT Shifter decides        */
+    uint8_t  tt_mode;            /* $FF8262                                */
 } S;
 
 /* published display description */
@@ -278,6 +281,33 @@ static void recompute(void)
     S.gen++;
     f.gen = S.gen;
 
+    if (S.tt) {                 /* the TT Shifter: six fixed modes        */
+        static const struct { uint16_t w, h; uint8_t bpp, dbl; } k[8] = {
+            { 320, 200, 4, 1 },  /* 0 ST low                               */
+            { 640, 200, 2, 1 },  /* 1 ST mid                               */
+            { 640, 400, 1, 0 },  /* 2 ST high                              */
+            { 0, 0, 0, 0 },      /* 3 -                                    */
+            { 640, 480, 4, 0 },  /* 4 TT mid                               */
+            { 0, 0, 0, 0 },      /* 5 -                                    */
+            { 1280, 960, 1, 0 }, /* 6 TT high                              */
+            { 320, 480, 8, 0 },  /* 7 TT low                               */
+        };
+        unsigned m = S.tt_mode & 7u;
+        if (!k[m].w) {
+            publish(&f, 0);
+            return;
+        }
+        f.w = k[m].w;
+        f.bpp = k[m].bpp;
+        f.fmt = PSV_FMT_PLANAR;
+        f.pitch = f.w * f.bpp / 8u;
+        f.ydbl = k[m].dbl;
+        f.h = (uint32_t)k[m].h << f.ydbl;
+        f.base = S.phys;
+        f.ste_pal = 0;
+        publish(&f, 1);
+        return;
+    }
     if (!S.armed || S.src == SRC_NONE) {
         publish(&f, 0);
         return;
@@ -937,7 +967,7 @@ void psvidel_video_snoop(uint32_t a, uint32_t v, int size)
         if (np != S.phys)
             __atomic_add_fetch(&g_base_changes, 1, __ATOMIC_RELAXED);
         S.phys = np;
-        if (S.armed && S.src != SRC_NONE)
+        if ((S.armed && S.src != SRC_NONE) || S.tt)
             recompute();
     }
 }
@@ -1108,6 +1138,34 @@ int psvidel_init(uint8_t *st_ram, uint32_t st_limit, int want_vram)
     printf("[INIT] PSVIDEL Falcon/SuperVidel on HDMI%s\n",
            g_vram ? ", VRAM $A1000000-$A7FFFFFF" : " (24-bit bus: no VRAM window)");
     return g_vram != NULL;
+}
+
+void psvidel_init_tt(uint8_t *st_ram, uint32_t st_limit)
+{
+    memset(&S, 0, sizeof S);
+    S.configured = 1;
+    S.st_ram = st_ram;
+    S.st_limit = st_limit;
+    S.tt = 1;
+    g_vram = NULL;
+    vram_alloc_reset();
+    recompute();
+    printf("[INIT] TT Shifter on HDMI (PSVIDEL renderer): ST low/mid/high, TT low/mid/high\n");
+}
+
+void psvidel_tt_set(uint8_t mode, const uint32_t xrgb[256])
+{
+    if (!S.tt)
+        return;
+    int changed = memcmp(g_pal_xrgb, xrgb, sizeof g_pal_xrgb) != 0;
+    if (changed) {
+        memcpy(g_pal_xrgb, xrgb, sizeof g_pal_xrgb);
+        __atomic_add_fetch(&g_pal_gen, 1, __ATOMIC_RELEASE);
+    }
+    if (mode != S.tt_mode) {
+        S.tt_mode = mode;
+        recompute();
+    }
 }
 
 void psvidel_reset(void)
@@ -1416,7 +1474,7 @@ int psvidel_frame_draw(const psvidel_frame_t *f, uint32_t *dst,
             redraw_all = 1;
         }
         for (uint32_t y = 0; y < f->h; y++) {
-            const uint8_t *row = src + (size_t)y * f->pitch;
+            const uint8_t *row = src + (size_t)(y >> (f->ydbl ? 1 : 0)) * f->pitch;
             uint8_t *sh = g_shadow ? g_shadow + (size_t)y * f->pitch : NULL;
             if (!redraw_all && sh && memcmp(sh, row, f->pitch) == 0)
                 continue;

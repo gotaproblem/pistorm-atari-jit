@@ -54,6 +54,10 @@
  *   PISTORM_SHM_DEBUG=1      one summary line every 5 s (timing lock,
  *                            calibration error, events, border tricks seen,
  *                            render cost). =2 adds a line per calibration.
+ *                            =4 adds [SHM4] lines: every $FF820A/$FF8260
+ *                            write on lines 258-266 with the cycle it
+ *                            landed on, and per frame whether the bottom
+ *                            border opened (50 Hz frames).
  *   PISTORM_SHM_X0=24        first cycle shown at the left edge (negative:
  *                            border colour before the line starts)
  *   PISTORM_SHM_W=384        cycles shown (canvas width in low-res pixels)
@@ -125,6 +129,16 @@ static volatile uint32_t g_frame_bytes = 32000u + 512u;  /* render publishes */
 /* the CPU thread's view of the registers (old values for the log) */
 static uint16_t cpu_pal[16];
 static uint8_t  cpu_reg[0x68];
+/* $FF820A as the guest last wrote it is in cpu_reg[0x0A]. A 60 Hz TOS
+ * (NTSC flag in the header, a US or Brazilian ST) never writes it: the
+ * GLUE comes out of reset at 60 Hz and stays there. The shadow's default
+ * then said 50 Hz, every VBL sighting (16.7 ms apart) disagreed with it,
+ * and the mirror never locked: one palette per frame, no raster splits
+ * (Wrath of the Demon, 15 Nov 2026: 301 sightings in 5 s, all
+ * disagreeing, sync $02). Until the guest writes it, the GLUE is read -
+ * once, on the CPU thread (shm_cal_poll_slow). */
+static int sync_known;                 /* cpu_reg[0x0A] is the GLUE's */
+static int sync_reads;                 /* attempts at reading it      */
 
 /* VBL sightings: ipl_task -> render */
 #define SIGHT_N 64u
@@ -183,6 +197,8 @@ static void reg_w8(uint64_t t, uint32_t r, uint8_t b)
     }
     uint8_t old = cpu_reg[r];
     cpu_reg[r] = b;
+    if (r == 0x0A)
+        sync_known = 1;
     ev_push(t, (SHM_K_REG << 24) | r, old, b);
     if (r == 0x01 || r == 0x03) {
         /* the STE clears the low byte on a high/mid write */
@@ -255,6 +271,22 @@ void shm_cpu_vbl_taken(void)
 
 void shm_cal_poll_slow(uint64_t now)
 {
+    if (__builtin_expect(!sync_known, 0) && sync_reads < 64) {
+        /* the guest has not written $FF820A: read the GLUE (see sync_known) */
+        uint8_t v;
+        sync_reads++;
+        if (pistorm_shm_read_sync(&v)) {
+            reg_w8(now, 0x0A, (uint8_t)(v & 0x03u));
+            fprintf(stderr, "[SHM] $FF820A never written by the guest: the GLUE reads $%02X "
+                    "(%d Hz)\n", v, (v & 2u) ? 50 : 60);
+        }
+        if (!sync_known && sync_reads < 64)
+            return;                       /* bus error: next poll */
+        if (!cal_P) {
+            shm_cal_lo = UINT64_MAX;
+            return;
+        }
+    }
     const uint64_t P = cal_P;
     if (!P) {
         shm_cal_lo = UINT64_MAX;
@@ -378,10 +410,15 @@ int shm_init(const uint8_t *natmem, int ste)
         cpu_reg[0x65] = rtg.hscroll;
         cpu_reg[0x60] = rtg.hw_rez;
         cpu_reg[0x0A] = (pistorm_guest_hz > 55.0 && pistorm_guest_hz < 65.0) ? 0x00 : 0x02;
+        /* pistorm_guest_hz is 0 until the guest writes SYNC or REZ */
+        sync_known = pistorm_guest_hz > 0.0;
     }
 #else
     cpu_reg[0x0A] = 0x02;
+    sync_known = !(getenv("SHM_TEST_SYNC_UNKNOWN") && atoi(getenv("SHM_TEST_SYNC_UNKNOWN")));
 #endif
+    if (!sync_known)
+        shm_cal_lo = 0;                   /* the next governor check reads it */
     base_range_update();
     __atomic_store_n(&shm_on, 1, __ATOMIC_RELEASE);
     fprintf(stderr, "[SHM] exact HDMI mirror on: %u-event log, canvas cycles %d..%d, "
@@ -463,9 +500,11 @@ static int reg_cls_vote(int c)
     return v50 >= 6 ? 50 : v60 >= 6 ? 60 : v71 >= 6 ? 71 : 0;
 }
 
+static unsigned dbg_sightings, dbg_disagree, dbg_undecided;   /* unlocked_print */
 static void lock_sighting(uint64_t t, int sight_reg_cls)
 {
     const double hz = (double)tick_hz();
+    dbg_sightings++;
     if (L_last) {
         double iv = (double)(t - L_last);
         if (iv > hz / 250.0 && iv < hz / 25.0)
@@ -488,10 +527,13 @@ static void lock_sighting(uint64_t t, int sight_reg_cls)
      * (reg_cls_vote), never at render time. */
     {
         const int reg_cls = reg_cls_vote(sight_reg_cls);
-        if (!reg_cls)
+        if (!reg_cls) {
             cls = L_cls;                       /* registers undecided: no change */
-        else if (cls != reg_cls)
+            dbg_undecided++;
+        } else if (cls != reg_cls) {
             cls = (L_cls == reg_cls) ? L_cls : 0;
+            dbg_disagree++;
+        }
     }
     if (cls != L_cls) {
         L_cls = cls;
@@ -547,6 +589,33 @@ static double frame_origin_at(double x, int *calibrated)
     const double ofs = C_vblofs_n ? C_vblofs : cfg_vblofs * L_P / frame_cycles(L_cls);
     const double a = L_A + ofs;
     return a + floor((x - a) / L_P) * L_P;
+}
+
+/* PISTORM_SHM_DEBUG: with no frame lock the summary line above never
+ * prints (it needs a lock), and the mirror draws every frame with one
+ * palette - raster splits gone (Wrath of the Demon on a 60 Hz ST, 15 Nov
+ * 2026: one start-up line and nothing else). Say why there is no lock:
+ * the VBL sightings, their average interval and the class it gives, and
+ * the registers' vote. */
+static void unlocked_print(void)
+{
+    static uint64_t t0;
+    const uint64_t now = shm_ticks();
+    const double hz = (double)tick_hz();
+    if (!t0) { t0 = now; return; }
+    if ((double)(now - t0) < 5.0 * hz)
+        return;
+    const double us = L_ema * 1e6 / hz;
+    const int icls = (us > 18000 && us < 22000) ? 50 : (us > 15000 && us <= 18000) ? 60 :
+                     (us > 12500 && us <= 15000) ? 71 : 0;
+    fprintf(stderr, "[SHM] NO LOCK: %u VBL sightings in %.1f s, interval avg %.0f us (-> %d Hz), "
+            "last %.0f us ago, lock class %d have %d, regs: sync $%02X rez $%02X; "
+            "intervals vs registers disagreed %u, registers undecided %u\n",
+            dbg_sightings, (double)(now - t0) / hz, us, icls,
+            L_last ? (double)(now - L_last) * 1e6 / hz : -1.0, L_cls, L_have,
+            cpu_reg[0x0A], cpu_reg[0x60], dbg_disagree, dbg_undecided);
+    dbg_sightings = dbg_disagree = dbg_undecided = 0;
+    t0 = now;
 }
 
 int shm_locked_hz(void)
@@ -750,6 +819,7 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
 
         /* ---- vertical: decided at cycle 502 of the line before ---- */
         const int fv = f_at(ch, n, f0, l->len >= 503 ? 502.0 : (double)l->len - 1);
+        const int vde_was = vde;
         if (!vde) {
             if (L == 33 && (fv == 60 || fv == 71)) { vde = 1; if (cls == 50) st.top_off++; }
             else if (L == 62 && fv == 50)          vde = 1;
@@ -759,6 +829,29 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
             else if (L + 1 == nobot) {
                 vde = 0;
                 if (cls == 50) st.bottom_off++;
+            }
+        }
+        /* PISTORM_SHM_DEBUG=4: the sync/rez writes on the lines around the
+         * bottom-border decision (cycle 502 of line 262 at 50 Hz) and what
+         * the GLUE made of them - one line per written line, and one
+         * verdict per frame */
+        if (__builtin_expect(cfg_dbg >= 4, 0) && cls == 50 && L >= 258 && L <= 266) {
+            static int dbg4_left = 20000;
+            if (dbg4_left > 0 && (n || L == 262)) {
+                char buf[512];
+                int k = 0;
+                for (int i = 0; i < n && k < (int)sizeof buf - 24; i++)
+                    k += snprintf(buf + k, sizeof buf - (size_t)k, " %d:%dHz/r%d",
+                                  (int)ch[i].c, ch[i].f, ch[i].rez);
+                buf[k] = 0;
+                fprintf(stderr, "[SHM4] f%llu L%d len=%d f@start=%d%s%s\n",
+                        (unsigned long long)st.frames, L, (int)l->len, f0,
+                        n ? " writes" : "", buf);
+                if (L == 262)
+                    fprintf(stderr, "[SHM4] f%llu L262 freq@502=%d -> bottom border %s\n",
+                            (unsigned long long)st.frames, fv,
+                            vde_was && vde ? "OPEN" : "closed");
+                dbg4_left--;
             }
         }
         s += l->len * tc;
@@ -1176,8 +1269,11 @@ int shm_render(uint32_t *dst, uint32_t pitch, uint32_t *w, uint32_t *h,
      * no lock: lock_sighting votes the registers at each sighting. They
      * are not read here: left-border code sets 71 Hz mode for a few cycles
      * on every line it opens, and a render landing there lost the lock.) */
-    if (!L_have || !L_cls)
+    if (!L_have || !L_cls) {
+        if (cfg_dbg)
+            unlocked_print();
         return render_static(dst, pitch, w, h, sw, sh);
+    }
     if (cfg_dbg)
         stats_print();
 

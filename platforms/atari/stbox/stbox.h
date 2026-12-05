@@ -57,6 +57,9 @@ int  stbox_running(void);
 /* Load a .ST or .MSA image (host path) and insert it as drive A. Safe
  * while the box runs; a following stbox_reset() boots it. */
 int  stbox_disk_insert_path(const char *path);
+/* stbox_diskimg.c: a .ST / .MSA file (name matched case-insensitively if
+ * the exact one is missing) as a raw image, malloc'd; NULL on error */
+uint8_t *stbox_disk_load(const char *path, uint32_t *out_size);
 
 /* GEM front-end geometry in GUEST DESKTOP pixels (what a GEM app knows);
  * the render thread maps them through the presenter's integer-scaled,
@@ -101,6 +104,11 @@ int  stbox_capture_blend_rect(void *dst, int dst_stride, int dst_w, int dst_h,
 typedef struct { uint64_t ticks; uint8_t reg, val; } stbox_psg_ev;
 #define STBOX_PSG_RING 16384   /* sample players: ~10k writes/s, 30 ms lag */
 int  stbox_psg_start(void);               /* bind to the SDL device         */
+/* the clock the ring's ticks are in: NULL = the Pi's arch timer (the
+ * emulator); METAL arms the box on its own cycle count, so it sets
+ * these before stbox_psg_start() */
+extern uint64_t (*stbox_psg_clock)(void);
+extern uint64_t stbox_psg_clock_hz;
 void stbox_psg_stop(void);
 
 /* ------------------------------------------------------------------ */
@@ -177,6 +185,7 @@ void stbox_note_route(int on);
 /* pushes by type (key, mouse, joy, raw), ring-full drops, ACIA bytes
  * delivered to the guest - for the health line */
 void stbox_input_stats(uint32_t out[6]);
+void stbox_input_snapshot(uint32_t out[14]);   /* the IKBD joystick side */
 
 /* ------------------------------------------------------------------ */
 /* core-3 slice entry (ipl_task housekeeping slot ONLY)               */
@@ -194,6 +203,8 @@ extern volatile int stbox_core_armed_flag;
 int  stbox_core_setup(uint8_t *ram, uint32_t ram_size,
                       const uint8_t *rom, uint32_t rom_size);
 void stbox_core_set_machine(int ste);     /* before setup/reset             */
+void stbox_core_set_blitter(int on);      /* after set_machine: Mega ST etc */
+void stbox_core_set_dmasnd(int on);       /* 0: the STE without DMA sound   */
 
 /* ---- STE tier ---------------------------------------------------- */
 /* BLiTTER (stbox_blit.c): a resumable copy of st_blitter.c's engine,
@@ -225,6 +236,7 @@ void stbox_request_reset(void);           /* cold reset on next slice       */
 uint8_t *stbox_core_disk_insert(uint8_t *buf, uint32_t size);
 uint32_t stbox_core_cps(void);
 int  stbox_core_take_halt_report(void);   /* 1 once per double-fault halt   */
+int  stbox_core_halted(void);            /* the guest is halted            */
 typedef struct {
     uint32_t fault1;      /* address of the ORIGINAL bus error - if a real
                              ST would not fault here, the decode is the bug */
@@ -235,16 +247,41 @@ extern stbox_halt_info_t stbox_halt_info;
 /* last group-0/illegal/privilege exception taken (2/3 bombs etc.) */
 typedef struct {
     uint32_t vector, ppc, pc, sr, sp, a0, a1, a6, d0;
+    uint32_t addr;                   /* vector 2: the faulting address */
     uint64_t cycles;
     uint32_t stack[8];               /* longs from sp at the fault    */
 } stbox_exc_info_t;
 #define STBOX_EXC_RING 8
 extern stbox_exc_info_t stbox_exc_ring[STBOX_EXC_RING];
+/* the head of the latest burst of exceptions (first after >1 s quiet):
+ * its first STBOX_HEAD_EXC entries and the STBOX_HEAD_PCS instructions
+ * before the first one (oldest first) */
+#define STBOX_HEAD_EXC 32
+#define STBOX_HEAD_PCS 512
+extern stbox_exc_info_t stbox_exc_head[STBOX_HEAD_EXC];
+extern volatile unsigned stbox_exc_head_n, stbox_exc_head_seq, stbox_exc_head_at;
+extern uint32_t stbox_exc_head_pcs[STBOX_HEAD_PCS];
 extern volatile unsigned stbox_exc_count;      /* total taken; ring index */
 extern volatile unsigned stbox_trace_count;
 extern volatile uint32_t stbox_trace_first_ppc, stbox_trace_first_pc, stbox_trace_vec;
 extern volatile uint32_t stbox_trace_first_sp, stbox_trace_first_a0, stbox_trace_first_sr;
 extern volatile uint32_t stbox_trace_first_stack[6];
+typedef struct { uint32_t pc, addr, val, frame, rep; uint8_t size; char kind; } stbox_accw_t;
+#define STBOX_ACCW_RING 16384
+extern stbox_accw_t stbox_accw_ring[STBOX_ACCW_RING];
+extern volatile unsigned stbox_accw_n;    /* entries kept (<= RING)  */
+extern volatile unsigned stbox_accw_total; /* all, kept or not       */
+#define STBOX_SNAP_PCS 1024
+typedef struct {
+    volatile int taken;
+    uint32_t pcs[STBOX_SNAP_PCS];
+    uint32_t d[8], a[8], sr, usp, frame, base, len;
+    uint8_t ram[65536];
+} stbox_snap_t;
+extern stbox_snap_t stbox_snap;            /* at the first Maddalt      */
+extern int stbox_dasm_snap;                /* 1: disassemble from it    */
+extern int stbox_accw_on;                 /* 0: nothing is logged    */
+void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val);
 #define STBOX_PC_RING 65536
 extern uint32_t stbox_pc_ring[STBOX_PC_RING];
 typedef struct { uint32_t addr, val, pc; } stbox_watch_ev;
@@ -328,6 +365,68 @@ typedef struct {
     uint8_t  hscroll;                /* STE fine scroll at the first row  */
 } stbox_cap_t;
 extern stbox_cap_t stbox_cap[STBOX_CAP_BUFS];
+
+/* ------------------------------------------------------------------ */
+/* METAL: the box drives the real ST (stbox_metal.c, its own binary). */
+/* All NULL in the emulator.                                          */
+/* ------------------------------------------------------------------ */
+/* abs = box cycle (stbox_core_total_cyc() units) the access lands at;
+ * every guest write to $FF8200-$FF82FF and $FF8800-$FF88FF, as made */
+extern void (*stbox_metal_hw)(uint64_t abs, uint32_t a, uint32_t v, int size,
+                              unsigned line, int lcyc);
+/* every displayed line as the box's GLUE decided it: where it began, its
+ * first fetch cycle, bytes fetched, video counter at the first fetch */
+extern void (*stbox_metal_line)(uint64_t abs_line, unsigned line, int fstart,
+                                unsigned bytes, uint32_t vcnt);
+/* every complete guest -> IKBD command */
+extern void (*stbox_metal_ikbd)(const uint8_t *cmd, int len);
+/* RAM written by the guest or the box's DMA: bit per long, word per 256
+ * bytes; byte per 16 KB block set when any of its bits is */
+extern uint64_t *stbox_metal_dirty;
+extern uint8_t  *stbox_metal_blk;
+extern volatile uint8_t stbox_metal_any;
+uint64_t stbox_core_total_cyc(void);
+
+/* METAL hard disks: IDE at $F00000 and emulated ACSI on the DMA port.
+ * All NULL in the emulator. stbox_disk_irq is the disks' GPIP5 level. */
+#include <stdbool.h>
+typedef struct {
+    bool     (*cmd)(uint8_t v, bool first_byte);
+    uint8_t  (*status)(void);
+    bool     (*owns)(void);
+    uint16_t (*residual)(void);
+    void     (*release)(void);
+    void     (*fifo_reset)(void);
+} stbox_acsi_ops_t;
+/* METAL: real ACSI devices on the ST's own DMA port (an UltraSatan,
+ * ACSI2STM, a real drive). A command whose first byte is for an ID with no
+ * image is passed to the real DMA chip: begin() programs it with the
+ * box's DMA address, direction and sector count (and puts a write's data
+ * into real RAM first); from then on the DMA registers are the real ones
+ * (w / r) until a command goes to an image or the floppy is used; sync()
+ * copies what the real DMA has read into the box's RAM and returns the
+ * real DMA address; irq() is the real GPIP5 (1 = asserted). NULL in the
+ * emulator. */
+typedef struct {
+    void     (*begin)(uint16_t mode, uint32_t addr, uint16_t count);
+    void     (*w)(uint32_t a, uint32_t v, int size);
+    uint32_t (*r)(uint32_t a, int size);
+    uint32_t (*sync)(void);
+    int      (*irq)(void);
+} stbox_racsi_ops_t;
+extern uint32_t (*stbox_ide_read)(uint32_t a, int size);
+extern void     (*stbox_ide_write)(uint32_t a, uint32_t v, int size);
+extern const stbox_acsi_ops_t *stbox_acsi;
+extern const stbox_racsi_ops_t *stbox_racsi;
+extern int      (*stbox_disk_irq)(void);
+/* the box's DMA chip, for acsi.c */
+uint32_t stbox_dma_addr(void);
+void     stbox_dma_advance(uint32_t n);
+int      stbox_dma_write_dir(void);
+void     stbox_dma_count_zero(int zero);
+void     stbox_dma_to_ram(uint32_t a, const uint8_t *b, uint32_t n);
+void     stbox_dma_from_ram(uint32_t a, uint8_t *b, uint32_t n);
+void stbox_core_cold_reset_now(void);   /* METAL: engine disarmed */
 
 #ifdef STBOX_LINE_LOG
 /* harness builds only (-DSTBOX_LINE_LOG): the GLUE's decision per line */

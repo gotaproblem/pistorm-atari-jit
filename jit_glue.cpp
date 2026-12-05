@@ -541,9 +541,27 @@ static void l6_tick(void)
 
 extern "C" { volatile uint8_t pistorm_iack_dsp; }  /* vector is the DSP's IVR */
 
+/* the last IACK came off the real bus (not the hub, not the DSP), and how
+ * long that bus cycle took in arch-timer ticks - newcpu.cpp IACK GUARD */
+extern "C" { volatile uint8_t pistorm_iack_real; volatile uint32_t pistorm_iack_ticks; }
+
+extern "C" volatile uint8_t pistorm_cpu_phase;   /* emulator.c STALL PROBE */
+extern "C" void pistorm_tl_cpu(uint8_t k, uint8_t a, uint8_t b, uint8_t c, uint32_t d);
+static void intlev_ack_ (uint8_t nr);
 void intlev_ack (uint8_t nr)
 {
+    const uint8_t ph = pistorm_cpu_phase;
+    pistorm_cpu_phase = 4;
+    intlev_ack_ (nr);
+    pistorm_cpu_phase = ph;
+    /* a real bus IACK longer than 10 us (54 ticks/us on the Pi 4) */
+    if (pistorm_iack_real && pistorm_iack_ticks > 540u)
+        pistorm_tl_cpu('A', nr, (uint8_t)(pistorm_iack_vector & 0xFFu), 0, pistorm_iack_ticks);
+}
+static void intlev_ack_ (uint8_t nr)
+{
     pistorm_iack_dsp = 0;
+    pistorm_iack_real = 0;
     if (nr == 6) l6_tick();
     /* Virtual keyboard (USB/Bluetooth -> IKBD injection): if the pending
      * level-6 was raised for an injected byte, the real MFP has nothing to
@@ -663,7 +681,12 @@ void intlev_ack (uint8_t nr)
     }
 
     uint8_t iack_berr = 0;
+    uint64_t iack_t0, iack_t1;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(iack_t0));
     uint8_t vector = ps_read_8_fc (0x00FFFFF1u | (nr << 1), 7, &iack_berr);
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(iack_t1));
+    pistorm_iack_ticks = (uint32_t)(iack_t1 - iack_t0);
+    pistorm_iack_real = 1;               /* newcpu.cpp: IACK GUARD */
     if (iack_berr)
     {
         /* Mark a failed IACK. newcpu.cpp decides whether to retry/drop or

@@ -65,6 +65,24 @@ def main():
         if h != 200 or not ok or bad:
             print('FAIL midline: h=%d ref=%s differing rows=%s' % (h, ref, bad[:5])); return 1
         print('PASS midline'); return 0
+    elif test in ('midmovem', 'midlong'):
+        # rows alternate MOVE.W / MOVEM.L; both put red at the same cycle
+        ref = rows.get(100)
+        ok = ref and any(r[0] == st(0x007) for r in ref) and ref[-1][0] == st(0x700)
+        bad = [y for y in range(1, 197) if rows.get(y) != ref]
+        if not ok or bad:
+            print('FAIL %s: ref=%s differing rows=%s' % (test, ref, bad[:5]))
+            for y in bad[:2]: print('   row %d: %s' % (y, rows.get(y)))
+            return 1
+        print('PASS %s' % test); return 0
+    elif test == 'racsi':
+        # colour 0 everywhere: green = sector read and checked, ID 2 timed out
+        names = {st(0x070): 'green', st(0x700): 'red: wrong data', st(0x007): 'blue: ID 1 timed out',
+                 st(0x770): 'yellow: ID 2 answered'}
+        got = {c for y in range(200) for (c, a, b) in rows.get(y, [])}
+        if got != {st(0x070)}:
+            print('FAIL racsi: %s' % [names.get(c, '%06X' % c) for c in got]); return 1
+        print('PASS racsi'); return 0
     elif test == 'ste_split':
         for y in range(100, 200): exp[y] = solid(ste(PAL16[15]), w)
     else:
