@@ -98,9 +98,16 @@ static volatile uint32_t *rio_oe_clr;
  * MDIO/MDC. */
 static uint32_t gpfsel2_keep;          /* GPIO 24-29 function bits, as found */
 
-#define PS_BUS_IN()  do { gpio [0] = GPFSEL0_INPUT;  gpio [1] = GPFSEL1_INPUT; \
+/* GPFSEL0 as written by every direction flip. A variable, not the
+ * constant, because GPIO4's field changes at run time: an input (ST RESET
+ * from 1.x firmware) or ALT0 = GPCLK0 (PI_CLK for 2.x firmware, see
+ * ps_fastclk_start). Writing the constant would switch the clock off. */
+static uint32_t gpfsel0_in  = GPFSEL0_INPUT;
+static uint32_t gpfsel0_out = GPFSEL0_OUTPUT;
+
+#define PS_BUS_IN()  do { gpio [0] = gpfsel0_in;  gpio [1] = GPFSEL1_INPUT; \
                           gpio [2] = gpfsel2_keep | GPFSEL2_INPUT; } while (0)
-#define PS_BUS_OUT() do { gpio [0] = GPFSEL0_OUTPUT; gpio [1] = GPFSEL1_OUTPUT; \
+#define PS_BUS_OUT() do { gpio [0] = gpfsel0_out; gpio [1] = GPFSEL1_OUTPUT; \
                           gpio [2] = gpfsel2_keep | GPFSEL2_OUTPUT; } while (0)
 #endif
 
@@ -833,6 +840,99 @@ static int ps_board_is_pi5 ( void )
   return strstr ( buf, "bcm2712" ) != NULL;
 }
 
+/* PI_CLK - GPCLK0 on GPIO4 for CPLD firmware 2.x (the fast-clock line).
+ *
+ * 2.x firmware times its read release with this clock (TXN drops 32-40 ns
+ * after the read latches are clocked, instead of a whole half-clock later
+ * at S7). 62.5 MHz from PLLD with an INTEGER divider - 750/12 on BCM2711,
+ * 500/8 on BCM2837 - so there is no MASH fractional jitter.
+ *
+ * Only started when the CPLD answers major version >= 2: 1.x firmware
+ * DRIVES GPIO4 (ST RESET to the Pi), and a Pi clock on the same wire would
+ * fight it. PISTORM_FASTCLK=0 keeps it off (2.x then releases reads at S7,
+ * exactly as 1.2e). The clock is stopped and GPIO4 made an input again at
+ * exit; after a kill -9, reboot the Pi before flashing a 1.x firmware. */
+int ps_fastclk = 0;
+static int ps_pulse_sets;
+static int fwrev_plausible (uint16_t fw);
+
+#define CM_PASSWD    0x5a000000u
+#define CM_SRC_PLLD  6u
+#define CM_ENAB      (1u << 4)
+#define CM_KILL      (1u << 5)
+#define CM_BUSY      (1u << 7)
+
+static void __attribute__((unused)) ps_fastclk_stop (void)   /* unused in the Pi 5 build */
+{
+#ifndef PI5
+  if (!ps_fastclk)
+    return;
+  ps_fastclk = 0;
+  gpfsel0_in  = GPFSEL0_INPUT;          /* GPIO4 back to an input */
+  gpfsel0_out = GPFSEL0_OUTPUT;
+  gpio [0] = gpfsel0_out;
+  *clk_ctl = CM_PASSWD | CM_SRC_PLLD;   /* ENAB off: stops at a clean edge */
+  for (int i = 0; i < 100000 && (*clk_ctl & CM_BUSY); i++)
+    ;
+#endif
+}
+
+static void ps_fastclk_start (void)
+{
+#ifndef PI5
+  const char *e = getenv ("PISTORM_FASTCLK");
+  uint16_t fw = (uint16_t)((ps_read_status_reg () >> 8) & 0x07FF);
+  int beta_rel = (fw & 0x600) == 0x400 || (fw & 0x600) == 0x000;
+  int major = (fw >> 5) & 7;
+
+  if (!beta_rel || major < 2 || !fwrev_plausible (fw))
+    return;                             /* 1.x / alpha: GPIO4 is the CPLD's */
+
+  /* 2.x protocol: short WR strobe (see txn_pulse) */
+  {
+    const char *st = getenv ("PISTORM_STROBE");
+    int n = st ? atoi (st) : 2;     /* 2.1b busprofile: 3.55 / 3.89 MB/s, 0/0 */
+    ps_pulse_sets = (n == 2 || n == 3) ? n : 0;     /* 4 / other = 1.x strobe */
+    printf ("[GPIO] firmware %d.%d protocol: WR strobe %s%s\n", major, fw & 0x1f,
+            ps_pulse_sets == 3 ? "3 sets + WR clear" :
+            ps_pulse_sets == 2 ? "2 sets + WR clear" : "4 sets + 2 WR clears (1.x)",
+            st ? " (PISTORM_STROBE)" : "");
+  }
+  if (e && *e == '0') {
+    printf ("[GPIO] PI_CLK off (PISTORM_FASTCLK=0) - firmware releases reads at S7\n");
+    return;
+  }
+
+  uint32_t div = ps_host_is_bcm2837 () ? 8 : 12;   /* PLLD 500 / 750 MHz */
+
+  *clk_ctl = CM_PASSWD | CM_SRC_PLLD;   /* ENAB off, wait for it to stop */
+  for (int i = 0; i < 100000 && (*clk_ctl & CM_BUSY); i++)
+    ;
+  if (*clk_ctl & CM_BUSY) {
+    *clk_ctl = CM_PASSWD | CM_KILL;
+    usleep (10);
+  }
+  *clk_div = CM_PASSWD | (div << 12);  /* integer divider, MASH 0 */
+  usleep (10);
+  *clk_ctl = CM_PASSWD | CM_SRC_PLLD;
+  *clk_ctl = CM_PASSWD | CM_SRC_PLLD | CM_ENAB;
+  for (int i = 0; i < 100000 && !(*clk_ctl & CM_BUSY); i++)
+    ;
+
+  /* GPIO4 = ALT0 (GPCLK0) in both direction-flip words, then apply */
+  gpfsel0_in  = (gpfsel0_in  & ~(7u << 12)) | (4u << 12);
+  gpfsel0_out = (gpfsel0_out & ~(7u << 12)) | (4u << 12);
+  gpio [0] = gpfsel0_out;
+  ps_fastclk = 1;
+  atexit (ps_fastclk_stop);
+
+  printf ("[GPIO] PI_CLK on GPIO4: %s MHz (PLLD/%u) for CPLD firmware %d.%d - "
+          "reads released 32-40 ns after S6%s\n",
+          "62.5", (unsigned)div, major, fw & 0x1f,
+          (*clk_ctl & CM_BUSY) ? "" : " - WARNING: GPCLK0 did not report BUSY");
+#endif
+}
+
 void ps_setup_protocol ( void ) 
 {
   {
@@ -882,6 +982,8 @@ void ps_setup_protocol ( void )
 
   *ioclr = TXN_END;
 
+  ps_fastclk_start ();                  /* 2.x firmware only */
+
   {
     uint64_t f;
     const char *h = getenv ("PISTORM_HANDOFF_NS");
@@ -916,11 +1018,37 @@ typedef struct {
  * spin loops' "memory"-clobbering yield (and any barrier) otherwise
  * forces the three GLOBAL pointers to be reloaded around every access.
  */
+/* WR strobe.
+ *
+ * 1.x firmware (ps_pulse_sets == 0): 4 WR sets, 2 WR-only clears, then
+ * TXN_END - unchanged (689ddc6: 4 stores of WR high).
+ *
+ * 2.x firmware: ps_pulse_sets WR sets (default 2 - firmware 2.1b,
+ * 28 Oct 2026: read16 3.55 MB/s, write16 3.89 MB/s, 0/0 data checks;
+ * 3 measured slower, 700 vs 545 ns reads), ONE WR-only clear, then TXN_END. The WR-only
+ * clear must stay: the CPLD captures a0 / op_rw / op_fc / op_uds/lds /
+ * status / rd_ok while WR is high and holds them as it falls - if TXN_END
+ * dropped WR, CMD and data in the same store, that edge would see CMD and
+ * data already cleared (ataritest --busprofile, 28 Oct 2026: reads 92%
+ * wrong without it, 0/32768 with it). PISTORM_STROBE=2|3|4 overrides the
+ * set count on 2.x firmware. Saves 2-3 GPIO stores per strobe, 3 strobes
+ * per write and 2 per read: ~25-45 ns of Pi time per transaction, the
+ * margin the next ST bus slot is won or lost by. */
+static int ps_pulse_sets = 0;
+
 __attribute__((always_inline)) static inline void txn_pulse (volatile uint32_t *const set,
                               volatile uint32_t *const clr)
 {
-  *set = PIN_WR; *set = PIN_WR; *set = PIN_WR; *set = PIN_WR;
-  *clr = PIN_WR; *clr = PIN_WR;
+  if (__builtin_expect (ps_pulse_sets == 2, 1)) {
+    *set = PIN_WR; *set = PIN_WR;
+    *clr = PIN_WR;
+  } else if (ps_pulse_sets == 3) {
+    *set = PIN_WR; *set = PIN_WR; *set = PIN_WR;
+    *clr = PIN_WR;
+  } else {
+    *set = PIN_WR; *set = PIN_WR; *set = PIN_WR; *set = PIN_WR;
+    *clr = PIN_WR; *clr = PIN_WR;
+  }
   *clr = TXN_END;
 }
 
@@ -2176,6 +2304,21 @@ void ps_get_firmware_revision ( void )
  * but say "no pin" rather than pretend. */
 int ps_st_reset_pin ( void )
 {
+  /* Firmware 2.x: GPIO4 is PI_CLK. From 2.2b the CPLD's filtered reset
+   * signal (RESET held >= 2 us, not by the Pi) is status-word bit 12,
+   * read through the bus hand-off (~2 us; the main thread polls every
+   * 10 ms). 2.0b / 2.1b have no such bit (bit 12 was HALT_n). */
+  {
+    uint16_t fw = ps_fw_rev;
+    int major = (fw >> 5) & 7, minor = fw & 0x1f;
+    if ((fw & 0x600) != 0x200 && major >= 2) {
+      if (major == 2 && minor < 2)
+        return -1;
+      return ((ps_read_status_reg () >> 8) & 0x1000) ? 0 : 1;
+    }
+  }
+  if (ps_fastclk)
+    return -1;                           /* GPIO4 is PI_CLK (firmware 2.x) */
 #ifdef USING_PI_CLK
   return -1;                             /* GPIO4 is GPCLK0 in this build */
 #else
