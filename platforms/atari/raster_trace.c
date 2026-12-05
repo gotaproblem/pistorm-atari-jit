@@ -373,6 +373,11 @@ void rt_beam_where_slow(int what, uint64_t tg, uint64_t ts)
 
 void rt_sync_slow(uint32_t reg, uint32_t v, uint64_t t_a, uint64_t t_b)
 {
+    /* a SYNC switch back from 60 Hz: the window the 60 Hz write opened
+     * (below) gets its W record first - where the time between the two
+     * went: bus accesses, waits for the bus, stretches with none */
+    if (reg == 0x0A && (v & 2u) && ps_rt_win)
+        rt_win_close();
     rt_ev_t *e = rt_slot2();
     uint64_t pre, bus;
     if (!e)
@@ -387,6 +392,10 @@ void rt_sync_slow(uint32_t reg, uint32_t v, uint64_t t_a, uint64_t t_b)
     e->v = (uint16_t)v;
     e->c = (uint32_t)pre | ((uint32_t)bus << 16);
     rt_k(e + 1, e->t);
+    /* a switch to 60 Hz ($FF820A bit 1 clear): time the CPU thread until
+     * the switch back (a W record, as for a Timer B window) */
+    if (reg == 0x0A && !(v & 2u) && !ps_rt_win)
+        rt_win_open(e->t);
     /* 'Q': where the real beam was (the beam model, no bus read) when the
      * bus write started and when it was over - for border switches */
     {

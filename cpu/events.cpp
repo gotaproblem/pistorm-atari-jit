@@ -761,8 +761,11 @@ static void pistorm_governor(int sync)
 		struct gov_exit_t {
 			~gov_exit_t() { if (__builtin_expect(rt_on, 0)) gov_last_exit = gov_now_ns(); }
 		} gov_exit_;
+		/* 20 us; 3 us inside a beam-timed handler, where a few us move a
+		 * border switch (Defender, 5 Dec 2026: 3-20 us stalls between its
+		 * 60 Hz and 50 Hz writes in ~2% of frames, cause not yet seen) */
 		if (__builtin_expect(rt_on, 0) && gov_last_exit && !irq_entry &&
-		    now - gov_last_exit > 20000)
+		    now - gov_last_exit > (gov_beam_handler ? 3000 : 20000))
 			rt_gap(0, now - gov_last_exit, pistorm_cur_pc());
 	}
 
