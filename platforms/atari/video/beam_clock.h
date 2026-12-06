@@ -84,6 +84,12 @@ int bc_where(uint64_t t, int *line, int *cyc);
 /* 50 / 60 when locked, else 0 */
 int bc_locked_hz(void);
 
+/* Timer B events (event-count mode: one per display line, 24 cycles after
+ * its display enable ends - Hatari's TIMERB_VIDEO_CYCLE_OFFSET) between
+ * ticks t0 and t1: how many in (t0, t1], negative when t1 < t0. Lines
+ * 63..262 / 34..233. *ok = 0 without a calibrated model. */
+int bc_tb_events(uint64_t t0, uint64_t t1, int *ok);
+
 /* KEEP THE HDMI RENDER OFF THE BOTTOM BORDER (et4000.c's display thread).
  * The render thread's once-a-frame work (the mirror's canvas, the copy to
  * the DRM buffer) slowed the CPU thread enough to put a beam-timed border
