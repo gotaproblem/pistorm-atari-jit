@@ -342,6 +342,41 @@ void rt_gap_slow(int kind, int64_t ns, uint32_t pc)
     e->c = ns < 0 ? 0u : ns > 0xFFFFFFFFLL ? 0xFFFFFFFFu : (uint32_t)ns;
 }
 
+static void rt_hdmi_at(int what, uint64_t t);
+void rt_hdmi_slow(int what)
+{
+    rt_hdmi_at(what, rt_ticks());
+}
+
+/* 3: the vblank a flip completed on, from the DRM event's CLOCK_MONOTONIC
+ * stamp moved onto the arch timer */
+void rt_hdmi_vblank_slow(uint64_t mono_ns)
+{
+    struct timespec ts;
+    const uint64_t tk = rt_ticks();
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const int64_t ago = (int64_t)((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec) -
+                        (int64_t)mono_ns;
+    if (ago < 0 || ago > 1000000000LL)
+        return;
+    rt_hdmi_at(3, tk - (uint64_t)((double)ago * (double)rt_hz() / 1e9));
+}
+
+static void rt_hdmi_at(int what, uint64_t t)
+{
+    rt_ev_t *e;
+    int line = -1, cyc = 0;
+    if (!bc_where(t, &line, &cyc))
+        line = 0xFFFF;
+    if (!(e = rt_slot()))
+        return;
+    e->t = t;
+    e->kind = 'D';
+    e->a = (uint8_t)what;
+    e->v = (uint16_t)line;
+    e->c = (uint32_t)cyc;
+}
+
 /* MFP registers worth seeing for a Timer B raster chain */
 static int rt_mfp_reg(uint32_t a)
 {
@@ -495,6 +530,9 @@ void rt_dump(void)
                "#                               at the guest's time and at the bus read)\n"
                "#   Q line cyc -> line cyc     (follows S: the real beam, by the beam model,\n"
                "#                               when the bus write started and ended)\n"
+               "#   D render|rendered|flipped|vblank line cyc (HDMI mirror: render\n"
+               "#                               start / end, drmpres_flip returned, the\n"
+               "#                               vblank a flip completed on; beam model)\n"
                "#   H gap|syncwait ns pc        (CPU thread: time between two governor\n"
                "#                               checks over 20 us / a beam-sync wait\n"
                "#                               over 2 us)\n"
@@ -550,6 +588,10 @@ void rt_dump(void)
             fprintf(f, "%.1f G beam %d\n", us, (int32_t)e->c);
         else if (e->kind == 'G')
             fprintf(f, "%.1f G %s %u\n", us, e->a ? "skip" : "wait", e->c);
+        else if (e->kind == 'D')
+            fprintf(f, "%.1f D %s line %d cyc %u\n", us,
+                    e->a == 0 ? "render" : e->a == 1 ? "rendered" : e->a == 2 ? "flipped" : "vblank",
+                    e->v == 0xFFFF ? -1 : (int)e->v, e->c);
         else if (e->kind == 'H')
             fprintf(f, "%.1f H %s %u %06X\n", us, (e->a & 1) ? "syncwait" : "gap", e->c,
                     ((uint32_t)(e->a >> 1) << 16) | e->v);

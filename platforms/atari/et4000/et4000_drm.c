@@ -430,10 +430,16 @@ static uint32_t plane_prop_id(int fd, uint32_t plane, const char *name)
     return id;
 }
 
+/* raster_trace.c, weak: stboxmetal and stl link this file without it */
+extern volatile int rt_on __attribute__((weak));
+extern void rt_hdmi_vblank_slow(uint64_t mono_ns) __attribute__((weak));
+
 static void page_flip_handler(int fd, unsigned int seq, unsigned int tv_sec,
                               unsigned int tv_usec, unsigned int crtc_id, void *data)
 {
-    (void)fd; (void)seq; (void)tv_sec; (void)tv_usec; (void)crtc_id; (void)data;
+    (void)fd; (void)seq; (void)crtc_id; (void)data;
+    if (&rt_on && rt_on && rt_hdmi_vblank_slow)   /* D vblank (PISTORM_RASTER_TRACE) */
+        rt_hdmi_vblank_slow((uint64_t)tv_sec * 1000000000ull + (uint64_t)tv_usec * 1000ull);
     g_flip_pending = 0;
 }
 
