@@ -586,8 +586,21 @@ int bc_guard_delay_cyc(int line, int cyc, int cls, int work_cyc)
     const int p0 = (end - 2) * lc, p1 = (end + 2) * lc;   /* protected span */
     const int margin = lc;                            /* one line to spare  */
     int now = line * lc + cyc;
-    /* work started now ends at now + work: it must end before p0, or
-     * start at or after p1 */
+    /* work that cannot fit between p1 and the next p0 can never clear
+     * the span: hold it to p1 every time. Unclamped, an estimate between
+     * about 1 and 1.8 frames (left by one stalled render - 54 ms on
+     * 6 Dec 2026, decaying 1% a frame) wrapped "from" to just short of
+     * p1 and switched the guard OFF for ~12 frames: PT_STE's lower
+     * border flickered in a burst every time */
+    const int room = fc - (p1 - p0) - margin;
+    if (work_cyc >= room) {
+        if (now >= p1 && now < p1 + lc)
+            return 0;                                 /* just past the span */
+        int d = p1 - now;
+        if (d < 0) d += fc;
+        return d;
+    }
+    if (work_cyc < 0) work_cyc = 0;
     int from = p0 - work_cyc - margin;
     if (from < 0) from += fc;
     int in;
@@ -638,8 +651,12 @@ void bc_guard_end(void)
 {
     if (!g_guard_t0)
         return;
-    const double d = (double)(bc_ticks() - g_guard_t0);
+    double d = (double)(bc_ticks() - g_guard_t0);
     g_guard_t0 = 0;
+    /* a render longer than 8 ms was stalled (preempted, a blocked
+     * mutex), not working: it must not teach the estimate */
+    const double cap = bc_tick_hz() * 0.008;
+    if (cap > 0 && d > cap) d = cap;
     /* the longest recent work: up at once, down slowly */
     g_guard_work = d > g_guard_work ? d : g_guard_work * 0.99 + d * 0.01;
 }
