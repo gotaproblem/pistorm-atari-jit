@@ -584,7 +584,10 @@ int bc_guard_delay_cyc(int line, int cyc, int cls, int work_cyc)
     const int fc = cls == 50 ? 313 * 512 : 263 * 508;
     const int end = cls == 50 ? 262 : 233;            /* last display line */
     const int p0 = (end - 2) * lc, p1 = (end + 2) * lc;   /* protected span */
-    const int margin = lc;                            /* one line to spare  */
+    /* a line, plus half the work: the work varies run to run (2.2-4.2 ms
+     * for the same mirror) and a render that ran 30% over its estimate
+     * crossed the span twice in ProTracker STE run 14 */
+    const int margin = lc + (work_cyc > 0 ? work_cyc / 2 : 0);
     int now = line * lc + cyc;
     /* work that cannot fit between p1 and the next p0 can never clear
      * the span: hold it to p1 every time. Unclamped, an estimate between
