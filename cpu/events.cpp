@@ -637,6 +637,10 @@ extern "C" void pistorm_gov_rte(uint32_t sp)
 extern "C" int pistorm_gov_beam_live(void) { return beam_live(); }   /* newcpu.cpp timeline */
 unsigned long  pistorm_gov_beam_n, pistorm_gov_beam_rej, pistorm_gov_beam_back;   /* [GOV] report */
 unsigned long  pistorm_gov_beam_nomodel;
+/* the interrupt the current beam-timed handler stands for (set with
+ * pistorm_gov_beam_n): guest clock (8 MHz cycles), real tick, the line
+ * whose display end raised it, and the frame rate */
+extern "C" { uint64_t pistorm_beam_irq_clk, pistorm_beam_irq_t; int pistorm_beam_irq_line, pistorm_beam_cls; }
 /* cpu/newcpu.cpp: guest clock at the start of do_interrupt */
 extern evt_t   pistorm_irq_cyc;
 /* pistorm_natmem.cpp reads this right after pistorm_gov_sync_read(): how
@@ -933,6 +937,17 @@ static void pistorm_governor(int sync)
 					gov_beam_sp = pistorm_cur_ssp();
 					gov_beam_cyc0 = currcycle;
 					pistorm_gov_beam_n++;
+					/* for Timer B count reads in this handler
+					 * (pistorm_natmem.cpp, beam_tb_count): the guest
+					 * clock and the real tick the interrupt stands for,
+					 * and the line whose display end raised it */
+					{
+						int bl, bcy;
+						pistorm_beam_irq_clk = (uint64_t)pistorm_irq_cyc / unit;
+						pistorm_beam_irq_t = (uint64_t)t_irq;
+						pistorm_beam_irq_line = bc_where((uint64_t)t_irq, &bl, &bcy) ? bl : -1;
+						pistorm_beam_cls = bc_locked_hz();
+					}
 					{
 						gov_beam_e *r = &gov_beam_ring[gov_beam_ring_i++ & 15];
 						r->pc = pistorm_cur_pc(); r->sp = gov_beam_sp;

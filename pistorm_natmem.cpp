@@ -3903,28 +3903,51 @@ static inline uae_u32 hw_mfp_wget(uaecptr a)
  * real ST puts it at ~430-480 - with the decision at 502, half the frames
  * kept the bottom border (6 Dec 2026, PISTORM_SHM_DEBUG=4: 1061 open, 1141
  * closed; the ST monitor flickered as the HDMI did).
- * Now the first read in a handler goes to the real MFP and is answered at
- * the guest's time; every later one in the same handler is the first value
- * less the Timer B events (one per display line, 24 cycles after its
- * display enable ends - beam_clock.c) between that read and the guest's
- * time now. No bus, no waiting: the loop exits at the guest's cycle a real
- * 68000's would, and the write after it waits for the beam as before.
- * Without a calibrated beam, or near the count's reload, it reads the real
- * MFP on the real clock (pistorm_gov_sync_read), as before.
+ * Now the first read in a handler goes to the real MFP, to learn the count
+ * the interrupt left (the Timer B events since added back by the beam
+ * model); every read is then answered from the guest's own clock: the count
+ * drops one line after the interrupt's event and at each display line's
+ * end after that. No bus, no real time: the loop leaves at the same guest
+ * cycle every frame, and the write after it waits for the beam as before.
+ * (A first version counted the events between the first read's real time
+ * and the guest's - mixing the two clocks put the poll one pass late when
+ * the CPU thread took the interrupt late: 11 of the 13 late writes in 2143
+ * frames, 568 guest cycles from the interrupt to the write instead of 540.)
+ * Without a calibrated beam, or more than three lines into the handler, it
+ * reads the real MFP, as before.
  * PISTORM_GOV_BEAM_TBPOLL=0 turns it off. */
 extern "C" void pistorm_gov_sync_read(void);   /* cpu/events.cpp */
 extern "C" int pistorm_gov_beam_live(void);    /* cpu/events.cpp */
-extern "C" long long pistorm_gov_ahead_now(long long *parked);   /* cpu/events.cpp */
 extern unsigned long pistorm_gov_beam_n;        /* cpu/events.cpp: handlers put on the beam's clock */
+extern "C" { extern uint64_t pistorm_beam_irq_clk, pistorm_beam_irq_t; extern int pistorm_beam_irq_line, pistorm_beam_cls; }
+extern "C" uint64_t pistorm_guest_clocks(void);  /* cpu/events.cpp */
 static int g_beam_tbpoll = -1;
 static unsigned long g_tb_key = ~0ul;           /* the handler the first read was in */
-static uint64_t g_tb_t;                         /* ... when its value stood (ticks)  */
-static uint8_t  g_tb_v;                         /* ... and what it was               */
-static inline uint64_t tb_guest_ticks(void)
+static uint8_t  g_tb_v;                         /* ... the count at the interrupt    */
+/* the count at the guest's time, from the guest's own clock: Timer B's
+ * next event is one line after the one that raised the interrupt (the
+ * interrupt reaches the CPU 4 cycles after its event - cpu/events.cpp,
+ * GOV_BEAM_IRQ_CYC 28 = 24 + 4), then one a line - display lines only. The
+ * guest's cycles decide it, so the poll leaves at the same guest cycle
+ * every frame, however late the CPU thread took the interrupt. */
+static inline int beam_tb_at_guest(int *c)
 {
-    const long long ahead = pistorm_gov_ahead_now(NULL);   /* ns, guest - real */
-    return bc_ticks() + (uint64_t)(int64_t)((double)ahead * bc_tick_hz() / 1e9);
+    const int lc = pistorm_beam_cls == 50 ? 512 : 508;
+    const int last = pistorm_beam_cls == 50 ? 262 : 233;
+    const int first = last - 199;
+    const int64_t since = (int64_t)(pistorm_guest_clocks() - pistorm_beam_irq_clk) + 4;
+    int n = 0;
+    for (int k = 1; k <= 3 && since >= (int64_t)k * lc; k++) {
+        const int L = pistorm_beam_irq_line + k;
+        if (L >= first && L <= last)
+            n++;
+    }
+    if (since > 3LL * lc)
+        return 0;                               /* a long handler: the real MFP */
+    *c = (int)g_tb_v - n;
+    return *c >= 1;
 }
+
 /* 1 = answered (*v), 0 = read the real MFP */
 static inline int beam_tb_count(uaecptr a, uint8_t *v)
 {
@@ -3937,31 +3960,34 @@ static inline int beam_tb_count(uaecptr a, uint8_t *v)
     if (!g_beam_tbpoll || !pistorm_gov_beam_live())
         return 0;
     if (g_tb_key == pistorm_gov_beam_n) {
-        int ok;
-        const int n = bc_tb_events(g_tb_t, tb_guest_ticks(), &ok);
-        const int c = (int)g_tb_v - n;
-        if (ok && c >= 1 && c <= 255) {
+        int c;
+        if (beam_tb_at_guest(&c)) {
             *v = (uint8_t)c;
             return 1;
         }
     }
     return 0;
 }
-/* the real read that starts a handler's run: when it stood, and its value
- * at the guest's time */
+
+/* the real read that starts a handler's run: the value back at the
+ * interrupt (the Timer B events between the interrupt's tick and the read
+ * added back), then its value at the guest's time */
 static inline uint8_t beam_tb_first(uaecptr a, uint8_t real, uint64_t t_mid)
 {
-    if (a != 0x00FFFA21u || !g_beam_tbpoll || !pistorm_gov_beam_live())
+    if (a != 0x00FFFA21u || !g_beam_tbpoll || !pistorm_gov_beam_live() ||
+        pistorm_beam_irq_line < 0 || (pistorm_beam_cls != 50 && pistorm_beam_cls != 60))
         return real;
     int ok;
-    const int n = bc_tb_events(t_mid, tb_guest_ticks(), &ok);
+    const int n = bc_tb_events(pistorm_beam_irq_t, t_mid, &ok);
     if (!ok)
         return real;
+    const int v = (int)real + n;                /* at the interrupt */
+    if (v < 2 || v > 255)
+        return real;
     g_tb_key = pistorm_gov_beam_n;
-    g_tb_t = t_mid;
-    g_tb_v = real;
-    const int c = (int)real - n;
-    return (c >= 1 && c <= 255) ? (uint8_t)c : real;
+    g_tb_v = (uint8_t)v;
+    int c;
+    return beam_tb_at_guest(&c) ? (uint8_t)c : real;
 }
 
 static inline uae_u32 hw_mfp_bget(uaecptr a)
