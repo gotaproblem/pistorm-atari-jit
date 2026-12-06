@@ -3886,8 +3886,42 @@ static inline uae_u32 hw_mfp_wget(uaecptr a)
     }
 }
 
+/* A POLL OF TIMER B'S COUNT IN A BEAM-TIMED HANDLER: on the real clock.
+ * The handler runs on the beam's clock (cpu/events.cpp, BEAM-TIMED
+ * HANDLERS) and its $FF820A / $FF8260 / counter accesses line up with the
+ * beam - but a read of $FFFA21 did not, so a loop waiting for the count to
+ * change ran ahead of the beam on the guest's clock (the governor does not
+ * pause inside a handler), and when the real count changed the guest was
+ * tens of us ahead: the sync write that followed was held for the beam to
+ * catch up and landed a line late. ProTracker STE's lower border, 6 Dec
+ * 2026 (raster trace): Timer B at line 199, cmp.b #$C7,$FFFA21 / beq
+ * until the next line, eori.b #2,$FF820A - 13 polls, the guest 32 us ahead
+ * (G skip), H syncwait 32.6 us, the 60 Hz write at line 263 cycle 204-394
+ * in 98.8% of frames (bottom border shut), line 262 cycle ~480 in the rest
+ * (open). Now each such read waits for the beam first, as a real 68000's
+ * would be in step with it, and a repeated read at the same instruction is
+ * a poll: the guest goes on real time (pistorm_gov_sync_read). Only inside
+ * a beam-timed handler; PISTORM_GOV_BEAM_TBPOLL=0 turns it off. */
+extern "C" void pistorm_gov_sync_read(void);   /* cpu/events.cpp */
+extern "C" int pistorm_gov_beam_live(void);    /* cpu/events.cpp */
+static int g_beam_tbpoll = -1;
+static inline void beam_tb_poll(uaecptr a)
+{
+    if (a != 0x00FFFA21u)
+        return;
+    if (__builtin_expect(g_beam_tbpoll < 0, 0)) {
+        const char *e = getenv("PISTORM_GOV_BEAM_TBPOLL");
+        g_beam_tbpoll = !(e && *e == '0');
+    }
+    if (g_beam_tbpoll && pistorm_gov_beam_live()) {
+        pistorm_gov_sync_read();
+        pistorm_gov_read_behind_ns = 0;        /* that is for the video counter */
+    }
+}
+
 static inline uae_u32 hw_mfp_bget(uaecptr a)
 {
+    beam_tb_poll(a);
     if (a == MFP_GPIP)
     {
         uae_u8 v = mfp_gpip_shim(mfp_gpip_read(a));
