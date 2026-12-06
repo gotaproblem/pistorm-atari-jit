@@ -257,9 +257,11 @@ static const stbox_racsi_ops_t ra_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq 
 
 /* HARNESS_SYNCLOG=1: each guest write to $FF820A / $FF8260 with the box
  * beam's line and cycle into it (stbox_metal_hw hook) */
+static unsigned long g_ym_writes;    /* HARNESS_SYNCLOG: YM writes the guest made */
 static void hw_log(uint64_t abs, uint32_t a, uint32_t v, int size, unsigned line, int lcyc)
 {
     (void)abs; (void)size;
+    if (a >= 0xFF8800 && a <= 0xFF88FF) { g_ym_writes++; return; }
     if (a == 0xFF820A || a == 0xFF8260)
         printf("HW %u %06X=%02X line %u cyc %d\n", stbox_shared.frame, a, v & 0xFF, line, lcyc);
 }
@@ -594,6 +596,14 @@ int main(int argc, char **argv)
             printf("DIS %06X  %s\n", a, d);
             a += len ? len : 2;
         }
+    }
+    if (getenv("HARNESS_RAMDUMP")) {               /* RAM + MFP at the end */
+        FILE *rf = fopen(getenv("HARNESS_RAMDUMP"), "wb");
+        if (rf) { fwrite(stbox_shared.ram, 1, stbox_shared.ram_size, rf); fclose(rf); }
+        printf("YM writes: %lu\n", g_ym_writes);
+        printf("MFP:");
+        for (uint32_t r = 0xFFFA01; r <= 0xFFFA25; r += 2) printf(" %02X", stbox_bus_r8(r));
+        printf("\n");
     }
     printf("VERDICT %-7s %s | %us guest in %.1fs host | bus=%u addr=%u ill=%u priv=%u trace=%u | "
            "screen last changed %us%s | vidbase=%06X res=%u\n",
