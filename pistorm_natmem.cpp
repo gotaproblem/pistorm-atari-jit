@@ -4151,6 +4151,8 @@ static void psvidel_ste_mirror(uaecptr a, uae_u32 v, int size)
 /* cpu/events.cpp: put the guest on the real clock before a beam-timed
  * access (video counter, sync, resolution) - see pistorm_gov_sync(). */
 extern "C" void pistorm_gov_sync(void);
+extern "C" void pistorm_gov_bus_start(void);   /* BUS LEAD (events.cpp) */
+extern "C" void pistorm_gov_bus_done(void);
 extern "C" void pistorm_gov_sync_read(void);   /* the same, before a read */
 /* A PALETTE WRITE IN A BEAM-TIMED HANDLER goes out at the guest's time too
  * (PISTORM_GOV_BEAM_PAL=0: as soon as the CPU thread gets to it). The
@@ -4745,7 +4747,9 @@ static void hw_wput_raw(uaecptr a, uae_u32 v)
                 beam_pal_sync(a);
         {
             const uint64_t rtb = rt_tick();
+            pistorm_gov_bus_start();
             hw_bus_wput(a, v);
+            pistorm_gov_bus_done();
             rt_sync(a, (uint32_t)v, 2, rtb, rtb); /* PISTORM_RASTER_TRACE */
             shm_io_write(a, (uint32_t)v, 2);   /* stamped as it landed */
         }
@@ -4870,7 +4874,9 @@ static void hw_bput_raw(uaecptr a, uae_u32 v)
                 beam_pal_sync(a);
         {
             const uint64_t rtb = rt_tick();
+            pistorm_gov_bus_start();
             hw_bus_bput(a, v);
+            pistorm_gov_bus_done();
             rt_sync(a, (uint32_t)v, 1, rtb, rtb); /* PISTORM_RASTER_TRACE */
             shm_io_write(a, (uint32_t)v, 1);   /* stamped as it landed */
         }

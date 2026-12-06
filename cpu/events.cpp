@@ -672,6 +672,8 @@ extern "C" long long pistorm_gov_ahead_now(long long *parked)
 	return gov_cyc_ns(get_cycles() - *gov_cyc0_p, unit, gov_hz_now) - (now - *gov_ns0_p);
 }
 
+static int64_t gov_lead_arm(void);   /* BUS LEAD, below */
+extern "C" { extern uint64_t pistorm_gov_lead_n, pistorm_gov_lead_ns; }
 static void pistorm_governor(int sync)
 {
 	const int irq_entry = (sync == 2);
@@ -797,6 +799,10 @@ static void pistorm_governor(int sync)
 					        pistorm_gov_beam_n, pistorm_gov_beam_rej,
 					        pistorm_gov_beam_nomodel, pistorm_gov_beam_back,
 					        pistorm_gov_beam_polls);
+				if (pistorm_gov_lead_n)
+					fprintf(stderr, " | bus lead on %llu writes, mean %llu ns",
+					        (unsigned long long)pistorm_gov_lead_n,
+					        (unsigned long long)(pistorm_gov_lead_ns / pistorm_gov_lead_n));
 				if (pistorm_gov_beam_n)
 					fprintf(stderr, " | beam handlers ended by their RTE %lu, by the %lld-cycle cap %lu",
 					        pistorm_gov_beam_by_rte, (long long)GOV_BEAM_MAX_CYC, pistorm_gov_beam_by_cap);
@@ -986,11 +992,19 @@ static void pistorm_governor(int sync)
 		 * This comes BEFORE the handler test below: Turrican II's
 		 * lower-border sync is done from inside its Timer B handler, so a
 		 * handler must still line up with the beam when it asks to. */
-		if (ahead_ns > 0) {
+		/* BUS LEAD (beam-timed handler writes only): start the write
+		 * early by however much longer than the reference this site's
+		 * bus write usually takes, so it completes where a real ST's
+		 * would - see gov_lead_for() */
+		const int64_t lead = (!sync_read && beam_live()) ? gov_lead_arm() : 0;
+		if (ahead_ns > lead) {
 			const int64_t w0 = now;
-			now = gov_wait_until(now, now + (ahead_ns < GOV_WAIT_MAX ? ahead_ns : GOV_WAIT_MAX));
+			const int64_t w = ahead_ns - lead;
+			now = gov_wait_until(now, now + (w < GOV_WAIT_MAX ? w : GOV_WAIT_MAX));
 			if (now - w0 > 2000)
 				rt_gap(1, now - w0, pistorm_cur_pc());
+		} else if (ahead_ns > 0) {
+			/* inside the lead already: write now, keep the guest's time */
 		} else if (sync_read && beam_live() && pistorm_cur_pc() != gov_beam_read_pc) {
 			/* BEAM-TIMED HANDLER, a read reached late: keep the beam's
 			 * clock, the read is answered as at the guest's time */
@@ -1070,6 +1084,74 @@ static void pistorm_governor(int sync)
  * $FF8205/07/09, the sync register $FF820A and the resolution register
  * $FF8260 - rare outside such routines - so each lands at its guest time
  * on the real clock. JIT / max speed: not ours, nothing happens. */
+/* BUS LEAD - a beam-timed write is paced so the guest and the beam agree
+ * when the write STARTS, but the Atari-side bus write then takes 0.8 to
+ * 3 us depending on where the PiStorm meets the bus (PT_STE lower
+ * border, 6 Dec 2026: its $FF820A write to 60 Hz takes a median 0.8 us
+ * and opens the border every frame; the write back to 50 Hz takes a
+ * median 1.6 us, p95 2.4 us, and ends past cycle 54 of line 263 in
+ * bursts - line 263 then 508 cycles long, the frame rolls on both
+ * screens). Each write site (PC) keeps a running average of its bus time;
+ * a site slower than the reference starts that much earlier.
+ * PISTORM_GOV_BEAM_LEAD=<ns> sets the reference (default 800), 0 = off. */
+#define GOV_LEAD_SLOTS 16
+#define GOV_LEAD_MAX   2500
+static struct { uint32_t pc; int32_t ema; } gov_lead_tab[GOV_LEAD_SLOTS];
+static int      gov_lead_ref = -1;
+static int      gov_lead_slot = -1;     /* armed: the write in progress */
+static int64_t  gov_lead_t0;
+extern "C" { uint64_t pistorm_gov_lead_n, pistorm_gov_lead_ns; }
+
+static int64_t gov_lead_arm(void)
+{
+	if (gov_lead_ref < 0) {
+		const char *e = getenv("PISTORM_GOV_BEAM_LEAD");
+		gov_lead_ref = e ? atoi(e) : 800;
+		if (gov_lead_ref < 0) gov_lead_ref = 0;
+	}
+	gov_lead_slot = -1;
+	if (!gov_lead_ref)
+		return 0;
+	const uint32_t pc = pistorm_cur_pc();
+	int i, freei = -1;
+	for (i = 0; i < GOV_LEAD_SLOTS; i++) {
+		if (gov_lead_tab[i].pc == pc && gov_lead_tab[i].ema) break;
+		if (freei < 0 && !gov_lead_tab[i].ema) freei = i;
+	}
+	if (i == GOV_LEAD_SLOTS) {
+		i = freei >= 0 ? freei : (int)(pc >> 1) % GOV_LEAD_SLOTS;
+		gov_lead_tab[i].pc = pc;
+		gov_lead_tab[i].ema = 0;     /* first sight: no lead yet */
+	}
+	gov_lead_slot = i;
+	gov_lead_t0 = 0;                 /* stamped by pistorm_gov_bus_start */
+	int64_t lead = gov_lead_tab[i].ema ? gov_lead_tab[i].ema - gov_lead_ref : 0;
+	if (lead < 0) lead = 0;
+	if (lead > GOV_LEAD_MAX) lead = GOV_LEAD_MAX;
+	if (lead) { pistorm_gov_lead_n++; pistorm_gov_lead_ns += (uint64_t)lead; }
+	return lead;
+}
+
+/* pistorm_natmem.cpp, around the bus write that followed pistorm_gov_sync() */
+extern "C" void pistorm_gov_bus_start(void)
+{
+	if (gov_lead_slot >= 0)
+		gov_lead_t0 = gov_now_ns();
+}
+extern "C" void pistorm_gov_bus_done(void)
+{
+	const int i = gov_lead_slot;
+	if (i < 0 || !gov_lead_t0)
+		return;
+	gov_lead_slot = -1;
+	int64_t d = gov_now_ns() - gov_lead_t0;
+	if (d <= 0) return;
+	if (d > 4000) d = 4000;          /* a preempted write must not teach the average */
+	int32_t *m = &gov_lead_tab[i].ema;
+	*m = *m ? *m + (int32_t)((d - *m) / 8) : (int32_t)d;
+	if (!*m) *m = 1;
+}
+
 extern "C" void pistorm_gov_sync(void)
 {
 	pistorm_governor(1);
