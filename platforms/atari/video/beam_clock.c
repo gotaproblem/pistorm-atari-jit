@@ -138,7 +138,7 @@ static uint32_t base1, base2;            /* the base at the last two VBLs    */
 static uint64_t bc_hi;                   /* the read window's end            */
 
 static struct {
-    uint64_t t0, sightings, tries, ok, rej_frame, rej_edge, rej_ste, rej_far, torn;
+    uint64_t t0, sightings, tries, ok, rej_frame, rej_edge, rej_ste, rej_far, torn, top_open;
     uint64_t q_ok, q_none;
     double   emin, emax, esum;
 } st;
@@ -292,7 +292,27 @@ static void cal_apply(uint64_t t, uint32_t cnt)
             edge = 1;
             continue;
         }
-        const double L = l0 + (double)(off / 160u);
+        double L = l0 + (double)(off / 160u);
+        if (cls == 50) {
+            /* the top border opened: the display from line 34, not 63, and
+             * the counter 29 lines ahead of the normal layout's. Taken at
+             * its word, it moved the model 29 lines (Galaxian STE, 6 Dec
+             * 2026: the VBL at "line 29", Timer B handlers on line 261
+             * seen at 290 and polled out of range - the lower border's
+             * write a line late). The VBL sightings place the frame to
+             * well under a line by themselves: the layout whose origin is
+             * nearer theirs is the frame's. */
+            const double ov = L_A - 86.0 * tc;
+            const double alt = 34.0 + (double)(off / 160u);
+            double d0 = (double)t - (L * lc + c0 + 2.0 * (double)inl + 2.0) * tc - ov;
+            double d1 = (double)t - (alt * lc + c0 + 2.0 * (double)inl + 2.0) * tc - ov;
+            d0 -= floor(d0 / L_P + 0.5) * L_P;
+            d1 -= floor(d1 / L_P + 0.5) * L_P;
+            if (fabs(d1) < fabs(d0)) {
+                L = alt;
+                st.top_open++;
+            }
+        }
         const double pred = O + (L * lc + c0 + 2.0 * (double)inl + 2.0) * tc;
         const double err = (double)t - pred;
         if (fabs(err) < fabs(best)) {
@@ -350,13 +370,13 @@ static void stats_print(uint64_t now)
         return;
     fprintf(stderr, "[BEAM] %d Hz P=%.1fus sightings=%llu | counter reads %llu: used %llu "
             "(err %.1f..%.1f avg %.2f cyc), not used: no line %llu, line edge %llu, "
-            "STE width/scroll %llu, >2 lines out %llu, torn %llu | asked %llu: model %llu, none %llu\n",
+            "STE width/scroll %llu, >2 lines out %llu, torn %llu | top border open %llu | asked %llu: model %llu, none %llu\n",
             L_have ? L_cls : 0, L_P * 1e6 / hz, (unsigned long long)st.sightings,
             (unsigned long long)st.tries, (unsigned long long)st.ok,
             st.ok ? st.emin : 0.0, st.ok ? st.emax : 0.0, st.ok ? st.esum / (double)st.ok : 0.0,
             (unsigned long long)st.rej_frame, (unsigned long long)st.rej_edge,
             (unsigned long long)st.rej_ste, (unsigned long long)st.rej_far,
-            (unsigned long long)st.torn,
+            (unsigned long long)st.torn, (unsigned long long)st.top_open,
             (unsigned long long)(st.q_ok + st.q_none), (unsigned long long)st.q_ok,
             (unsigned long long)st.q_none);
     memset(&st, 0, sizeof st);

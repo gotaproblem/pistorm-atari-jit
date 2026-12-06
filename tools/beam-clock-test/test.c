@@ -26,6 +26,7 @@ static uint64_t fake_t;
 static uint32_t base_reg = 0x078000u;      /* what the guest last wrote      */
 static uint32_t base_latched[4000];        /* frame k shows base_latched[k]  */
 static int      ste_extras, torn_always;
+static uint8_t  top_open[4000];            /* frame k: top border opened (line 34) */
 static unsigned seed = 271828;
 static uint64_t reads_ok;
 
@@ -53,11 +54,13 @@ int bc_test_read_counter(uint32_t *cnt, uint64_t *t)
         a = base_latched[k + 1];                  /* reloaded for the next frame */
     else {
         a = base_latched[k];
-        int lines = L - L0;
+        /* the top border opened (50 Hz): display from line 34, to 262 */
+        const int l0 = top_open[k] ? 34 : L0, n = L0 + 200 - l0;
+        int lines = L - l0;
         if (lines < 0) lines = 0;
-        if (lines > 200) lines = 200;
+        if (lines > n) lines = n;
         a += (uint32_t)lines * 160u;
-        if (L >= L0 && L < L0 + 200 && c >= C0) {
+        if (L >= l0 && L < L0 + 200 && c >= C0) {
             int b = (int)((c - C0) / 2.0) & ~1;
             if (b > 160) b = 160;
             a += (uint32_t)b;
@@ -232,6 +235,22 @@ int main(int argc, char **argv)
         run(0, 300, 200.0);
         expect("locked", bc_locked_hz() == 50);
         probes(299, sc);
+    } else if (!strcmp(sc, "topopen") || !strcmp(sc, "topall")) {
+        /* the top border opened (Galaxian STE, 6 Dec 2026): the display
+         * starts at line 34, 29 lines early - in most frames, or all. The
+         * counter is 29 lines ahead of the normal layout's; the model must
+         * still put the frame where the VBL says it is */
+        setup(50, ppm);
+        const int all = !strcmp(sc, "topall");
+        for (int k = 0; k < 4000; k++) {
+            seed = seed * 1103515245u + 12345u;
+            top_open[k] = all || ((seed >> 16) % 100u) < 85u;
+        }
+        run(0, 300, 200.0);
+        expect("locked", bc_locked_hz() == 50);
+        probes(299, sc);
+        run(300, 600, 200.0);
+        probes(599, sc);
     } else if (!strcmp(sc, "ste")) {
         /* an STE line width: no read fits, so no model - never a wrong one */
         setup(50, ppm);
@@ -267,7 +286,7 @@ int main(int argc, char **argv)
         expect("reads back: model again", bc_de_end(tick(299, 200, 400), &de, &tc));
         probes(299, "reads back");
     } else {
-        printf("scenarios: 50 60 dbuf150 dbuf312 ste border noread\n");
+        printf("scenarios: 50 60 dbuf150 dbuf312 topopen topall ste border noread\n");
         return 2;
     }
     printf("%s%s: %d checks, %d failed (%llu counter reads)\n", sc, ppm ? " ppm" : "", checks, fails,
