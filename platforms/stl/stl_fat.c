@@ -162,6 +162,17 @@ static int try_bpb(struct fat_img *im, struct vol *v, uint64_t base, uint64_t ps
     if (!tot) tot = le32(s + 32);
     int f32 = 0;
     if (!spf) { spf = le32(s + 36); f32 = 1; }
+    /* A FLOPPY READ THE WAY TOS READS IT: TOS takes the FAT to start at
+     * sector 1 whatever the reserved count says, so disks whose boot
+     * sector has 0 there work on an ST - Floppyshop, the Pacman and Jet
+     * Set Willy images (6 Dec 2026), FAT at 1 and 6, root at 11. One
+     * (Shufflepuck Cafe) also has 0 sectors per cluster, and its files
+     * are where 1 puts them (PRGs start 601A, PC1s 8000 - with 2 they
+     * do not). Only for a whole-image volume a floppy's size. */
+    if (!f32 && base == 0 && psize && psize <= 3u * 1024 * 1024 && bps == 512) {
+        if (!rsv) rsv = 1;
+        if (!spc) spc = 1;
+    }
     if (bps < 512 || bps > 16384 || !pow2(bps) || !pow2(spc) || spc > 128 || !rsv ||
         !nfats || nfats > 4 || !spf || !tot || (!f32 && !rootents))
         return -1;
