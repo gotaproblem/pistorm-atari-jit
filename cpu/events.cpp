@@ -1093,7 +1093,11 @@ static void pistorm_governor(int sync)
  * bursts - line 263 then 508 cycles long, the frame rolls on both
  * screens). Each write site (PC) keeps a running average of its bus time;
  * a site slower than the reference starts that much earlier.
- * PISTORM_GOV_BEAM_LEAD=<ns> sets the reference (default 800), 0 = off. */
+ * PISTORM_GOV_BEAM_LEAD=<ns> sets the reference, 0 = off. Default 1 ns:
+ * the write starts its whole bus time early. Run 11: with an 800 ns
+ * reference the write back to 50 Hz still ended at cycle 54-60 of line
+ * 263 about once in 500 frames, and its earliest start was cycle 8 -
+ * room to move the lot ~6 cycles earlier, well clear of 502 on 262. */
 #define GOV_LEAD_SLOTS 16
 #define GOV_LEAD_MAX   2500
 static struct { uint32_t pc; int32_t ema; } gov_lead_tab[GOV_LEAD_SLOTS];
@@ -1106,7 +1110,7 @@ static int64_t gov_lead_arm(void)
 {
 	if (gov_lead_ref < 0) {
 		const char *e = getenv("PISTORM_GOV_BEAM_LEAD");
-		gov_lead_ref = e ? atoi(e) : 800;
+		gov_lead_ref = e ? atoi(e) : 1;   /* 1 ns: the whole bus time */
 		if (gov_lead_ref < 0) gov_lead_ref = 0;
 	}
 	gov_lead_slot = -1;

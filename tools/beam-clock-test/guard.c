@@ -14,6 +14,13 @@ int main(void){
   T(300,0,50,8000,0);
   /* work longer than the gap from frame start: wraps */
   T(5,0,50,16000,0);
+  /* an estimate past a frame (6 Dec 2026: 19.8 ms = 158800 cycles after
+   * one 54 ms render): must still hold at line 227, not run through */
+  T(227,232,50,158800,(264*512)-(227*512+232));
+  T(227,232,50,433000,-1);
+  T(200,0,50,140000,-1);
+  T(264,10,50,158800,0);          /* just after the span: go */
+  T(270,0,50,158800,-1);          /* later: wait for the next p1 */
   /* 60 Hz: protected 231..234 */
   T(232,0,60,1000,-1);
   T(235,0,60,1000,0);
