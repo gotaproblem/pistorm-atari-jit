@@ -1403,6 +1403,11 @@ static inline void st_video_ste_extras_clear(void)
 }
 
 static void st_rez_sync_trace(uint32_t a, uint8_t v);
+/* $FF820A as the guest last saw it: the value of the last real read, with
+ * the sync bits the guest has written since (st_video_snoop8). A beam-
+ * timed handler's read of it is answered from here - see hw_bget_raw. */
+static uint8_t g_820a_val;
+static int     g_820a_ok;
 
 static inline void st_video_snoop8(uint32_t address, uint8_t value)
 {
@@ -1438,6 +1443,7 @@ static inline void st_video_snoop8(uint32_t address, uint8_t value)
     }
     else if (a == 0x00FF820Au) {
         st_rez_sync_trace(a, value);
+        g_820a_val = (uint8_t)((g_820a_val & ~3u) | (value & 3u));
     }
     else if (a >= 0x00FF8240u && a < 0x00FF8260u) {
         /* a byte of a palette entry: even address = the high byte (red),
@@ -4376,6 +4382,30 @@ static uae_u32 hw_bget_raw(uaecptr a)
         return tt_hw_read(a, 1);
     if (__builtin_expect(beam_timed_reg(a), 0))
         pistorm_gov_sync_read();
+
+    /* $FF820A, READ IN A BEAM-TIMED HANDLER: from the shadow, not the bus.
+     * A border switch is eori.b #2,$FF820A - read, then write - and the
+     * read over the bus took 3-8 us (a 4-cycle access on an ST), which put
+     * the write after the GLUE's decision. ProTracker STE's lower border,
+     * 6 Dec 2026 (raster trace, with the Timer B poll on the beam's clock):
+     * the read 3.2-4.4 us in the frames whose 60 Hz write landed in time
+     * (line 262 cycle 448-511), 5.5-8.1 us in the 33 of 1455 that landed
+     * at line 263 - the bottom flickered. The register only changes when
+     * the guest writes it, and the snoop has every write; its other bits
+     * come from the last real read. PISTORM_GOV_BEAM_820A=0: always the bus. */
+    if (__builtin_expect(a == 0x00FF820Au, 0)) {
+        static int beam_820a = -1;
+        if (beam_820a < 0) {
+            const char *e = getenv("PISTORM_GOV_BEAM_820A");
+            beam_820a = !(e && *e == '0');
+        }
+        if (g_820a_ok && beam_820a && pistorm_gov_beam_live())
+            return g_820a_val;
+        const uae_u32 v = hw_bus_bget(a);
+        g_820a_val = (uint8_t)v;
+        g_820a_ok = 1;
+        return v;
+    }
 
     if (fpu_in_regs(a))
         return 0;
