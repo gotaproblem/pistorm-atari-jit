@@ -10,6 +10,9 @@ rc=0
 for s in 50 60 dbuf150 dbuf312 ste border noread; do "$O" $s || rc=1; done
 BC_TEST_PPM=150 "$O" 50 || rc=1
 BC_TEST_PPM=-150 "$O" 60 || rc=1
-rm -f "$O"
+cc -std=gnu11 -O2 -Wall -Wextra -DBC_TEST -I"$R" \
+   "$R/tools/beam-clock-test/guard.c" "$R/platforms/atari/video/beam_clock.c" -lm -o "$O.g"
+"$O.g" || rc=1
+rm -f "$O" "$O.g"
 [ $rc = 0 ] && echo "ALL PASS" || echo "FAILURES"
 exit $rc

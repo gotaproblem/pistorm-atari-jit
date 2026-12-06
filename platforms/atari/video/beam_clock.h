@@ -83,6 +83,21 @@ int bc_where(uint64_t t, int *line, int *cyc);
 
 /* 50 / 60 when locked, else 0 */
 int bc_locked_hz(void);
+
+/* KEEP THE HDMI RENDER OFF THE BOTTOM BORDER (et4000.c's display thread).
+ * The render thread's once-a-frame work (the mirror's canvas, the copy to
+ * the DRM buffer) slowed the CPU thread enough to put a beam-timed border
+ * switch a line late whenever it fell on the bottom border's lines - the
+ * HDMI at 50.000 Hz against the ST's 50.052 drifted across them once every
+ * 19.2 s. bc_guard_begin() waits, at most a few ms, until starting work
+ * that long cannot overlap lines L_end-2 .. L_end+1 (L_end = the last
+ * display line, 262 / 233); bc_guard_end() measures the work for next
+ * time. Nothing without a calibrated beam. PISTORM_HDMI_BEAM_GUARD=0: off. */
+void bc_guard_begin(void);
+void bc_guard_end(void);
+/* the decision alone: ST cycles to wait before work of work_cyc cycles may
+ * start at (line, cyc) of a cls Hz frame; 0 = go now */
+int bc_guard_delay_cyc(int line, int cyc, int cls, int work_cyc);
 /* the board's 68000 clock in Hz, measured: cycles per frame (160256 at
  * 50 Hz, 133604 at 60) over the frame period. 0 until calibrated. A PAL ST
  * runs at 8.021247 MHz (32.084988 MHz / 4), not 8 MHz. */

@@ -1388,6 +1388,7 @@ static void sdl_present (ET4000State *s)
                 wc_copy(back + (size_t)y * bp + xoff,
                         s->fb_mem + (size_t)y * s->fb_stride + xoff, xbytes);
         }
+        bc_guard_end();          /* the work since bc_guard_begin() (ST mirror) */
         drmpres_flip();
         return;
     }
@@ -3470,6 +3471,9 @@ void *render_frame(void *vptr)
                 }
                 if (shm_on) {
                     uint32_t fw, fh, shw, shh;
+                    /* not across the bottom border's lines: a beam-timed
+                     * border switch there went a line late (beam_clock.h) */
+                    bc_guard_begin();
                     shr = shm_render(g_logical + ET4K_ROW_PAD, ET4K_STAGE_PITCH,
                                      &fw, &fh, &shw, &shh);
                     if (shr == 1) {
