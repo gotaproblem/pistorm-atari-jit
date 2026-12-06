@@ -490,15 +490,19 @@ int main(int argc, char **argv)
                    stbox_shared.frame, stbox_shared.video_base, stbox_shared.shift_res,
                    last_change_sec == sec ? " changing" : " static");
 
-        /* HARNESS_KEYS="6:31,9:39,12:F": at second 6 tap scancode $31 ('n'),
-         * at 9 $39 (space), at 12 joystick fire. Replaces the default pokes. */
+        /* HARNESS_KEYS="6:31,9:39,12:F,14:M20/-5/2": at second 6 tap scancode
+         * $31 ('n'), at 9 $39 (space), at 12 joystick fire, at 14 a mouse move
+         * (dx/dy/buttons: 1 right, 2 left). Replaces the default pokes. */
         const char *hk = getenv("HARNESS_KEYS");
         if (hk) {
             char buf[512]; snprintf(buf, sizeof buf, "%s", hk);
             for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
                 unsigned s2 = 0; char what[16] = "";
                 if (sscanf(t, "%u:%15s", &s2, what) == 2 && s2 == sec) {
+                    int mx, my, mb;
                     if (what[0] == 'F' && !what[1]) { stbox_joy_event(1, 0x80); stbox_joy_event(1, 0x00); }
+                    else if (what[0] == 'M' && sscanf(what + 1, "%d/%d/%d", &mx, &my, &mb) == 3)
+                        stbox_mouse_rel(mx, my, mb);       /* "M20/-5/0": move, buttons */
                     else { unsigned sc = (unsigned)strtoul(what, NULL, 16);
                            stbox_key_event((uint8_t)sc, 1); stbox_key_event((uint8_t)sc, 0); }
                 }
