@@ -2402,6 +2402,9 @@ static uint32_t hw_read(uint32_t a, int size)
 
     /* MFP: each access is 4 cycles longer than the 68000's own (Hatari's
      * traced clr.b $fa1b.w = 24, move.b #,$fa1b.w = 20 on an STF) */
+    if (size == 2 && a >= 0xFFFA00 && a <= 0xFFFA3F) {   /* low byte: see hw_write */
+        mfp_wait(); return 0xFF00u | mfp_read(a | 1);
+    }
     if (a >= 0xFFFA01 && a <= 0xFFFA3F) { mfp_wait(); return mfp_read(a); }
 
     /* ACIAs */
@@ -2627,7 +2630,12 @@ static void hw_write(uint32_t a, uint32_t v, int size)
         return;
     }
 
-    /* MFP (wait: see the read side) */
+    /* MFP (wait: see the read side). It sits on the LOW data byte: a
+     * word access at the even address reaches the odd register with the
+     * word's low byte, so move.l #$FF21FF50,$FFFFFA06 sets IERA=$21 and
+     * IERB=$50 (ProTracker ST 2.1 enables Timers A/B/D that way; the box
+     * dropped both halves - no replay, 6 Dec 2026). */
+    if (size == 2 && a >= 0xFFFA00 && a <= 0xFFFA3F) { a |= 1; v &= 0xFF; }
     if (a >= 0xFFFA01 && a <= 0xFFFA3F) { mfp_wait(); mfp_write(a, (uint8_t)v); return; }
 
     /* ACIAs */
