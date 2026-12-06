@@ -1195,6 +1195,7 @@ extern "C" {
 volatile uint64_t pistorm_l6_hold_ticks;   /* last level-6 episode length */
 volatile uint8_t  pistorm_vbl_from6;       /* last VBL sighting left a 6  */
 }
+extern "C" int pistorm_gov_beam_live(void);   /* cpu/events.cpp: a beam-timed handler is running */
 static void *ipl_task(void *)
 {
   cpu_set_t cpuset;
@@ -1611,7 +1612,16 @@ static void *ipl_task(void *)
     {
       static unsigned wd_stride;
       static uint16_t wd_prev;
-      if (!(++wd_stride & 0xFFFFu))          /* ~every second at 15us/pass */
+      /* Not while a beam-timed Timer B handler runs: each of the four
+       * reads below is a cycle hand-off, i.e. a membarrier IPI to the CPU
+       * thread's core. ProTracker STE, 6 Dec 2026 (ftrace + raster trace):
+       * the four IPIs, ~6 us apart, landed inside its lower-border handler
+       * in 5 of 5485 frames, and 3 of those 5 opened no border (one in
+       * 1800 otherwise) - the write went 8-15 us late. Put off by one
+       * pass at a time; the watchdog has a second of slack. */
+      if (!((wd_stride + 1u) & 0xFFFFu) && pistorm_gov_beam_live())
+        ;                                    /* try again next pass */
+      else if (!(++wd_stride & 0xFFFFu))     /* ~every second at 15us/pass */
       {
         /* FC=5 explicitly, and never through g_buserr. These used to go
          * through ps_read_8/ps_write_8, which drive the CPU thread's
