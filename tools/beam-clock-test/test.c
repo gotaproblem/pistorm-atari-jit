@@ -171,6 +171,30 @@ static void probes(int k, const char *tag)
     a = bc_counter_advance(tick(k - 1, TOTAL - 1, 100), tick(k, 0, 200));
     snprintf(w, sizeof w, "%s: advance from the frame before, after the reload = 0 (got %d)", tag, a);
     expect(w, a == 0);
+    /* Timer B events: one per display line, 24 cycles after its display
+     * enable ends (DE_END + 24); none on border lines */
+    {
+        int okk, e;
+        const int ev = DE_END + 24;
+        e = bc_tb_events(tick(k, last, ev - 12), tick(k, last, ev + 12), &okk);
+        snprintf(w, sizeof w, "%s: tb events across the last line's = 1 (got %d)", tag, e);
+        expect(w, okk && e == 1);
+        e = bc_tb_events(tick(k, last, ev + 12), tick(k, last, ev - 12), &okk);
+        snprintf(w, sizeof w, "%s: tb events backwards = -1 (got %d)", tag, e);
+        expect(w, okk && e == -1);
+        e = bc_tb_events(tick(k, last, ev + 12), tick(k, last + 2, ev + 12), &okk);
+        snprintf(w, sizeof w, "%s: tb events on the border lines after = 0 (got %d)", tag, e);
+        expect(w, okk && e == 0);
+        e = bc_tb_events(tick(k, last - 2, ev - 12), tick(k, last, ev + 12), &okk);
+        snprintf(w, sizeof w, "%s: tb events over three display lines = 3 (got %d)", tag, e);
+        expect(w, okk && e == 3);
+        e = bc_tb_events(tick(k, L0 - 2, 0), tick(k, L0, ev + 4), &okk);
+        snprintf(w, sizeof w, "%s: tb events into the first display line = 1 (got %d)", tag, e);
+        expect(w, okk && e == 1);
+        e = bc_tb_events(tick(k, last, ev - 10), tick(k, last, ev - 6), &okk);
+        snprintf(w, sizeof w, "%s: tb events just before = 0 (got %d)", tag, e);
+        expect(w, okk && e == 0);
+    }
 }
 
 static void setup(int hz, double ppm)

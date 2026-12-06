@@ -455,6 +455,39 @@ double bc_cpu_hz(void)
     return frame_cycles(L_cls) * bc_tick_hz() / L_P;
 }
 
+int bc_tb_events(uint64_t t0, uint64_t t1, int *ok)
+{
+    double O, k;
+    int cls;
+    *ok = 0;
+    if (t0 == t1)
+        return (*ok = 1, 0);
+    const int neg = t1 < t0;
+    const uint64_t a = neg ? t1 : t0, b = neg ? t0 : t1;
+    if (!model(a, &O, &k, &cls))
+        return 0;
+    const double lc = cls == 50 ? 512.0 : 508.0;
+    const double fc = frame_cycles(cls);
+    const double ev = (cls == 50 ? 376.0 : 372.0) + 24.0;   /* in its line */
+    const int l0 = cls == 50 ? 63 : 34, l1 = l0 + 199;
+    double ca = ((double)a - O) / k, cb = ((double)b - O) / k;
+    while (ca < 0.0) { ca += fc; cb += fc; }
+    if (cb - ca > 4.0 * lc)
+        return 0;                                    /* a few lines at most */
+    int n = 0;
+    for (double L = floor(ca / lc); L * lc <= cb; L += 1.0) {
+        const double e = L * lc + ev;                /* this line's event   */
+        if (e <= ca || e > cb)
+            continue;
+        const double inf = fmod(L * lc, fc) / lc;    /* line of its frame   */
+        const int li = (int)floor(inf + 0.5);
+        if (li >= l0 && li <= l1)
+            n++;
+    }
+    *ok = 1;
+    return neg ? -n : n;
+}
+
 int bc_where(uint64_t t, int *line, int *cyc)
 {
     double O, k;
