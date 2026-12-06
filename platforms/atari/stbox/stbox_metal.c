@@ -1923,7 +1923,7 @@ static int m_load_cfg(const char *path, const char *build, const char **tos)
                 const char *img = m_slot(a, &id, 0);
                 char p[512];
                 m_resolve(g_disk_path, img, p, sizeof p);
-                if (acsi_attach_at(id, p) == 0) printf("  ACSI %d: %s\n", id, p);
+                if (acsi_attach_at(id, p) >= 0) printf("  ACSI %d: %s\n", id, p);
                 else                             printf("  ACSI %s: NOT attached\n", p);
             }
         if (on && acsi_enabled()) g_acsi_on = 1;
