@@ -540,3 +540,73 @@ int bc_counter_advance(uint64_t t0, uint64_t t1)
     return 2 * (int)floor(de_cycles_to(b, cls) / 4.0) -
            2 * (int)floor(de_cycles_to(a, cls) / 4.0);
 }
+
+/* ---- the render thread's guard (see beam_clock.h) --------------------- */
+#include <stdlib.h>
+#include <time.h>
+
+int bc_guard_delay_cyc(int line, int cyc, int cls, int work_cyc)
+{
+    const int lc = cls == 50 ? 512 : 508;
+    const int fc = cls == 50 ? 313 * 512 : 263 * 508;
+    const int end = cls == 50 ? 262 : 233;            /* last display line */
+    const int p0 = (end - 2) * lc, p1 = (end + 2) * lc;   /* protected span */
+    const int margin = lc;                            /* one line to spare  */
+    int now = line * lc + cyc;
+    /* work started now ends at now + work: it must end before p0, or
+     * start at or after p1 */
+    int from = p0 - work_cyc - margin;
+    if (from < 0) from += fc;
+    int in;
+    if (from <= p1) in = now >= from && now < p1;
+    else            in = now >= from || now < p1;     /* wraps the frame */
+    if (!in)
+        return 0;
+    int d = p1 - now;
+    if (d < 0) d += fc;
+    return d;
+}
+
+static int      g_guard_on = -1;
+static uint64_t g_guard_t0;
+static double   g_guard_work;                       /* ticks, decaying max */
+
+void bc_guard_begin(void)
+{
+    if (g_guard_on < 0) {
+        const char *e = getenv("PISTORM_HDMI_BEAM_GUARD");
+        g_guard_on = !(e && *e == '0');
+    }
+    g_guard_t0 = 0;
+    if (!g_guard_on)
+        return;
+    const int cls = bc_locked_hz();
+    if (cls != 50 && cls != 60)
+        return;
+    const double hz = bc_tick_hz();
+    const double tpc = hz / 8021247.0;               /* ticks per ST cycle */
+    const int work_cyc = (int)(g_guard_work / tpc) + 1;
+    for (int tries = 0; tries < 4; tries++) {
+        int line, cyc;
+        if (!bc_where(bc_ticks(), &line, &cyc))
+            break;
+        const int d = bc_guard_delay_cyc(line, cyc, cls, work_cyc);
+        if (!d)
+            break;
+        double ns = (double)d * 1e9 / 8021247.0;
+        if (ns > 4e6) ns = 4e6;                       /* never more than 4 ms */
+        struct timespec ts = { 0, (long)ns };
+        nanosleep(&ts, NULL);
+    }
+    g_guard_t0 = bc_ticks();
+}
+
+void bc_guard_end(void)
+{
+    if (!g_guard_t0)
+        return;
+    const double d = (double)(bc_ticks() - g_guard_t0);
+    g_guard_t0 = 0;
+    /* the longest recent work: up at once, down slowly */
+    g_guard_work = d > g_guard_work ? d : g_guard_work * 0.99 + d * 0.01;
+}
