@@ -73,6 +73,23 @@ Both are measured the first time a Pi model runs a metal build without
 cards each keep their own. Delete a model's line (or set `metal_cal
 measure`) to measure again.
 
+## HOSTFS drives
+
+A `hostfs X /path [ro]` line in the build gives the box a Pi directory as
+drive X:, as in an emulator build: copy `atari-tools/hostdos/PSHOSTFS.PRG`
+into the AUTO folder of the disk the build boots from. The box answers the
+NatFeat PSHOSTFS.PRG asks for (`HOSTDOS`, platforms/atari/stbox/stbox_nf.c)
+and nothing else - every other illegal instruction is an exception, as on
+a real 68000, and a build without `hostfs` lines has no NatFeats at all.
+Data read from the drive goes into the box's RAM and on to the real ST's
+through the dirty bitmap, like a hard disk's.
+
+While the Pi does a file operation the box's CPU waits and the real beam
+does not: a small call costs microseconds, a big `Fread` or a program load
+milliseconds, after which the box catches the beam up again. Loading and
+menus are fine; a game streaming from the drive while it plays may jitter
+during each read. `PISTORM_HOSTFS_DEBUG=1` logs every call.
+
 ## What goes to the real ST
 
 - Writes to `$FF8200-$FF82FF` (video base, sync, palette, resolution) and

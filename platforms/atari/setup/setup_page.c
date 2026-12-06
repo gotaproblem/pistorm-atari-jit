@@ -936,7 +936,7 @@ static int engine_metal(const struct sc_cfg *c, const char *sec)
 
 static const char *const metal_reads[] = {
     "engine", "machine", "rom", "blitter", "ym2149", "dma_sound", "native_hdmi",
-    "usb", "ide", "hdd", "acsi", "fdd", NULL
+    "usb", "ide", "hdd", "acsi", "fdd", "hostfs", NULL
 };
 
 static int metal_fixed(const struct sc_cfg *c, const char *sec, const char *key)

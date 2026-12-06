@@ -25,6 +25,7 @@
 #include <time.h>
 
 #include "stbox.h"
+#include "stbox_nf.h"
 #include "m68k.h"
 
 volatile int stbox_errand_active;              /* real-FDC bridge: absent */
@@ -270,6 +271,7 @@ int main(int argc, char **argv)
     int ste = 0, secs = 60, ram_kb = 1024, keys = 1, verbose = 0;
     const char *dump = NULL;     /* --dump PREFIX: PREFIX.ppm + PREFIX.rows at the end */
     const char *dumpat = NULL;   /* --dumpat 2,5,10: also PREFIX-<sec>.* at those seconds */
+    const char *hostfs = NULL;   /* --hostfs DIR: drive S: for PSHOSTFS.PRG (stbox_nf.c) */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--tos") && i + 1 < argc) tos = argv[++i];
         else if (!strcmp(argv[i], "--disk") && i + 1 < argc) disk = argv[++i];
@@ -282,6 +284,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--dumpat") && i + 1 < argc) dumpat = argv[++i];
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_open(argv[++i]);
         else if (!strcmp(argv[i], "--racsi")) stbox_racsi = &ra_ops;
+        else if (!strcmp(argv[i], "--hostfs") && i + 1 < argc) hostfs = argv[++i];
         else { fprintf(stderr, "bad arg %s\n", argv[i]); return 2; }
     }
     if (!tos) { fprintf(stderr, "need --tos\n"); return 2; }
@@ -297,6 +300,11 @@ int main(int argc, char **argv)
     uint8_t *ram = calloc(1, ram_size + 32768);
     stbox_shared.ram = ram; stbox_shared.ram_size = ram_size;
 
+    if (hostfs) {                /* before the core starts: it installs the hook */
+        stbox_nf_drive_t d = { 'S', 0, "" };
+        snprintf(d.path, sizeof d.path, "%s", hostfs);
+        stbox_nf_hostfs_init(&d, 1, getenv("PISTORM_HOSTFS_DEBUG") != NULL);
+    }
     stbox_core_set_machine(ste);
     if (stbox_core_setup(ram, ram_size, rom, (uint32_t)rsz)) {
         fprintf(stderr, "core setup failed\n"); return 2;

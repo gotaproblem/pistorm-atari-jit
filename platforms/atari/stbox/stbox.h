@@ -380,6 +380,12 @@ extern void (*stbox_metal_line)(uint64_t abs_line, unsigned line, int fstart,
                                 unsigned bytes, uint32_t vcnt);
 /* every complete guest -> IKBD command */
 extern void (*stbox_metal_ikbd)(const uint8_t *cmd, int len);
+/* Illegal-instruction hook, installed at each box start (after m68k_init):
+ * NULL = a plain 68000 (APJ-OS STBOX never sets it). stboxmetal points it
+ * at stbox_nf_illg when the build has `hostfs` drives, so PSHOSTFS.PRG
+ * finds the HOSTDOS NatFeat (stbox_nf.c). 1 = handled, 0 = take the
+ * exception. */
+extern int (*stbox_illg_fn)(int opcode);
 /* RAM written by the guest or the box's DMA: bit per long, word per 256
  * bytes; byte per 16 KB block set when any of its bits is */
 extern uint64_t *stbox_metal_dirty;
