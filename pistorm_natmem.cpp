@@ -4455,7 +4455,22 @@ static uae_u32 hw_bget_raw(uaecptr a)
     a = hw_fold_addr(a);
     if (tt_hw_owns(a, 0))                   /* TT030 registers (tt_hw.c) */
         return tt_hw_read(a, 1);
-    if (__builtin_expect(beam_timed_reg(a), 0))
+    /* ...the read sync is skipped when the shadow below answers: the
+     * value does not depend on when it is read, and the wait then falls
+     * on the WRITE of the eori, after its snoops and just before the bus
+     * cycle. Waited here, 3.6-5.5 us of CPU work (the eori, two snoops)
+     * sat between the wait and the write, and slowed with the CPU
+     * thread: ProTracker STE run 13, the 85 frames whose 60 Hz write
+     * started 15-30 cycles late had it at 7.2 us, not 4.9 - and the
+     * write back to 50 Hz, 82 cycles on, then ended past cycle 54. */
+    static int beam_820a = -1;
+    if (__builtin_expect(beam_820a < 0, 0)) {
+        const char *e = getenv("PISTORM_GOV_BEAM_820A");
+        beam_820a = !(e && *e == '0');
+    }
+    const int shadow_820a = a == 0x00FF820Au && g_820a_ok && beam_820a &&
+                            pistorm_gov_beam_live();
+    if (__builtin_expect(beam_timed_reg(a), 0) && !shadow_820a)
         pistorm_gov_sync_read();
 
     /* $FF820A, READ IN A BEAM-TIMED HANDLER: from the shadow, not the bus.
@@ -4469,12 +4484,7 @@ static uae_u32 hw_bget_raw(uaecptr a)
      * the guest writes it, and the snoop has every write; its other bits
      * come from the last real read. PISTORM_GOV_BEAM_820A=0: always the bus. */
     if (__builtin_expect(a == 0x00FF820Au, 0)) {
-        static int beam_820a = -1;
-        if (beam_820a < 0) {
-            const char *e = getenv("PISTORM_GOV_BEAM_820A");
-            beam_820a = !(e && *e == '0');
-        }
-        if (g_820a_ok && beam_820a && pistorm_gov_beam_live())
+        if (shadow_820a)
             return g_820a_val;
         const uae_u32 v = hw_bus_bget(a);
         g_820a_val = (uint8_t)v;
