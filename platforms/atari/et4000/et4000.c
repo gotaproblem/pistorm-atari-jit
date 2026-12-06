@@ -41,6 +41,7 @@
 #include "../psvidel/psvidel.h"
 #include "../video/shifter_mirror.h"   /* beam-exact ST mirror */
 #include "../video/beam_clock.h"       /* the beam's clock for the CPU thread */
+#include "../raster_trace.h"           /* D records (PISTORM_RASTER_TRACE) */
 #include "../../../config_file/config_file.h"
 
 #include <stdio.h>
@@ -1389,7 +1390,9 @@ static void sdl_present (ET4000State *s)
                         s->fb_mem + (size_t)y * s->fb_stride + xoff, xbytes);
         }
         bc_guard_end();          /* the work since bc_guard_begin() (ST mirror) */
+        rt_hdmi(1);
         drmpres_flip();
+        rt_hdmi(2);
         return;
     }
 
@@ -3474,6 +3477,7 @@ void *render_frame(void *vptr)
                     /* not across the bottom border's lines: a beam-timed
                      * border switch there went a line late (beam_clock.h) */
                     bc_guard_begin();
+                    rt_hdmi(0);
                     shr = shm_render(g_logical + ET4K_ROW_PAD, ET4K_STAGE_PITCH,
                                      &fw, &fh, &shw, &shh);
                     if (shr == 1) {

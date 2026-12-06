@@ -43,6 +43,21 @@ static inline void rt_gap(int kind, int64_t ns, uint32_t pc)
     if (__builtin_expect(rt_on, 0))
         rt_gap_slow(kind, ns, pc);
 }
+/* D records: the HDMI side - 0 the mirror render starts (after the
+ * guard), 1 it ends (copy done, flip next), 2 drmpres_flip() returned
+ * (vblank-locked) - with the beam model's line and cycle then */
+void rt_hdmi_slow(int what);
+void rt_hdmi_vblank_slow(uint64_t mono_ns);
+static inline void rt_hdmi_vblank(uint64_t mono_ns)
+{
+    if (__builtin_expect(rt_on, 0))
+        rt_hdmi_vblank_slow(mono_ns);
+}
+static inline void rt_hdmi(int what)
+{
+    if (__builtin_expect(rt_on, 0))
+        rt_hdmi_slow(what);
+}
 void rt_dump(void);
 
 /* a guest write to the sync ($FF820A) or resolution ($FF8260) register,
