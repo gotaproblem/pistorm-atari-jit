@@ -154,10 +154,30 @@ int dmasnd_init(const char *device)
 
 /* Final-mix tap: SDL hands us the mixed float output (STE + MP3, exactly what
  * is heard) right before the device. Used by the A/V screen recorder. */
+/* PISTORM_AUDIO_TAP=<file>: the same final mix, as heard, written raw (f32,
+ * the device's rate and channels - printed at open). The way to hear what
+ * a program really sounds like on the HDMI output without a microphone
+ * (Galaxian STE, 6 Dec 2026: "screeching", with the YM silent). */
+static FILE *g_tap;
 static void SDLCALL dmasnd_postmix(void *ud, const SDL_AudioSpec *spec,
                                    float *buffer, int buflen)
 {
-    (void)ud; (void)spec;
+    (void)ud;
+    static int tap_init;
+    if (!tap_init) {
+        tap_init = 1;
+        const char *t = getenv("PISTORM_AUDIO_TAP");
+        if (t && *t) {
+            g_tap = fopen(t, "wb");
+            if (g_tap)
+                setvbuf(g_tap, NULL, _IOFBF, 256u << 10);   /* ~0.7 s: little lost if not closed */
+            fprintf(stderr, "[dmasnd] AUDIO TAP %s: %s (f32 %d Hz, %d ch)\n", t,
+                    g_tap ? "armed" : "OPEN FAILED", spec ? spec->freq : 0,
+                    spec ? spec->channels : 0);
+        }
+    }
+    if (g_tap)
+        fwrite(buffer, 1, (size_t)buflen, g_tap);
     if (avrecord_active())
         avrecord_audio_push_f32(buffer, buflen / (int)sizeof(float));
 }
@@ -270,6 +290,7 @@ void dmasnd_close(void)
     dmasnd_ext_close();
     if (g_ste) { SDL_DestroyAudioStream(g_ste); g_ste = NULL; }
     if (g_dev) { SDL_CloseAudioDevice(g_dev); g_dev = 0; }
+    if (g_tap) { fclose(g_tap); g_tap = NULL; }
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
