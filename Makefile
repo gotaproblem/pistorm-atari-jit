@@ -497,13 +497,16 @@ METAL_SRC = platforms/atari/stbox/stbox_metal.c platforms/atari/stbox/stbox.c \
 METAL_CFLAGS = -I. -Iplatforms/atari/setup -Iplatforms/atari -Iplatforms/atari/stbox \
                -Ithird_party/musashi -Ithird_party/musashi/softfloat \
                -DPISTORM_REAL_SDL3 $(SDL3_CFLAGS)
-METAL_OWN = platforms/atari/stbox/stbox_metal.c
-METAL_OBJ = $(METAL_OWN:%.c=obj/metal/%.o) $(patsubst %.c,%.o,$(filter-out $(METAL_OWN),$(METAL_SRC)))
+METAL_OWN = platforms/atari/stbox/stbox_metal.c platforms/atari/stbox/stbox_nf.c
+# HOSTFS (stbox_nf.c): hostdos.cpp, the emulator's own object - C++, so the
+# link is $(CXX)
+METAL_OBJ = $(METAL_OWN:%.c=obj/metal/%.o) $(patsubst %.c,%.o,$(filter-out $(METAL_OWN),$(METAL_SRC))) \
+            platforms/atari/network/hostdos.o
 obj/metal/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(METAL_CFLAGS) -MMD -MP -c -o $@ $<
 stboxmetal: $(METAL_OBJ)
-	$(CC) $(METAL_OBJ) -o $@ $(CFLAGS) -lm -ldrm $(SDL3_LIBS) -lmpg123 -ldl -lpthread
+	$(CXX) $(METAL_OBJ) -o $@ $(CFLAGS) -lm -ldrm $(SDL3_LIBS) -lmpg123 -ldl -lpthread
 
 # Hybrid STBOX go/no-go: can timed writes hit the real beam to one bus slot?
 # Not part of `all`: stop the emulator first, then sudo ./beamtest.

@@ -1443,6 +1443,7 @@ static int m_start_box(void)
 #include "../IDE.h"
 #include "../disk_order.h"
 #include "../fdd/acsi.h"
+#include "stbox_nf.h"
 #include "../psctrl/psctrl_tunables.h"
 #include <ctype.h>
 void set_hard_drive_image_file_atari(uint8_t index, char *filename);   /* IDE.c */
@@ -1927,6 +1928,44 @@ static int m_load_cfg(const char *path, const char *build, const char **tos)
                 else                             printf("  ACSI %s: NOT attached\n", p);
             }
         if (on && acsi_enabled()) g_acsi_on = 1;
+    }
+
+    /* HOSTFS: `hostfs X /path [ro|rw]` - a Pi directory as drive X: for
+     * PSHOSTFS.PRG in the AUTO folder (the HOSTDOS NatFeat, stbox_nf.c),
+     * read as the emulator's config_file.c reads it */
+    {
+        static stbox_nf_drive_t hd[26];
+        int nh = 0;
+        const int n = sc_count(&g_cfg, sec, "hostfs");
+        for (int i = 0; i < n && nh < 26; i++) {
+            const char *v = sc_get_n(&g_cfg, sec, "hostfs", i);
+            while (*v == ' ' || *v == '\t') v++;
+            const char L = (char)toupper((unsigned char)*v);
+            if (L < 'A' || L > 'Z') { printf("  HOSTFS: '%s' - not a drive letter\n", v); continue; }
+            v++;
+            if (*v == ':') v++;
+            while (*v == ' ' || *v == '\t') v++;
+            stbox_nf_drive_t *d = &hd[nh];
+            memset(d, 0, sizeof *d);
+            d->letter = L;
+            snprintf(d->path, sizeof d->path, "%s", v);
+            size_t k = strlen(d->path);
+            while (k && (d->path[k - 1] == ' ' || d->path[k - 1] == '\t')) d->path[--k] = 0;
+            char *sp = strrchr(d->path, ' ');
+            if (sp && (!strcasecmp(sp + 1, "ro") || !strcasecmp(sp + 1, "readonly") ||
+                       !strcasecmp(sp + 1, "rw") || !strcasecmp(sp + 1, "readwrite"))) {
+                d->readonly = !strcasecmp(sp + 1, "ro") || !strcasecmp(sp + 1, "readonly");
+                *sp = 0;
+                k = strlen(d->path);
+                while (k && (d->path[k - 1] == ' ' || d->path[k - 1] == '\t')) d->path[--k] = 0;
+            }
+            if (!d->path[0]) { printf("  HOSTFS %c: no path\n", L); continue; }
+            printf("  HOSTFS %c: %s%s\n", L, d->path, d->readonly ? " (read-only)" : "");
+            nh++;
+        }
+        const char *dbg = getenv("PISTORM_HOSTFS_DEBUG");
+        if (stbox_nf_hostfs_init(hd, nh, dbg && *dbg && *dbg != '0'))
+            printf("  HOSTFS: %d drive%s for PSHOSTFS.PRG (the HOSTDOS NatFeat)\n", nh, nh == 1 ? "" : "s");
     }
     g_from_cfg = 1;
     return 0;

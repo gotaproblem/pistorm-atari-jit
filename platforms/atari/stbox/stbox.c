@@ -93,6 +93,7 @@ void (*stbox_metal_line)(uint64_t abs_line, unsigned line, int fstart,
                          unsigned bytes, uint32_t vcnt);
 void (*stbox_metal_ikbd)(const uint8_t *cmd, int len);
 uint64_t *stbox_metal_dirty;        /* bit per long of RAM written       */
+int (*stbox_illg_fn)(int opcode);   /* NatFeats (stbox_nf.c); NULL = none */
 uint8_t  *stbox_metal_blk;          /* byte per 16 KB block: any bit set */
 volatile uint8_t stbox_metal_any;   /* any bit set since the copier last
                                        found none                        */
@@ -2884,6 +2885,7 @@ int stbox_core_setup(uint8_t *ram, uint32_t ram_size,
     m68k_init();
     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
     m68k_set_int_ack_callback(stbox_int_ack);
+    m68k_set_illg_instr_callback(stbox_illg_fn);   /* NULL = plain 68000 */
     g_reset_req = 1;
     return 0;
 }
