@@ -83,6 +83,8 @@ int bc_where(uint64_t t, int *line, int *cyc);
 
 /* 50 / 60 when locked, else 0 */
 int bc_locked_hz(void);
+/* the frame's first display line (63 / 34; 34 at 50 Hz with the top border open) */
+int bc_first_line(void);
 
 /* Timer B events (event-count mode: one per display line, 24 cycles after
  * its display enable ends - Hatari's TIMERB_VIDEO_CYCLE_OFFSET) between

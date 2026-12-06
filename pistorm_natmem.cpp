@@ -3921,6 +3921,7 @@ extern "C" int pistorm_gov_beam_live(void);    /* cpu/events.cpp */
 extern unsigned long pistorm_gov_beam_n;        /* cpu/events.cpp: handlers put on the beam's clock */
 extern "C" { extern uint64_t pistorm_beam_irq_clk, pistorm_beam_irq_t; extern int pistorm_beam_irq_line, pistorm_beam_cls; }
 extern "C" uint64_t pistorm_guest_clocks(void);  /* cpu/events.cpp */
+extern "C" double   pistorm_gov_hz(void);         /* cpu/events.cpp: the guest's pace */
 static int g_beam_tbpoll = -1;
 static unsigned long g_tb_key = ~0ul;           /* the handler the first read was in */
 static uint8_t  g_tb_v;                         /* ... the count at the interrupt    */
@@ -3934,8 +3935,19 @@ static inline int beam_tb_at_guest(int *c)
 {
     const int lc = pistorm_beam_cls == 50 ? 512 : 508;
     const int last = pistorm_beam_cls == 50 ? 262 : 233;
-    const int first = last - 199;
-    const int64_t since = (int64_t)(pistorm_guest_clocks() - pistorm_beam_irq_clk) + 4;
+    const int first = bc_first_line();          /* 34 with the top border open */
+    /* guest clocks run at the governor's pace (cpu_speed 16mhz: 16 MHz),
+     * the beam's lines in ST cycles (8 MHz). Counted as ST cycles, a
+     * 16 MHz guest saw each event half a line early - Galaxian STE, 6 Dec
+     * 2026: the poll left at line 262 cycle ~150 and its 60 Hz write
+     * landed at 190-300, before the display end at 376 */
+    int64_t since = (int64_t)(pistorm_guest_clocks() - pistorm_beam_irq_clk);
+    {
+        const double gh = pistorm_gov_hz(), sh = bc_cpu_hz();
+        if (gh > 0.0 && sh > 0.0)
+            since = (int64_t)((double)since * sh / gh);
+    }
+    since += 4;
     int n = 0;
     for (int k = 1; k <= 3 && since >= (int64_t)k * lc; k++) {
         const int L = pistorm_beam_irq_line + k;

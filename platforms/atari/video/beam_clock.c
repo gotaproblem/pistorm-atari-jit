@@ -133,6 +133,7 @@ static uint64_t C_when;                  /* tick of the read it came from     */
 static int      C_good;                  /* reads accepted since a re-anchor  */
 static double   C_ofs;                   /* origin - VBL envelope, measured   */
 static int      C_ofs_n, rej_run;
+static int      C_top;                   /* 50 Hz: the last read had the top border open */
 static int      glue_cls, glue_reads;    /* the GLUE's rate, read when unwritten */
 static uint32_t base1, base2;            /* the base at the last two VBLs    */
 static uint64_t bc_hi;                   /* the read window's end            */
@@ -281,7 +282,9 @@ static void cal_apply(uint64_t t, uint32_t cnt)
     double best = 1e300;
     int found = 0, edge = 0;
     uint32_t best_b = 0;
+    int best_top = 0;
     for (int i = 0; i < 3; i++) {
+        int top = 0;
         if ((i == 1 && cand[1] == cand[0]) || (i == 2 && (cand[2] == cand[0] || cand[2] == cand[1])))
             continue;
         const uint32_t off = cnt - cand[i];
@@ -312,12 +315,14 @@ static void cal_apply(uint64_t t, uint32_t cnt)
                 L = alt;
                 st.top_open++;
             }
+            top = L == alt;
         }
         const double pred = O + (L * lc + c0 + 2.0 * (double)inl + 2.0) * tc;
         const double err = (double)t - pred;
         if (fabs(err) < fabs(best)) {
             best = err;
             best_b = cand[i];
+            best_top = top;
             found = 1;
         }
     }
@@ -341,6 +346,7 @@ static void cal_apply(uint64_t t, uint32_t cnt)
         return;
     }
     rej_run = 0;
+    C_top = cls == 50 && best_top;
     st.ok++;
     st.esum += errc;
     if (st.ok == 1 || errc < st.emin) st.emin = errc;
@@ -463,6 +469,17 @@ static int model(uint64_t t, double *O, double *tc, int *cls)
     return 1;
 }
 
+/* the first display line of the frame: 34 at 60 Hz, 63 at 50 - or 34 at
+ * 50 Hz with the top border opened (the last counter read's layout) */
+static int first_line(int cls)
+{
+    return cls == 50 && !C_top ? 63 : 34;
+}
+int bc_first_line(void)
+{
+    return L_have ? first_line(L_cls) : 63;
+}
+
 int bc_locked_hz(void)
 {
     return L_have ? L_cls : 0;
@@ -489,7 +506,7 @@ int bc_tb_events(uint64_t t0, uint64_t t1, int *ok)
     const double lc = cls == 50 ? 512.0 : 508.0;
     const double fc = frame_cycles(cls);
     const double ev = (cls == 50 ? 376.0 : 372.0) + 24.0;   /* in its line */
-    const int l0 = cls == 50 ? 63 : 34, l1 = l0 + 199;
+    const int l0 = first_line(cls), l1 = cls == 50 ? 262 : 233;
     double ca = ((double)a - O) / k, cb = ((double)b - O) / k;
     while (ca < 0.0) { ca += fc; cb += fc; }
     if (cb - ca > 4.0 * lc)
@@ -547,7 +564,7 @@ static double de_cycles_to(double c, int cls)
 {
     const double lc = cls == 50 ? 512.0 : 508.0;
     const double c0 = cls == 50 ? 56.0 : 52.0, c1 = c0 + 320.0;
-    const double l0 = cls == 50 ? 63.0 : 34.0, l1 = l0 + 200.0;
+    const double l0 = (double)first_line(cls), l1 = cls == 50 ? 263.0 : 234.0;
     if (c <= 0.0)
         return 0.0;
     const double L = floor(c / lc), x = c - L * lc;

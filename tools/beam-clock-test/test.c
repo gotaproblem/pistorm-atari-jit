@@ -134,6 +134,7 @@ static void run(int k0, int k1, double lag_us_max)
     }
 }
 
+static int probe_first = -1;   /* the first display line to probe: -1 = L0, 0 = skip */
 static void probes(int k, const char *tag)
 {
     char w[160];
@@ -191,9 +192,14 @@ static void probes(int k, const char *tag)
         e = bc_tb_events(tick(k, last - 2, ev - 12), tick(k, last, ev + 12), &okk);
         snprintf(w, sizeof w, "%s: tb events over three display lines = 3 (got %d)", tag, e);
         expect(w, okk && e == 3);
-        e = bc_tb_events(tick(k, L0 - 2, 0), tick(k, L0, ev + 4), &okk);
-        snprintf(w, sizeof w, "%s: tb events into the first display line = 1 (got %d)", tag, e);
-        expect(w, okk && e == 1);
+        const int f0 = probe_first < 0 ? L0 : probe_first;
+        if (probe_first) {
+            e = bc_tb_events(tick(k, f0 - 2, 0), tick(k, f0, ev + 4), &okk);
+            snprintf(w, sizeof w, "%s: tb events into the first display line %d = 1 (got %d)", tag, f0, e);
+            expect(w, okk && e == 1);
+            snprintf(w, sizeof w, "%s: first display line %d (got %d)", tag, f0, bc_first_line());
+            expect(w, bc_first_line() == f0);
+        }
         e = bc_tb_events(tick(k, last, ev - 10), tick(k, last, ev - 6), &okk);
         snprintf(w, sizeof w, "%s: tb events just before = 0 (got %d)", tag, e);
         expect(w, okk && e == 0);
@@ -246,11 +252,17 @@ int main(int argc, char **argv)
             seed = seed * 1103515245u + 12345u;
             top_open[k] = all || ((seed >> 16) % 100u) < 85u;
         }
+        probe_first = all ? 34 : 0;
         run(0, 300, 200.0);
         expect("locked", bc_locked_hz() == 50);
         probes(299, sc);
         run(300, 600, 200.0);
         probes(599, sc);
+        /* the top border shut again: back to line 63 */
+        for (int k = 600; k < 4000; k++) top_open[k] = 0;
+        probe_first = -1;
+        run(600, 700, 200.0);
+        probes(699, "top shut again");
     } else if (!strcmp(sc, "ste")) {
         /* an STE line width: no read fits, so no model - never a wrong one */
         setup(50, ppm);

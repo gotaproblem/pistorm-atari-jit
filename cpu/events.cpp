@@ -661,6 +661,12 @@ extern "C" volatile int dmasnd_live_run;
 static evt_t   *gov_cyc0_p;
 static int64_t *gov_ns0_p;
 static int64_t  gov_hz_now = 8021247;
+/* the pace the governor gives guest cycles (Hz): 8 or 16 MHz */
+extern "C" double pistorm_gov_hz(void)
+{
+	return (double)gov_hz_now;
+}
+
 extern "C" long long pistorm_gov_ahead_now(long long *parked)
 {
 	if (parked)
