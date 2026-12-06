@@ -450,6 +450,16 @@ static struct {
     uint8_t joy_sent[2];      /* last state put on the wire per port    */
     uint8_t joy_rbutton;      /* joystick 1 fire riding as RMB          */
     uint16_t pad_select;      /* STE $FF9202 column select shadow       */
+    /* absolute mouse ($09): the IKBD keeps the position itself and sends
+     * it only when asked ($0D) or on a button the game asked about ($07) */
+    int32_t  abs_x, abs_y, abs_maxx, abs_maxy;
+    int32_t  abs_rx, abs_ry;  /* clicks not yet a whole scale unit      */
+    uint8_t  abs_sx, abs_sy;  /* $0C scale: clicks per unit (0 = 1)     */
+    uint8_t  abs_ybottom;     /* $0F: Y counts up from the bottom       */
+    uint8_t  btn_action;      /* $07 parameter                          */
+    uint8_t  abs_btn;         /* 0000dcba since the last report:
+                                 a right down, b right up, c left down,
+                                 d left up                              */
 } acia;
 #define IKBD_RESET_WINDOW_CYC 502000u   /* 8 MHz cycles (Hatari)     */
 #define STJOY_FIRE 0x80
@@ -981,6 +991,53 @@ static void ikbd_tx(uint8_t b)      /* IKBD -> guest */
     else g_ikbd_drop++;
 }
 
+/* absolute mouse position report: F7, buttons since the last one, X, Y */
+static void abs_report(void)
+{
+    ikbd_tx(0xF7);
+    ikbd_tx(acia.abs_btn & 0x0F);
+    ikbd_tx((uint8_t)(acia.abs_x >> 8)); ikbd_tx((uint8_t)acia.abs_x);
+    ikbd_tx((uint8_t)(acia.abs_y >> 8)); ikbd_tx((uint8_t)acia.abs_y);
+    acia.abs_btn = 0;
+}
+
+/* a host mouse movement in absolute mode: the IKBD moves its own
+ * position (scale = clicks per unit, clamped 0..max) and sends nothing */
+static void abs_move(int dx, int dy)
+{
+    const int sx = acia.abs_sx ? acia.abs_sx : 1, sy = acia.abs_sy ? acia.abs_sy : 1;
+    acia.abs_rx += dx;
+    acia.abs_ry += acia.abs_ybottom ? -dy : dy;
+    acia.abs_x += acia.abs_rx / sx; acia.abs_rx %= sx;
+    acia.abs_y += acia.abs_ry / sy; acia.abs_ry %= sy;
+    if (acia.abs_x < 0) acia.abs_x = 0;
+    if (acia.abs_x > acia.abs_maxx) acia.abs_x = acia.abs_maxx;
+    if (acia.abs_y < 0) acia.abs_y = 0;
+    if (acia.abs_y > acia.abs_maxy) acia.abs_y = acia.abs_maxy;
+}
+
+/* buttons in absolute mode (bit 0 right, bit 1 left, as in F8): remember
+ * the change for the next report, and act on $07 - as keys ($74 left,
+ * $75 right), or a report on press / release */
+static void abs_buttons(uint8_t now, uint8_t was)
+{
+    static const struct { uint8_t bit, down, up, key; } b[2] = {
+        { 1, 0x01, 0x02, 0x75 },        /* right */
+        { 2, 0x04, 0x08, 0x74 },        /* left  */
+    };
+    for (int i = 0; i < 2; i++) {
+        const int n = (now & b[i].bit) != 0, o = (was & b[i].bit) != 0;
+        if (n == o) continue;
+        if (acia.btn_action & 0x04) {   /* buttons as keys: no report */
+            ikbd_tx(n ? b[i].key : (uint8_t)(b[i].key | 0x80));
+            continue;
+        }
+        acia.abs_btn |= n ? b[i].down : b[i].up;
+        if ((n && (acia.btn_action & 0x01)) || (!n && (acia.btn_action & 0x02)))
+            abs_report();
+    }
+}
+
 /* bytes-of-parameters for guest->IKBD commands we must consume */
 static uint8_t ikbd_cmd_len(uint8_t c)
 {
@@ -1011,7 +1068,13 @@ static void ikbd_command(void)      /* complete command in acia.cmd */
             if (in_win) acia.mouse_touched = 1;
             joy_resend();
             break;
-        case 0x09: acia.mouse_mode = 1; break;   /* absolute       */
+        case 0x09:                       /* absolute, max X and Y (inclusive) */
+            acia.mouse_mode = 1;
+            acia.abs_maxx = (acia.cmd[1] << 8) | acia.cmd[2];
+            acia.abs_maxy = (acia.cmd[3] << 8) | acia.cmd[4];
+            if (acia.abs_x > acia.abs_maxx) acia.abs_x = acia.abs_maxx;
+            if (acia.abs_y > acia.abs_maxy) acia.abs_y = acia.abs_maxy;
+            break;
         case 0x0A: acia.mouse_mode = 2; break;   /* keycode        */
         case 0x12:                       /* mouse off */
             acia.mouse_mode = 3;
@@ -1052,16 +1115,32 @@ static void ikbd_command(void)      /* complete command in acia.cmd */
                 acia.mouse_touched = acia.both = 0;
                 acia.mouse_off_cmd = acia.joy_off_cmd = 0;
                 acia.joy_sent[0] = acia.joy_sent[1] = 0;
+                acia.abs_x = acia.abs_y = acia.abs_rx = acia.abs_ry = 0;
+                acia.abs_sx = acia.abs_sy = 0; acia.abs_ybottom = 0;
+                acia.btn_action = 0; acia.abs_btn = 0;
                 ikbd_tx(0xF1);           /* version/self-test OK. TODO:
                                             verify $F0 vs $F1 against a
                                             real IKBD before games rely
                                             on it. */
             }
             break;
-        case 0x0D: {                     /* interrogate mouse position */
-            ikbd_tx(0xF7); ikbd_tx(0); ikbd_tx(0); ikbd_tx(0); ikbd_tx(0);
+        case 0x0D:                       /* interrogate mouse position */
+            abs_report();
             break;
-        }
+        case 0x07:                       /* mouse button action */
+            acia.btn_action = acia.cmd[1];
+            break;
+        case 0x0C:                       /* mouse scale */
+            acia.abs_sx = acia.cmd[1]; acia.abs_sy = acia.cmd[2];
+            acia.abs_rx = acia.abs_ry = 0;
+            break;
+        case 0x0E:                       /* load mouse position */
+            acia.abs_x = (acia.cmd[2] << 8) | acia.cmd[3];
+            acia.abs_y = (acia.cmd[4] << 8) | acia.cmd[5];
+            acia.abs_rx = acia.abs_ry = 0;
+            break;
+        case 0x0F: acia.abs_ybottom = 1; break;   /* Y origin at the bottom */
+        case 0x10: acia.abs_ybottom = 0; break;   /* Y origin at the top    */
         case 0x16:                       /* joystick interrogate */
             ikbd_tx(0xFD); ikbd_tx(acia.joy[0]); ikbd_tx(acia.joy[1]);
             break;
@@ -1129,11 +1208,16 @@ static void input_drain(void)
         if (type == 0) {                          /* key */
             ikbd_tx(a);
         } else if (type == 1) {                   /* mouse relative */
+            const uint8_t was = acia.mouse_buttons;
             acia.mouse_buttons = c & 3;
             if (acia.mouse_mode == 0) {           /* only when the game
                                                      wants packets      */
                 ikbd_tx(0xF8 | (c & 3) | acia.joy_rbutton);
                 ikbd_tx(a); ikbd_tx(b);
+            } else if (acia.mouse_mode == 1) {    /* absolute: the IKBD's
+                                                     own position       */
+                abs_move((int8_t)a, (int8_t)b);
+                abs_buttons(c & 3, was);
             }
         } else if (type == 2) {                   /* joystick state */
             acia.joy[a & 1] = b;
