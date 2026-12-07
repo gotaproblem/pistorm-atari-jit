@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* stbox_nf.c - the HOSTDOS NatFeat for the sandbox ST (stboxmetal) */
+/* stbox_nf.c - the HOSTDOS NatFeat for the sandbox ST (emulator STBOX and stboxmetal) */
 #ifndef STBOX_NF_H
 #define STBOX_NF_H
 
@@ -16,5 +16,14 @@ int stbox_nf_hostfs_init(const stbox_nf_drive_t *drv, int n, int debug);
 
 /* the hook itself: 1 = handled, 0 = the 68000 takes the exception */
 int stbox_nf_illg(int opcode);
+
+/* 1 = run HOSTDOS calls on a worker thread off the box's core (the
+ * emulator: the box lives in ipl_task on core 3, which must not do file
+ * I/O); 0 = in place (stboxmetal, the harness). Call before init. */
+void stbox_nf_async(int on);
+
+/* wait for a call still running on the worker (before the box's RAM is
+ * freed); a no-op in place */
+void stbox_nf_quiesce(void);
 
 #endif

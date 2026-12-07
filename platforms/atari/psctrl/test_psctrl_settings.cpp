@@ -75,6 +75,7 @@ extern "C" uint32_t psctrl_getint(uint32_t index)
 }
 
 extern "C" int stbox_running(void) { return 0; }
+extern "C" const char *psctrl_box_stbox_floppy(void);   /* psctrl_settings.cpp */
 extern "C" const char *emulator_config_section(void) { return ""; }   /* config_file.c */
 extern "C" int emulator_gemdos_to_host(const char *gem, char *out, size_t n) { (void)gem; (void)out; (void)n; return 0; }   /* atari_natfeat.cpp */
 extern "C" void ym2149_settings_changed(void) { }
@@ -418,6 +419,22 @@ int main(void)
       if (!g_pulsed[0])
         fail("inserting a floppy did not pulse the media change");
     }
+    /* the box's start disk: a host path is kept (box class, read back
+     * on GETSTR, rendered on save); a bare name the box could not open
+     * is refused rather than stored */
+    if (!strcmp(r.name, "stbox_floppy")) {
+      snprintf((char *)g_guest + 512, 64, "%s", "BARE.ST");
+      if ((int)psctrl_settings_call(PSCTRL_SETSTR, i, 512, 0, 0) != PS_R_REJECT)
+        fail("stbox_floppy took a bare name");
+      snprintf((char *)g_guest + 512, 64, "%s", "/tmp/boot.st");
+      if ((int)psctrl_settings_call(PSCTRL_SETSTR, i, 512, 0, 0) != PS_R_BOXBOOT)
+        fail("stbox_floppy: a host path was not box class");
+      psctrl_settings_call(PSCTRL_GETSTR, i, 64, 256, 0);
+      if (strcmp((const char *)g_guest + 64, "/tmp/boot.st"))
+        fail("stbox_floppy GETSTR gave '%s'", (const char *)g_guest + 64);
+      if (!psctrl_box_stbox_floppy() || strcmp(psctrl_box_stbox_floppy(), "/tmp/boot.st"))
+        fail("psctrl_box_stbox_floppy() does not see the new disk");
+    }
   }
 
   /* --- the config writer keeps the file --------------------------- */
@@ -425,6 +442,7 @@ int main(void)
     FILE *f;
     char line[512];
     int saw_comment = 0, saw_unknown = 0, saw_cpu = 0, saw_debug = 0, nmach = 0;
+    int saw_boxfd = 0, saw_boxfs = 0;
 
     snprintf(g_cfgpath, sizeof(g_cfgpath), "/tmp/psctrl-test-%d.cfg",
              (int)getpid());
@@ -449,6 +467,8 @@ int main(void)
         if (!strncmp(line, "cpu ", 4)) saw_cpu++;
         if (!strncmp(line, "machine ", 8)) nmach++;
         if (!strncmp(line, "debug", 5)) saw_debug++;
+        if (!strcmp(line, "stbox_floppy /tmp/boot.st\n")) saw_boxfd++;
+        if (!strncmp(line, "stbox_hostfs ", 13)) saw_boxfs++;
       }
       fclose(f);
     }
@@ -457,6 +477,8 @@ int main(void)
     if (saw_cpu != 1)  fail("cpu appears %d times", saw_cpu);
     if (nmach != 1)    fail("machine appears %d times", nmach);
     if (!saw_debug)    fail("no debug line was written");
+    if (saw_boxfd != 1) fail("stbox_floppy written %d times", saw_boxfd);
+    if (saw_boxfs != 1) fail("stbox_hostfs written %d times", saw_boxfs);
 
     /* the original is kept */
     {
@@ -541,7 +563,8 @@ int main(void)
       if (f) fclose(f);
 
       rc = (long)psctrl_settings_call(PSCTRL_SETINT, i, (uint32_t)v, 0, 0);
-      if (rc != PS_R_OK && rc != PS_R_RESTART && rc != PS_R_DEFER) {
+      if (rc != PS_R_OK && rc != PS_R_RESTART && rc != PS_R_DEFER &&
+          rc != PS_R_BOXBOOT) {
         fail("%s: %ld -> %ld refused (%ld)", r.name, r.value, v, rc);
         continue;
       }

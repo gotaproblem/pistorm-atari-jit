@@ -39,6 +39,8 @@
 #include "../et4000/et4000_drm.h"
 #include "../../../third_party/musashi/m68k.h"   /* m68k_disassemble */
 #include "stbox_render.h"
+#include "stbox_nf.h"
+#include "platforms/atari/psctrl/psctrl_tunables.h"   /* pst_dbg_hostfs */
 
 /* config_file.h can't be included here: its M68K_CPU_TYPE_* enum (the
  * JIT-side copy) collides with the identical names in Musashi's m68k.h
@@ -51,6 +53,13 @@ extern const char *emulator_config_rom_path(void);    /* "" if unset */
  * see until the emulator restarts. NULL / 0 = PSCTRL has not been used. */
 extern const char *psctrl_box_stbox_tos(void);
 extern int psctrl_box_stbox_plane(int *plane);
+extern const char *psctrl_box_stbox_floppy(void);
+extern int psctrl_box_stbox_hostfs(int *mode);
+/* config_file.c: the box's start disk and hostfs mode, and the machine's
+ * own hostfs lines, which the box mirrors */
+extern const char *emulator_config_stbox_floppy(void);   /* "" if unset */
+extern int emulator_config_stbox_hostfs(void);           /* 0 off 1 ro 2 rw */
+extern int emulator_config_hostfs_drive(int i, const char **path, int *ro);
 
 /* ------------------------------------------------------------------ */
 /* state                                                              */
@@ -954,6 +963,48 @@ int stbox_disk_insert_path(const char *path)
 }
 
 /* ------------------------------------------------------------------ */
+/* HOSTFS in the box                                                  */
+/* ------------------------------------------------------------------ */
+/* The box gets the machine's own hostfs drives - the same letters as on
+ * the desktop - when stbox_hostfs (or PSCTRL's Box hostfs drives) is ro
+ * or rw. PSHOSTFS.PRG in the AUTO folder of the box's boot disk finds
+ * the HOSTDOS NatFeat (stbox_nf.c) and mounts them, as on stboxmetal.
+ * Off installs no hook: every NatFeat opcode is an illegal instruction,
+ * as on a real ST. Must run before stbox_core_setup(), which hands the
+ * hook to Musashi. */
+static void box_hostfs_setup(void)
+{
+    static stbox_nf_drive_t d[26];
+    int mode = 0, n = 0;
+    const char *env = getenv("PISTORM_HOSTFS_DEBUG");
+    const int dbg = pst_dbg_hostfs > 0 || (env && *env && *env != '0');
+
+    if (!psctrl_box_stbox_hostfs(&mode))
+        mode = emulator_config_stbox_hostfs();
+    if (mode) {
+        for (int i = 0; i < 26; i++) {
+            const char *path = NULL;
+            int ro = 0;
+            if (!emulator_config_hostfs_drive(i, &path, &ro))
+                continue;
+            memset(&d[n], 0, sizeof d[n]);
+            d[n].letter = (char)('A' + i);
+            d[n].readonly = (mode == 1) ? 1 : ro;
+            snprintf(d[n].path, sizeof d[n].path, "%s", path);
+            fprintf(stderr, "[STBOX] hostfs %c: %s%s\n", d[n].letter, d[n].path,
+                    d[n].readonly ? " (read-only)" : "");
+            n++;
+        }
+        if (!n)
+            fprintf(stderr, "[STBOX] stbox_hostfs is on but the machine has "
+                            "no hostfs drives to share\n");
+    }
+    stbox_nf_async(1);               /* the box runs in ipl_task: no file
+                                        I/O on core 3 (stbox_nf.c) */
+    stbox_nf_hostfs_init(d, n, dbg);
+}
+
+/* ------------------------------------------------------------------ */
 /* public lifecycle                                                   */
 /* ------------------------------------------------------------------ */
 int stbox_host_init(void) { return 0; }        /* lazy: work is in start */
@@ -1011,6 +1062,7 @@ int stbox_start(const stbox_cfg_t *cfg)
     g_ram = calloc(1, ram_size + 32768);
     if (!g_ram) return -1;
 
+    box_hostfs_setup();                          /* before core setup: the hook */
     stbox_core_set_machine(g_cfg.machine_ste);   /* before the first reset */
     if (stbox_core_setup(g_ram, ram_size, rom, (uint32_t)rsz)) {
         fprintf(stderr, "[STBOX] core setup failed (rom %zu bytes)\n", rsz);
@@ -1068,8 +1120,17 @@ int stbox_start(const stbox_cfg_t *cfg)
     stbox_psg_start();
     if (g_cfg.machine_ste)
         stbox_dmasnd_start();
+    /* drive A: the disk STBOX.PRG named, else the box's start disk
+     * (stbox_floppy, or PSCTRL's Box drive A: image this session) */
     if (g_cfg.floppy_a[0])
         stbox_disk_insert_path(g_cfg.floppy_a);
+    else {
+        const char *fd = psctrl_box_stbox_floppy();
+        if (!fd || !*fd)
+            fd = emulator_config_stbox_floppy();
+        if (fd && *fd && stbox_disk_insert_path(fd) != 0)
+            fprintf(stderr, "[STBOX] drive A: %s - cannot load\n", fd);
+    }
     {
         const char *base = strrchr(path, '/');
         fprintf(stderr, "[STBOX] started: %s, %u KB, %s\n",
@@ -1085,6 +1146,7 @@ void stbox_stop(void)
     if (!g_started) return;
     stbox_rfdc_abort();                    /* no new real-FDC errands */
     stbox_core_disarm();
+    stbox_nf_quiesce();                    /* a HOSTDOS call writes g_ram */
     g_run = 0;
     pthread_join(g_thread, NULL);
     for (int i = 0; i < NBUF; i++) buf_free(&g_buf[i]);

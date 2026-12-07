@@ -5544,6 +5544,7 @@ static uae_u32 nf_call_mp3(uae_u32 subid, uaecptr params)
 
 #include "../stbox/stbox.h"
 extern "C" int emulator_config_stbox_ste(void);   /* cfg 'stbox_machine ste' */
+extern "C" int psctrl_box_stbox_ste(int *ste);     /* PSCTRL's Box machine */
 
 /* STBOX's mapper: the shared GEMDOS->host translation (which handles the
  * U:\ unified-drive rewrite), plus a literal-host-path passthrough, and a
@@ -5577,7 +5578,12 @@ static uae_u32 nf_call_stbox(uae_u32 subid, uaecptr params)
        * else the cfg's stbox_machine line decides */
       {
         uae_u32 fl = nf_get_param(params, 2);
-        cfg.machine_ste = (fl & 2) ? (fl & 1) : (emulator_config_stbox_ste() ? 1 : 0);
+        int ste = 0;
+        if (fl & 2)
+          ste = (int)(fl & 1);
+        else if (!psctrl_box_stbox_ste(&ste))     /* this session's choice */
+          ste = emulator_config_stbox_ste();
+        cfg.machine_ste = ste ? 1 : 0;
       }
       if (pathp) {
         nf_read_string(pathp, gem, sizeof(gem));

@@ -96,7 +96,8 @@ CFILES += platforms/atari/psctrl/psctrl_tunables.c \
           platforms/atari/stbox/stbox_psg.c \
           platforms/atari/stbox/stbox_realfdc.c \
           platforms/atari/stbox/stbox_blit.c \
-          platforms/atari/stbox/stbox_dmasnd.c
+          platforms/atari/stbox/stbox_dmasnd.c \
+          platforms/atari/stbox/stbox_nf.c
 
 # -----------------------------------------------------------------
 # C++ source.
@@ -116,6 +117,7 @@ PISTORM_CPP = emulator.c \
               platforms/atari/et4000/pcem/et4000_engine.c \
               platforms/atari/network/atari_natfeat.cpp \
               platforms/atari/network/hostdos.cpp \
+              platforms/atari/stbox/stbox_hostdos.cpp \
               platforms/atari/psctrl/psctrl.cpp \
               platforms/atari/psctrl/psctrl_settings.cpp \
               platforms/atari/psimg/psimg.cpp \
@@ -497,11 +499,11 @@ METAL_SRC = platforms/atari/stbox/stbox_metal.c platforms/atari/stbox/stbox.c \
 METAL_CFLAGS = -I. -Iplatforms/atari/setup -Iplatforms/atari -Iplatforms/atari/stbox \
                -Ithird_party/musashi -Ithird_party/musashi/softfloat \
                -DPISTORM_REAL_SDL3 $(SDL3_CFLAGS)
-METAL_OWN = platforms/atari/stbox/stbox_metal.c platforms/atari/stbox/stbox_nf.c
-# HOSTFS (stbox_nf.c): hostdos.cpp, the emulator's own object - C++, so the
-# link is $(CXX)
+METAL_OWN = platforms/atari/stbox/stbox_metal.c
+# HOSTFS: stbox_nf.c and the box's own HOSTDOS engine (stbox_hostdos.cpp),
+# the emulator's objects - C++, so the link is $(CXX)
 METAL_OBJ = $(METAL_OWN:%.c=obj/metal/%.o) $(patsubst %.c,%.o,$(filter-out $(METAL_OWN),$(METAL_SRC))) \
-            platforms/atari/network/hostdos.o
+            platforms/atari/stbox/stbox_nf.o platforms/atari/stbox/stbox_hostdos.o
 obj/metal/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(METAL_CFLAGS) -MMD -MP -c -o $@ $<

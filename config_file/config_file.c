@@ -71,6 +71,8 @@ typedef enum {
   CONFITEM_STBOX_TOS,
   CONFITEM_STBOX_MACHINE,
   CONFITEM_STBOX_PLANE,
+  CONFITEM_STBOX_FLOPPY,
+  CONFITEM_STBOX_HOSTFS,
   CONFITEM_STRAM_SIZE,
   CONFITEM_FALCON_STRAM,
 } config_item;
@@ -140,6 +142,8 @@ static const config_switch_def config_switches[] = {
   { "stbox_tos", CONFITEM_STBOX_TOS },
   { "stbox_machine", CONFITEM_STBOX_MACHINE },
   { "stbox_plane", CONFITEM_STBOX_PLANE },
+  { "stbox_floppy", CONFITEM_STBOX_FLOPPY },
+  { "stbox_hostfs", CONFITEM_STBOX_HOSTFS },
   { "stram_size", CONFITEM_STRAM_SIZE },
   { "falcon_stram", CONFITEM_FALCON_STRAM },
 };
@@ -289,6 +293,33 @@ int emulator_config_stbox_plane(void)
 int emulator_config_stbox_ste(void)
 {
   return (current_config && current_config->stbox_ste) ? 1 : 0;
+}
+
+const char *emulator_config_stbox_floppy(void)
+{
+  return current_config ? current_config->stbox_floppy : "";
+}
+
+int emulator_config_stbox_hostfs(void)
+{
+  return current_config ? current_config->stbox_hostfs : 0;
+}
+
+/* The box mirrors the machine's own `hostfs X path [ro]` lines rather than
+ * carrying a second set: the same letters in the box as on the desktop.
+ * stbox_host.c cannot include this header (Musashi's enum collides), hence
+ * a plain accessor. */
+int emulator_config_hostfs_drive(int i, const char **path, int *readonly)
+{
+  if (!current_config || i < 0 || i >= HOSTFS_MAX_DRIVES)
+    return 0;
+  if (!current_config->hostfs[i].enabled || !current_config->hostfs[i].path[0])
+    return 0;
+  if (path)
+    *path = current_config->hostfs[i].path;
+  if (readonly)
+    *readonly = current_config->hostfs[i].readonly ? 1 : 0;
+  return 1;
 }
 
 uint32_t emulator_config_stram_size(void)
@@ -1522,6 +1553,43 @@ struct emulator_config *load_config_file_section(char *filename,
          * `machine` may come later in the section. */
         cfg->falcon_stram = (uint32_t)get_size_kb(parse_line + str_pos) * 1024u;
         printf ("[CFG] Falcon ST-RAM %uKB\n", cfg->falcon_stram >> 10);
+        break;
+
+      case CONFITEM_STBOX_FLOPPY:
+        /* The disk the box puts in drive A: when it starts, if STBOX.PRG
+         * names none - e.g. a boot floppy with PSHOSTFS.PRG in AUTO. The
+         * whole remainder of the line, a bare name under fdd_path as the
+         * fdd lines resolve it. */
+        while (parse_line[str_pos] == ' ' || parse_line[str_pos] == '\t')
+          str_pos++;
+        resolve_path(g_fdd_path, parse_line + str_pos,
+                     cfg->stbox_floppy, sizeof cfg->stbox_floppy);
+        trim_whitespace(cfg->stbox_floppy);
+        printf ("[CFG] STBOX drive A: %s\n", cfg->stbox_floppy);
+        break;
+
+      case CONFITEM_STBOX_HOSTFS:
+        {
+          /* The machine's hostfs drives in the box too (for PSHOSTFS.PRG
+           * in the box's AUTO folder): off, ro (read-only whatever the
+           * hostfs line says) or rw (as the hostfs line says). */
+          char arg[16];
+          int p = 0;
+          memset(arg, 0, sizeof(arg));
+          get_next_string(parse_line + str_pos, arg, &p, ' ');
+          if (!strcasecmp(arg, "ro") || !strcasecmp(arg, "readonly"))
+            cfg->stbox_hostfs = 1;
+          else if (!strcasecmp(arg, "rw") || !strcasecmp(arg, "readwrite") ||
+                   !strcasecmp(arg, "true") || !strcasecmp(arg, "enabled"))
+            cfg->stbox_hostfs = 2;
+          else if (!strcasecmp(arg, "off") || !strcasecmp(arg, "false") ||
+                   !strcasecmp(arg, "disabled") || !arg[0])
+            cfg->stbox_hostfs = 0;
+          else
+            printf ("[CFG] stbox_hostfs: unknown value '%s' - expected off/ro/rw\n", arg);
+          printf ("[CFG] STBOX hostfs %s\n",
+                  cfg->stbox_hostfs == 2 ? "rw" : cfg->stbox_hostfs ? "ro" : "off");
+        }
         break;
 
       case CONFITEM_STBOX_PLANE:

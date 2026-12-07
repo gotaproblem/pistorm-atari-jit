@@ -112,6 +112,31 @@ extern "C" int psctrl_box_stbox_plane(int *plane)
   return 1;
 }
 
+/* The drive A: image the box starts with; NULL if PSCTRL has not been
+ * used this session, so the caller falls back to the .cfg. */
+extern "C" const char *psctrl_box_stbox_floppy(void)
+{
+  return g_boot_ready ? g_boot.stbox_floppy : NULL;
+}
+
+/* 0 off, 1 ro, 2 rw into *mode, and 1; 0 if PSCTRL has not been used */
+extern "C" int psctrl_box_stbox_hostfs(int *mode)
+{
+  if (!g_boot_ready || !mode)
+    return 0;
+  *mode = g_boot.stbox_hostfs;
+  return 1;
+}
+
+/* 1 STE / 0 ST into *ste, and 1; 0 if PSCTRL has not been used */
+extern "C" int psctrl_box_stbox_ste(int *ste)
+{
+  if (!g_boot_ready || !ste)
+    return 0;
+  *ste = g_boot.stbox_ste ? 1 : 0;
+  return 1;
+}
+
 /* ------------------------------------------------------------------ */
 /* deferred queue                                                      */
 /* ------------------------------------------------------------------ */
@@ -559,6 +584,24 @@ extern "C" int stbox_running(void);
 
 static int sg_running(const struct ps_item *it) { (void)it; return stbox_running() ? 1 : 0; }
 
+/* box class: the shadow, read by stbox_start() through psctrl_box_*() */
+static int bg_stbox_ste(const struct ps_item *it)
+{ (void)it; boot_seed(); return g_boot.stbox_ste ? 1 : 0; }
+static int bs_stbox_ste(const struct ps_item *it, int v)
+{
+  if (v < it->min || v > it->max) return PS_R_REJECT;
+  boot_seed(); g_boot.stbox_ste = v ? true : false; g_boot_dirty = 1;
+  return PS_R_BOXBOOT;
+}
+static int bg_stbox_hostfs(const struct ps_item *it)
+{ (void)it; boot_seed(); return g_boot.stbox_hostfs; }
+static int bs_stbox_hostfs(const struct ps_item *it, int v)
+{
+  if (v < it->min || v > it->max) return PS_R_REJECT;
+  boot_seed(); g_boot.stbox_hostfs = v; g_boot_dirty = 1;
+  return PS_R_BOXBOOT;
+}
+
 /* ------------------------------------------------------------------ */
 /* the table                                                           */
 /* ------------------------------------------------------------------ */
@@ -570,6 +613,7 @@ static const char L_machine[]  = "st\0ste\0megast\0falcon\0";
 static const char L_cpu[]      = "68000\0" "68010\0" "68020\0" "68030\0" "68040\0" "68060\0";
 static const char L_blitter[]  = "off\0real chip\0emulated\0";
 static const char L_shifter[]  = "st\0ste\0";
+static const char L_boxfs[]    = "off\0ro\0rw\0";
 static const char L_monitor[]  = "auto\0mono\0colour\0";
 static const char L_stram[]    = "flat 4M\0" "512K\0" "1M\0" "2M\0" "4M\0" "8M\0" "14M\0";
 static const char L_ttram[]    = "off\0" "16M\0" "32M\0" "64M\0" "128M\0" "256M\0";
@@ -744,6 +788,15 @@ LIVE_INT("mouse_scale", "Delta scale", PS_TAB_INPUT, PS_U_NONE, 1, 16, 1,
 /* ---------------------------------------------------------- ST Box --- */
 ITEM("stbox_tos", "Box TOS image", PS_TAB_STBOX, PS_K_STR, PS_C_BOXBOOT,
      PS_U_NONE, 0, 0, 0, NULL, 0, 0, NULL, jg_zero, NULL, NULL),
+ITEM("stbox_machine", "Box machine", PS_TAB_STBOX, PS_K_ENUM, PS_C_BOXBOOT,
+     PS_U_NONE, 0, 1, 1, L_shifter, 2, 0, NULL, bg_stbox_ste, bs_stbox_ste, NULL),
+/* the disk in A: when the box starts and STBOX.PRG names none: a boot
+ * floppy with PSHOSTFS.PRG in AUTO is what gives the box its drives */
+ITEM("stbox_floppy", "Box drive A: image", PS_TAB_STBOX, PS_K_STR, PS_C_BOXBOOT,
+     PS_U_NONE, 0, 0, 0, NULL, 0, PS_F_NEWLINE, NULL, jg_zero, NULL, NULL),
+/* the machine's own hostfs drives, in the box (stbox_nf.c, PSHOSTFS.PRG) */
+ITEM("stbox_hostfs", "Box hostfs drives", PS_TAB_STBOX, PS_K_ENUM, PS_C_BOXBOOT,
+     PS_U_NONE, 0, 2, 1, L_boxfs, 3, 0, NULL, bg_stbox_hostfs, bs_stbox_hostfs, NULL),
 ITEM("stbox_plane", "DRM plane (0 = auto)", PS_TAB_STBOX, PS_K_INT,
      PS_C_BOXBOOT, PS_U_NONE, 0, 128, 1, NULL, 0, 0, NULL,
      bg_stbox_plane, bs_stbox_plane, NULL),
@@ -932,6 +985,10 @@ static const char *item_str(const struct ps_item *it)
     boot_seed();
     return g_boot.stbox_tos;
   }
+  if (!strcmp(it->name, "stbox_floppy")) {
+    boot_seed();
+    return g_boot.stbox_floppy[0] ? g_boot.stbox_floppy : "(none)";
+  }
   if (!strcmp(it->name, "floppy_a") || !strcmp(it->name, "floppy_b")) {
     int drive = it->name[7] == 'b';
 
@@ -974,6 +1031,17 @@ static int item_setstr(const struct ps_item *it, const char *s)
     s = setstr_map(s, mapped, sizeof mapped);
     boot_seed();
     snprintf(g_boot.stbox_tos, sizeof(g_boot.stbox_tos), "%s", s);
+    g_boot_dirty = 1;
+    return PS_R_BOXBOOT;
+  }
+  if (!strcmp(it->name, "stbox_floppy")) {
+    /* the file selector's Z:\game.st -> the real host path; an empty
+     * string takes the disk away */
+    s = setstr_map(s, mapped, sizeof mapped);
+    if (s[0] && !strchr(s, '/'))
+      return PS_R_REJECT;              /* not a path the box can open */
+    boot_seed();
+    snprintf(g_boot.stbox_floppy, sizeof(g_boot.stbox_floppy), "%s", s);
     g_boot_dirty = 1;
     return PS_R_BOXBOOT;
   }
@@ -1381,7 +1449,8 @@ static const char *const g_bootkeys[] = {
   "stram_size", "ttram", "addr32", "stram_cache", "stram_direct",
   "native_hdmi", "psvidel", "vga", "monitor", "ym2149", "dma_sound", "falcon_dsp",
   "ide", "kbd", "network", "network_irq", "rom", "stbox_tos",
-  "stbox_plane", "jit_cache", "cpu_speed"
+  "stbox_plane", "stbox_machine", "stbox_floppy", "stbox_hostfs",
+  "jit_cache", "cpu_speed"
 };
 #define NBOOTKEYS ((int)(sizeof(g_bootkeys) / sizeof(g_bootkeys[0])))
 

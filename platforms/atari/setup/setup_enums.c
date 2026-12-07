@@ -38,6 +38,11 @@ static const char *cache[]   = { "2048", "4096", "8192", "16384" };
 static const char *ttram[]   = { "disabled", "32M", "64M", "128M", "256M" };
 /* CONFITEM_STBOX_MACHINE */
 static const char *stbox[]   = { "st", "ste" };
+/* CONFITEM_STBOX_HOSTFS: the machine's hostfs drives in the box */
+static const char *boxfs[]   = { "off", "ro", "rw" };
+static const char *boxfs_l[] = { "off - the box has floppy A: only",
+                                 "ro - the hostfs drives, read-only",
+                                 "rw - the hostfs drives, as their lines say" };
 /* engine: what runs the build - this emulator, or stboxmetal (the box
  * ST in the Pi driving the real Shifter/YM/IKBD, stbox_metal.c) */
 static const char *engine[]   = { "emulator", "metal" };
@@ -131,6 +136,7 @@ static const struct table tables[] = {
     T("cpu", cpu), T("machine", machine), T("shifter", shifter),
     TL("blitter", blitter, blitter_l), T("monitor", monitor), T("vga", vga),
     T("jit_cache", cache), T("ttram", ttram), T("stbox_machine", stbox),
+    TL("stbox_hostfs", boxfs, boxfs_l),
     T("audio_frames", frames),
     TL("engine", engine, engine_l),
     TL("fvdi_scale", fvdiscale, fvdiscale_l),
@@ -159,6 +165,8 @@ static const struct { const char *key, *dflt; } known[] = {
     { "monitor",      "auto"     },
     { "shifter",      "st"       },
     { "stbox_tos",    ""         },
+    { "stbox_floppy", ""         },
+    { "stbox_hostfs", "off"      },
     { "stram_cache",  "disabled" },
     { "stram_direct", "disabled" },
     { "mouse_thresh", "0"        },
@@ -217,6 +225,8 @@ static const struct { const char *key; int env; } env_of[] = {
     /* the ST Box - a sandboxed ST in a GEM window under APJ-OS */
     { "stbox_tos",      SE_APJ },
     { "stbox_machine",  SE_APJ },
+    { "stbox_floppy",   SE_APJ },
+    { "stbox_hostfs",   SE_APJ },
     { "stbox_plane",    SE_APJ },
     { "stbox_slice_cyc",SE_APJ },
     { "stbox_telemetry",SE_APJ },
@@ -300,6 +310,8 @@ static const struct { const char *key; int tab; int kind; const char *tick; } ca
     { "rom",            SE_TAB_MACHINE, SE_K_TEXT,   ""        },
     { "stbox_tos",      SE_TAB_MACHINE, SE_K_TEXT,   ""        },
     { "stbox_machine",  SE_TAB_MACHINE, SE_K_LIST,   "ste"     },
+    { "stbox_floppy",   SE_TAB_MACHINE, SE_K_TEXT,   ""        },
+    { "stbox_hostfs",   SE_TAB_MACHINE, SE_K_LIST,   "rw"      },
     { "cpu_compatible", SE_TAB_MACHINE, SE_K_SWITCH, "enabled" },
     { "cpu_speed",      SE_TAB_MACHINE, SE_K_LIST,   "8mhz"    },
     /* Video */

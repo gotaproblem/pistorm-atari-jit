@@ -166,6 +166,18 @@ static int render_boot_key(const char *key, const struct emulator_config *c,
     return 1;
   }
   if (!strcmp(key, "stbox_plane")) { snprintf(out, n, "stbox_plane %d", c->stbox_plane); return 1; }
+  if (!strcmp(key, "stbox_machine")) { snprintf(out, n, "stbox_machine %s", c->stbox_ste ? "ste" : "st"); return 1; }
+  if (!strcmp(key, "stbox_floppy")) {
+    if (!c->stbox_floppy[0])
+      return 0;
+    snprintf(out, n, "stbox_floppy %s", c->stbox_floppy);
+    return 1;
+  }
+  if (!strcmp(key, "stbox_hostfs")) {
+    snprintf(out, n, "stbox_hostfs %s",
+             c->stbox_hostfs == 2 ? "rw" : c->stbox_hostfs == 1 ? "ro" : "off");
+    return 1;
+  }
   if (!strcmp(key, "jit_cache")) {
     if (!c->jit_cache_set)
       return 0;

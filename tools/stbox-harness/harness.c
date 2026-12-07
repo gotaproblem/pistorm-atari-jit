@@ -272,6 +272,8 @@ int main(int argc, char **argv)
     const char *dump = NULL;     /* --dump PREFIX: PREFIX.ppm + PREFIX.rows at the end */
     const char *dumpat = NULL;   /* --dumpat 2,5,10: also PREFIX-<sec>.* at those seconds */
     const char *hostfs = NULL;   /* --hostfs DIR: drive S: for PSHOSTFS.PRG (stbox_nf.c) */
+    int nf_async = 0;            /* --async: HOSTDOS calls on the worker, as the emulator */
+    const char *peek = NULL;     /* --peek ADDR:N: N longs of box RAM printed at the end */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--tos") && i + 1 < argc) tos = argv[++i];
         else if (!strcmp(argv[i], "--disk") && i + 1 < argc) disk = argv[++i];
@@ -285,6 +287,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_open(argv[++i]);
         else if (!strcmp(argv[i], "--racsi")) stbox_racsi = &ra_ops;
         else if (!strcmp(argv[i], "--hostfs") && i + 1 < argc) hostfs = argv[++i];
+        else if (!strcmp(argv[i], "--async")) nf_async = 1;
+        else if (!strcmp(argv[i], "--peek") && i + 1 < argc) peek = argv[++i];
         else { fprintf(stderr, "bad arg %s\n", argv[i]); return 2; }
     }
     if (!tos) { fprintf(stderr, "need --tos\n"); return 2; }
@@ -303,6 +307,7 @@ int main(int argc, char **argv)
     if (hostfs) {                /* before the core starts: it installs the hook */
         stbox_nf_drive_t d = { 'S', 0, "" };
         snprintf(d.path, sizeof d.path, "%s", hostfs);
+        stbox_nf_async(nf_async);
         stbox_nf_hostfs_init(&d, 1, getenv("PISTORM_HOSTFS_DEBUG") != NULL);
     }
     stbox_core_set_machine(ste);
@@ -521,6 +526,17 @@ int main(int argc, char **argv)
             i = j;
         }
         printf("  %u sectors total\n", nfdc);
+    }
+    if (peek) {
+        unsigned a = 0, n = 1;
+        sscanf(peek, "%x:%u", &a, &n);
+        printf("PEEK");
+        for (unsigned k = 0; k < n; k++) {
+            uint8_t b[4];
+            stbox_dma_from_ram(a + 4 * k, b, 4);
+            printf(" %08X", (unsigned)((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]));
+        }
+        printf("\n");
     }
     wav_close();
     if (dump) dump_frame(dump);
