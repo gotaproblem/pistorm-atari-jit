@@ -73,6 +73,7 @@ typedef enum {
   CONFITEM_STBOX_PLANE,
   CONFITEM_STBOX_FLOPPY,
   CONFITEM_STBOX_HOSTFS,
+  CONFITEM_STBOX_CPU_SPEED,
   CONFITEM_STRAM_SIZE,
   CONFITEM_FALCON_STRAM,
 } config_item;
@@ -144,6 +145,7 @@ static const config_switch_def config_switches[] = {
   { "stbox_plane", CONFITEM_STBOX_PLANE },
   { "stbox_floppy", CONFITEM_STBOX_FLOPPY },
   { "stbox_hostfs", CONFITEM_STBOX_HOSTFS },
+  { "stbox_cpu_speed", CONFITEM_STBOX_CPU_SPEED },
   { "stram_size", CONFITEM_STRAM_SIZE },
   { "falcon_stram", CONFITEM_FALCON_STRAM },
 };
@@ -303,6 +305,11 @@ const char *emulator_config_stbox_floppy(void)
 int emulator_config_stbox_hostfs(void)
 {
   return current_config ? current_config->stbox_hostfs : 0;
+}
+
+int emulator_config_stbox_16mhz(void)
+{
+  return (current_config && current_config->stbox_16mhz) ? 1 : 0;
 }
 
 /* The box mirrors the machine's own `hostfs X path [ro]` lines rather than
@@ -1589,6 +1596,24 @@ struct emulator_config *load_config_file_section(char *filename,
             printf ("[CFG] stbox_hostfs: unknown value '%s' - expected off/ro/rw\n", arg);
           printf ("[CFG] STBOX hostfs %s\n",
                   cfg->stbox_hostfs == 2 ? "rw" : cfg->stbox_hostfs ? "ro" : "off");
+        }
+        break;
+
+      case CONFITEM_STBOX_CPU_SPEED:
+        {
+          /* the box's 68000: 8mhz (a real ST) or 16mhz - the emulator's
+           * cpu_speed for the box; its bus, video and timers stay at 8 */
+          char arg[16];
+          int p = 0;
+          memset(arg, 0, sizeof(arg));
+          get_next_string(parse_line + str_pos, arg, &p, ' ');
+          if (!strcasecmp(arg, "16mhz") || !strcmp(arg, "16"))
+            cfg->stbox_16mhz = 1;
+          else if (!strcasecmp(arg, "8mhz") || !strcmp(arg, "8") || !arg[0])
+            cfg->stbox_16mhz = 0;
+          else
+            printf ("[CFG] stbox_cpu_speed: unknown value '%s' - expected 8mhz/16mhz\n", arg);
+          printf ("[CFG] STBOX CPU %s\n", cfg->stbox_16mhz ? "16 MHz" : "8 MHz");
         }
         break;
 

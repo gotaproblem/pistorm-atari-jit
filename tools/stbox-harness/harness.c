@@ -272,6 +272,7 @@ int main(int argc, char **argv)
     const char *dump = NULL;     /* --dump PREFIX: PREFIX.ppm + PREFIX.rows at the end */
     const char *dumpat = NULL;   /* --dumpat 2,5,10: also PREFIX-<sec>.* at those seconds */
     const char *hostfs = NULL;   /* --hostfs DIR: drive S: for PSHOSTFS.PRG (stbox_nf.c) */
+    int mhz16 = 0;               /* --16mhz: the 68000 at 16 MHz (stbox_cpu_speed) */
     int nf_async = 0;            /* --async: HOSTDOS calls on the worker, as the emulator */
     const char *peek = NULL;     /* --peek ADDR:N: N longs of box RAM printed at the end */
     for (int i = 1; i < argc; i++) {
@@ -288,6 +289,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--racsi")) stbox_racsi = &ra_ops;
         else if (!strcmp(argv[i], "--hostfs") && i + 1 < argc) hostfs = argv[++i];
         else if (!strcmp(argv[i], "--async")) nf_async = 1;
+        else if (!strcmp(argv[i], "--16mhz")) mhz16 = 1;
         else if (!strcmp(argv[i], "--peek") && i + 1 < argc) peek = argv[++i];
         else { fprintf(stderr, "bad arg %s\n", argv[i]); return 2; }
     }
@@ -311,6 +313,7 @@ int main(int argc, char **argv)
         stbox_nf_hostfs_init(&d, 1, getenv("PISTORM_HOSTFS_DEBUG") != NULL);
     }
     stbox_core_set_machine(ste);
+    stbox_core_set_cpu_16mhz(mhz16);
     if (stbox_core_setup(ram, ram_size, rom, (uint32_t)rsz)) {
         fprintf(stderr, "core setup failed\n"); return 2;
     }

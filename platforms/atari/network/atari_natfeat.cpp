@@ -5545,6 +5545,8 @@ static uae_u32 nf_call_mp3(uae_u32 subid, uaecptr params)
 #include "../stbox/stbox.h"
 extern "C" int emulator_config_stbox_ste(void);   /* cfg 'stbox_machine ste' */
 extern "C" int psctrl_box_stbox_ste(int *ste);     /* PSCTRL's Box machine */
+extern "C" int psctrl_box_stbox_16mhz(int *on);    /* PSCTRL's Box CPU speed */
+extern "C" int emulator_config_stbox_16mhz(void);  /* cfg 'stbox_cpu_speed' */
 
 /* STBOX's mapper: the shared GEMDOS->host translation (which handles the
  * U:\ unified-drive rewrite), plus a literal-host-path passthrough, and a
@@ -5584,6 +5586,10 @@ static uae_u32 nf_call_stbox(uae_u32 subid, uaecptr params)
         else if (!psctrl_box_stbox_ste(&ste))     /* this session's choice */
           ste = emulator_config_stbox_ste();
         cfg.machine_ste = ste ? 1 : 0;
+        int mhz16 = 0;
+        if (!psctrl_box_stbox_16mhz(&mhz16))       /* this session's choice */
+          mhz16 = emulator_config_stbox_16mhz();
+        cfg.cpu_16mhz = mhz16 ? 1 : 0;
       }
       if (pathp) {
         nf_read_string(pathp, gem, sizeof(gem));

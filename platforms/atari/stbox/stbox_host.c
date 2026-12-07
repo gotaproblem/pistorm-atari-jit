@@ -1064,6 +1064,9 @@ int stbox_start(const stbox_cfg_t *cfg)
 
     box_hostfs_setup();                          /* before core setup: the hook */
     stbox_core_set_machine(g_cfg.machine_ste);   /* before the first reset */
+    stbox_core_set_cpu_16mhz(g_cfg.cpu_16mhz);   /* before arm             */
+    if (g_cfg.cpu_16mhz)
+        fprintf(stderr, "[STBOX] 68000 at 16 MHz (bus, video, timers at 8)\n");
     if (stbox_core_setup(g_ram, ram_size, rom, (uint32_t)rsz)) {
         fprintf(stderr, "[STBOX] core setup failed (rom %zu bytes)\n", rsz);
         free(g_ram); g_ram = NULL;

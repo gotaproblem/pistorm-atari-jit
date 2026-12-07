@@ -173,6 +173,10 @@ static int render_boot_key(const char *key, const struct emulator_config *c,
     snprintf(out, n, "stbox_floppy %s", c->stbox_floppy);
     return 1;
   }
+  if (!strcmp(key, "stbox_cpu_speed")) {
+    snprintf(out, n, "stbox_cpu_speed %s", c->stbox_16mhz ? "16mhz" : "8mhz");
+    return 1;
+  }
   if (!strcmp(key, "stbox_hostfs")) {
     snprintf(out, n, "stbox_hostfs %s",
              c->stbox_hostfs == 2 ? "rw" : c->stbox_hostfs == 1 ? "ro" : "off");

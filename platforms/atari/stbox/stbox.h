@@ -39,6 +39,8 @@ typedef struct {
     uint8_t  machine_ste;     /* 0 = plain ST, 1 = STE (blitter, DMA
                                  sound, STE shifter, joypad ports)      */
     uint8_t  accuracy;        /* 0 = frame tier (v1), 1 = scanline      */
+    uint8_t  cpu_16mhz;       /* 0 = 8 MHz 68000, 1 = 16 MHz (the rest
+                                 of the box stays at ST bus time)       */
 } stbox_cfg_t;
 
 /* ------------------------------------------------------------------ */
@@ -203,6 +205,7 @@ extern volatile int stbox_core_armed_flag;
 int  stbox_core_setup(uint8_t *ram, uint32_t ram_size,
                       const uint8_t *rom, uint32_t rom_size);
 void stbox_core_set_machine(int ste);     /* before setup/reset             */
+void stbox_core_set_cpu_16mhz(int on);    /* 68000 at 16 MHz, bus at 8: before arm */
 void stbox_core_set_blitter(int on);      /* after set_machine: Mega ST etc */
 void stbox_core_set_dmasnd(int on);       /* 0: the STE without DMA sound   */
 

@@ -211,6 +211,7 @@ static void ram_recfg(void)
  * 4 MB with plain wrapping and put its screen at $3F8000). The STE's MMU
  * just masks. Hatari's STMemory_MMU_Translate_Addr_STF / _STE. */
 static int g_ste;                  /* STE tier, below */
+static int g_cpu_shift;            /* 0 = 8 MHz CPU, 1 = 16 MHz (below)  */
 static inline uint32_t bank_xlat(uint32_t a, uint32_t phys, uint32_t logical)
 {
     if (phys == logical) return a & (phys - 1);
@@ -305,6 +306,16 @@ volatile int stbox_dma_lmc_master = 40, stbox_dma_lmc_left = 20,
              stbox_dma_lmc_right = 20;
 
 void stbox_core_set_machine(int ste) { g_ste = ste ? 1 : 0; g_blit = g_ste; }
+
+/* The box's CPU clock: 8 MHz (a real ST) or 16 MHz (as the emulator's
+ * `cpu_speed 16mhz`: the 68000 runs twice the cycles, everything else -
+ * the beam, MFP, YM, DMA, FDC, ACIA - keeps the ST's 8 MHz bus time).
+ * Musashi counts CPU clocks; the box's clock is bus cycles; g_cpu_shift
+ * converts, g_cpu_rem carries the odd CPU clock between slices. Set before
+ * the box arms (stbox_start); stboxmetal leaves it at 8 MHz. */
+static int      g_cpu_rem;                 /* CPU clocks not yet a bus
+                                              cycle (16 MHz: 0 or 1)     */
+void stbox_core_set_cpu_16mhz(int on) { g_cpu_shift = on ? 1 : 0; g_cpu_rem = 0; }
 void stbox_core_set_blitter(int on)  { g_blit = on ? 1 : 0; }
 void stbox_core_set_dmasnd(int on)   { if (!on) g_ste_nodma = 1; }
 
@@ -360,7 +371,7 @@ static void psg_snoop(uint8_t reg, uint8_t val)
     extern uint64_t stbox_old_psg_now; t = stbox_old_psg_now;
 #endif
     if (!STBOX_OLD_PSG_ON && g_psg_in_exec) {
-        const int c = m68k_cycles_to_instr_end();
+        const int c = m68k_cycles_to_instr_end() >> g_cpu_shift;
         if (c > 0) t += ((uint64_t)c * g_tpc_fp) >> 32;
     }
     if (t < g_psg_last) t = g_psg_last;
@@ -958,7 +969,8 @@ static int stbox_int_ack(int level)
                  * B's event to the handler's first instruction is 60 when
                  * an instruction ends 4 cycles after it (Hatari, Beast
                  * II's sky); later when the one in progress runs longer */
-                if (g_in_exec_irq) m68k_use_cycles(MFP_IACK_XTRA);
+                if (g_in_exec_irq)                 /* bus time: x2 at 16 MHz */
+                    m68k_use_cycles(MFP_IACK_XTRA << g_cpu_shift);
                 return (mfp.vr & 0xF0) + ch;
             }
         }
@@ -1340,7 +1352,7 @@ static inline int ins_write_cyc(void)
         c += 4 * (int)(g_ins_wr + 1);           /* MOVEM regs -> <ea> */
     else if (g_w32_first)
         c -= 4;            /* a long's first word: the bus cycle before */
-    return c;
+    return c >> g_cpu_shift;          /* CPU clocks -> bus cycles       */
 }
 
 static inline uint32_t beam_now(void)
@@ -2040,7 +2052,7 @@ static void     hw_write(uint32_t a, uint32_t v, int size);
 static uint16_t mw_data_read(void);           /* STE microwire, below */
 static uint16_t mw_mask_read(void);
 
-static inline void mfp_wait(void) { if (g_in_exec) m68k_use_cycles(MFP_WAIT); }
+static inline void mfp_wait(void) { if (g_in_exec) m68k_use_cycles(MFP_WAIT << g_cpu_shift); }
 static uint8_t mfp_read(uint32_t a)
 {
     switch (a & 0x3F) {
@@ -3226,18 +3238,23 @@ void stbox_slice(uint64_t now)
             }
             g_in_exec = g_in_exec_irq = g_psg_in_exec = 1;
             g_hook_last = 0;
-            int cpu = m68k_execute((int)budget);
+            /* budget is bus cycles; at 16 MHz the CPU gets two clocks
+             * for each (g_cpu_shift) */
+            int cpu = m68k_execute((int)(budget << g_cpu_shift));
             g_in_exec = g_in_exec_irq = g_psg_in_exec = 0;
-            if (cpu <= 0) cpu = (int)budget;
+            if (cpu <= 0) cpu = (int)(budget << g_cpu_shift);
             else if (g_wait4 > 0)
                 cpu += (g_hook_last - cpu) & 3;   /* the last one's pad */
-            if (cpu > SLICE_CYC * 2) g_stat_overrun++;
-            ran += cpu;
+            if ((cpu >> g_cpu_shift) > SLICE_CYC * 2) g_stat_overrun++;
+            cpu += g_cpu_rem;
+            g_cpu_rem = cpu & ((1 << g_cpu_shift) - 1);
+            ran += cpu >> g_cpu_shift;
         }
     blitted:
         g_cyc_debt_fp -= (int64_t)ran << 32;
         g_total_cyc += (uint32_t)ran;
-        g_stat_cyc += (uint32_t)ran;
+        g_stat_cyc += (uint32_t)ran << g_cpu_shift;  /* CPU clocks/s:
+                                               the box's MHz as it runs */
 
         if (dbg_on()) {
             uint32_t pc = (uint32_t)m68k_get_reg(NULL, M68K_REG_PC);

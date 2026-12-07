@@ -128,6 +128,15 @@ extern "C" int psctrl_box_stbox_hostfs(int *mode)
   return 1;
 }
 
+/* 1 = 16 MHz / 0 = 8 MHz into *on, and 1; 0 if PSCTRL has not been used */
+extern "C" int psctrl_box_stbox_16mhz(int *on)
+{
+  if (!g_boot_ready || !on)
+    return 0;
+  *on = g_boot.stbox_16mhz ? 1 : 0;
+  return 1;
+}
+
 /* 1 STE / 0 ST into *ste, and 1; 0 if PSCTRL has not been used */
 extern "C" int psctrl_box_stbox_ste(int *ste)
 {
@@ -593,6 +602,14 @@ static int bs_stbox_ste(const struct ps_item *it, int v)
   boot_seed(); g_boot.stbox_ste = v ? true : false; g_boot_dirty = 1;
   return PS_R_BOXBOOT;
 }
+static int bg_stbox_16mhz(const struct ps_item *it)
+{ (void)it; boot_seed(); return g_boot.stbox_16mhz ? 1 : 0; }
+static int bs_stbox_16mhz(const struct ps_item *it, int v)
+{
+  if (v < it->min || v > it->max) return PS_R_REJECT;
+  boot_seed(); g_boot.stbox_16mhz = v; g_boot_dirty = 1;
+  return PS_R_BOXBOOT;
+}
 static int bg_stbox_hostfs(const struct ps_item *it)
 { (void)it; boot_seed(); return g_boot.stbox_hostfs; }
 static int bs_stbox_hostfs(const struct ps_item *it, int v)
@@ -614,6 +631,7 @@ static const char L_cpu[]      = "68000\0" "68010\0" "68020\0" "68030\0" "68040\
 static const char L_blitter[]  = "off\0real chip\0emulated\0";
 static const char L_shifter[]  = "st\0ste\0";
 static const char L_boxfs[]    = "off\0ro\0rw\0";
+static const char L_boxmhz[]   = "8mhz\0" "16mhz\0";
 static const char L_monitor[]  = "auto\0mono\0colour\0";
 static const char L_stram[]    = "flat 4M\0" "512K\0" "1M\0" "2M\0" "4M\0" "8M\0" "14M\0";
 static const char L_ttram[]    = "off\0" "16M\0" "32M\0" "64M\0" "128M\0" "256M\0";
@@ -790,6 +808,10 @@ ITEM("stbox_tos", "Box TOS image", PS_TAB_STBOX, PS_K_STR, PS_C_BOXBOOT,
      PS_U_NONE, 0, 0, 0, NULL, 0, 0, NULL, jg_zero, NULL, NULL),
 ITEM("stbox_machine", "Box machine", PS_TAB_STBOX, PS_K_ENUM, PS_C_BOXBOOT,
      PS_U_NONE, 0, 1, 1, L_shifter, 2, 0, NULL, bg_stbox_ste, bs_stbox_ste, NULL),
+/* the box's 68000 clock - the emulator's cpu_speed, for the box: at
+ * 16 MHz the CPU runs twice the cycles, the bus/beam/timers stay at 8 */
+ITEM("stbox_cpu_speed", "Box CPU speed", PS_TAB_STBOX, PS_K_ENUM, PS_C_BOXBOOT,
+     PS_U_NONE, 0, 1, 1, L_boxmhz, 2, 0, NULL, bg_stbox_16mhz, bs_stbox_16mhz, NULL),
 /* the disk in A: when the box starts and STBOX.PRG names none: a boot
  * floppy with PSHOSTFS.PRG in AUTO is what gives the box its drives */
 ITEM("stbox_floppy", "Box drive A: image", PS_TAB_STBOX, PS_K_STR, PS_C_BOXBOOT,
@@ -1449,7 +1471,8 @@ static const char *const g_bootkeys[] = {
   "stram_size", "ttram", "addr32", "stram_cache", "stram_direct",
   "native_hdmi", "psvidel", "vga", "monitor", "ym2149", "dma_sound", "falcon_dsp",
   "ide", "kbd", "network", "network_irq", "rom", "stbox_tos",
-  "stbox_plane", "stbox_machine", "stbox_floppy", "stbox_hostfs",
+  "stbox_plane", "stbox_machine", "stbox_cpu_speed", "stbox_floppy",
+  "stbox_hostfs",
   "jit_cache", "cpu_speed"
 };
 #define NBOOTKEYS ((int)(sizeof(g_bootkeys) / sizeof(g_bootkeys[0])))

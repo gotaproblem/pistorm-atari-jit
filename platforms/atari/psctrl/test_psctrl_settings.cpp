@@ -442,7 +442,7 @@ int main(void)
     FILE *f;
     char line[512];
     int saw_comment = 0, saw_unknown = 0, saw_cpu = 0, saw_debug = 0, nmach = 0;
-    int saw_boxfd = 0, saw_boxfs = 0;
+    int saw_boxfd = 0, saw_boxfs = 0, saw_boxmhz = 0;
 
     snprintf(g_cfgpath, sizeof(g_cfgpath), "/tmp/psctrl-test-%d.cfg",
              (int)getpid());
@@ -469,6 +469,7 @@ int main(void)
         if (!strncmp(line, "debug", 5)) saw_debug++;
         if (!strcmp(line, "stbox_floppy /tmp/boot.st\n")) saw_boxfd++;
         if (!strncmp(line, "stbox_hostfs ", 13)) saw_boxfs++;
+        if (!strncmp(line, "stbox_cpu_speed ", 16)) saw_boxmhz++;
       }
       fclose(f);
     }
@@ -479,6 +480,7 @@ int main(void)
     if (!saw_debug)    fail("no debug line was written");
     if (saw_boxfd != 1) fail("stbox_floppy written %d times", saw_boxfd);
     if (saw_boxfs != 1) fail("stbox_hostfs written %d times", saw_boxfs);
+    if (saw_boxmhz != 1) fail("stbox_cpu_speed written %d times", saw_boxmhz);
 
     /* the original is kept */
     {
