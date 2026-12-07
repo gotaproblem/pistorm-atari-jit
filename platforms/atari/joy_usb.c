@@ -29,6 +29,8 @@
 
 #include "joy_usb.h"
 
+extern volatile int pst_dbg_ikbd;          /* psctrl_tunables.c */
+
 bool JOY_USB_enabled = false;
 
 /* Older kernel headers lack the gamepad aliases. */
@@ -599,7 +601,17 @@ uint8_t joy_usb_real_rx_filter(uint8_t v)
      * the Xbox pad's left/right, so the ship would not move, while fire
      * still got through. */
     else if (hdr == 0xFE || hdr == 0xFF)
-        v |= joy_usb_state(hdr & 1);
+    {
+        const uint8_t pad = joy_usb_state(hdr & 1);
+        if (pst_dbg_ikbd)
+        {
+            char d[200];
+            joy_usb_describe((hdr & 1) == 1 ? 0 : 1, d, (int)sizeof d);
+            fprintf(stderr, "[JOY] real $%02X $%02X | pad $%02X -> $%02X  (%s)\n",
+                    hdr, v, pad, (uint8_t)(v | pad), d);
+        }
+        v |= pad;
+    }
     return v;
 }
 
