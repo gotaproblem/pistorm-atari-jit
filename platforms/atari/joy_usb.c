@@ -590,6 +590,16 @@ uint8_t joy_usb_real_rx_filter(uint8_t v)
     idx++;
     if (hdr == 0xFD)                        /* $FD j0 j1: OR our pads in */
         v |= joy_usb_state(idx == 1 ? 0 : 1);
+    /* $FE/$FF event packets from the real IKBD report its own joystick
+     * port, and the guest takes each as the whole state of that port -
+     * so a real report would wipe out a pad direction still held (pads
+     * are only sent on a change). OR the pad in, as for $FD. Field case,
+     * 7 Dec 2026 (Galaxian STE, gal6.log): the real IKBD sent 162 $FF
+     * reports ($00, $01, $F8) and 28 $FE in a ~80 s run; each one cancelled
+     * the Xbox pad's left/right, so the ship would not move, while fire
+     * still got through. */
+    else if (hdr == 0xFE || hdr == 0xFF)
+        v |= joy_usb_state(hdr & 1);
     return v;
 }
 
