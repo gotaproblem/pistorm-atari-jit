@@ -25,6 +25,7 @@
 #include <time.h>
 
 #include "stbox.h"
+#include "stbox_nf.h"
 #include "m68k.h"
 
 volatile int stbox_errand_active;              /* real-FDC bridge: absent */
@@ -256,9 +257,11 @@ static const stbox_racsi_ops_t ra_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq 
 
 /* HARNESS_SYNCLOG=1: each guest write to $FF820A / $FF8260 with the box
  * beam's line and cycle into it (stbox_metal_hw hook) */
+static unsigned long g_ym_writes;    /* HARNESS_SYNCLOG: YM writes the guest made */
 static void hw_log(uint64_t abs, uint32_t a, uint32_t v, int size, unsigned line, int lcyc)
 {
     (void)abs; (void)size;
+    if (a >= 0xFF8800 && a <= 0xFF88FF) { g_ym_writes++; return; }
     if (a == 0xFF820A || a == 0xFF8260)
         printf("HW %u %06X=%02X line %u cyc %d\n", stbox_shared.frame, a, v & 0xFF, line, lcyc);
 }
@@ -270,6 +273,11 @@ int main(int argc, char **argv)
     int ste = 0, secs = 60, ram_kb = 1024, keys = 1, verbose = 0;
     const char *dump = NULL;     /* --dump PREFIX: PREFIX.ppm + PREFIX.rows at the end */
     const char *dumpat = NULL;   /* --dumpat 2,5,10: also PREFIX-<sec>.* at those seconds */
+    const char *hostfs = NULL;   /* --hostfs DIR: drive S: for PSHOSTFS.PRG (stbox_nf.c) */
+    int box_disks = 0;           /* --box-disks: stbox_disks.c, HARNESS_IDE0/1, HARNESS_ACSI0/1 */
+    int mhz16 = 0;               /* --16mhz: the 68000 at 16 MHz (stbox_cpu_speed) */
+    int nf_async = 0;            /* --async: HOSTDOS calls on the worker, as the emulator */
+    const char *peek = NULL;     /* --peek ADDR:N: N longs of box RAM printed at the end */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--tos") && i + 1 < argc) tos = argv[++i];
         else if (!strcmp(argv[i], "--disk") && i + 1 < argc) disk = argv[++i];
@@ -282,6 +290,11 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--dumpat") && i + 1 < argc) dumpat = argv[++i];
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_open(argv[++i]);
         else if (!strcmp(argv[i], "--racsi")) stbox_racsi = &ra_ops;
+        else if (!strcmp(argv[i], "--hostfs") && i + 1 < argc) hostfs = argv[++i];
+        else if (!strcmp(argv[i], "--async")) nf_async = 1;
+        else if (!strcmp(argv[i], "--16mhz")) mhz16 = 1;
+        else if (!strcmp(argv[i], "--box-disks")) box_disks = 1;
+        else if (!strcmp(argv[i], "--peek") && i + 1 < argc) peek = argv[++i];
         else { fprintf(stderr, "bad arg %s\n", argv[i]); return 2; }
     }
     if (!tos) { fprintf(stderr, "need --tos\n"); return 2; }
@@ -297,7 +310,25 @@ int main(int argc, char **argv)
     uint8_t *ram = calloc(1, ram_size + 32768);
     stbox_shared.ram = ram; stbox_shared.ram_size = ram_size;
 
+    if (hostfs) {                /* before the core starts: it installs the hook */
+        stbox_nf_drive_t d = { 'S', 0, "" };
+        snprintf(d.path, sizeof d.path, "%s", hostfs);
+        stbox_nf_async(nf_async);
+        stbox_nf_hostfs_init(&d, 1, getenv("PISTORM_HOSTFS_DEBUG") != NULL);
+    }
     stbox_core_set_machine(ste);
+    stbox_core_set_cpu_16mhz(mhz16);
+    if (box_disks) {
+        extern void stbox_disks_setup(void);
+        stbox_disks_setup();
+        /* HARNESS_IDE0_NEXT: a box reset with a different IDE 0 - the box
+         * copy detaches and attaches afresh (no emulator restart) */
+        const char *nx = getenv("HARNESS_IDE0_NEXT");
+        if (nx && *nx) {
+            setenv("HARNESS_IDE0", nx, 1);
+            stbox_disks_setup();
+        }
+    }
     if (stbox_core_setup(ram, ram_size, rom, (uint32_t)rsz)) {
         fprintf(stderr, "core setup failed\n"); return 2;
     }
@@ -461,15 +492,26 @@ int main(int argc, char **argv)
                    stbox_shared.frame, stbox_shared.video_base, stbox_shared.shift_res,
                    last_change_sec == sec ? " changing" : " static");
 
-        /* HARNESS_KEYS="6:31,9:39,12:F": at second 6 tap scancode $31 ('n'),
-         * at 9 $39 (space), at 12 joystick fire. Replaces the default pokes. */
+        /* HARNESS_KEYS="6:31,9:39,12:F,14:M20/-5/2": at second 6 tap scancode
+         * $31 ('n'), at 9 $39 (space), at 12 joystick fire, at 14 a mouse move
+         * (dx/dy/buttons: 1 right, 2 left). Replaces the default pokes. */
         const char *hk = getenv("HARNESS_KEYS");
         if (hk) {
             char buf[512]; snprintf(buf, sizeof buf, "%s", hk);
             for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
                 unsigned s2 = 0; char what[16] = "";
                 if (sscanf(t, "%u:%15s", &s2, what) == 2 && s2 == sec) {
+                    int mx, my, mb;
                     if (what[0] == 'F' && !what[1]) { stbox_joy_event(1, 0x80); stbox_joy_event(1, 0x00); }
+                    else if (what[0] == 'M' && sscanf(what + 1, "%d/%d/%d", &mx, &my, &mb) == 3)
+                        stbox_mouse_rel(mx, my, mb);       /* "M20/-5/0": move, buttons */
+                    else if (what[0] == 'R' && sscanf(what + 1, "%d/%d/%d", &mx, &my, &mb) == 3) {
+                        /* "R20/-5/0": the same as raw bytes from a real
+                         * IKBD (the emulator's box: kbd_usb.c's divert) */
+                        stbox_ikbd_byte((uint8_t)(0xF8 | (mb & 3)));
+                        stbox_ikbd_byte((uint8_t)mx);
+                        stbox_ikbd_byte((uint8_t)my);
+                    }
                     else { unsigned sc = (unsigned)strtoul(what, NULL, 16);
                            stbox_key_event((uint8_t)sc, 1); stbox_key_event((uint8_t)sc, 0); }
                 }
@@ -514,6 +556,21 @@ int main(int argc, char **argv)
         }
         printf("  %u sectors total\n", nfdc);
     }
+    if (stbox_core_take_reboot_report())
+        printf("GUEST REBOOT at cycle %llu, last pc %06x, %d code sites\n",
+               (unsigned long long)stbox_reboot_info.cycles,
+               stbox_reboot_info.pcs[STBOX_RB_PCS - 1], stbox_reboot_info.ncode);
+    if (peek) {
+        unsigned a = 0, n = 1;
+        sscanf(peek, "%x:%u", &a, &n);
+        printf("PEEK");
+        for (unsigned k = 0; k < n; k++) {
+            uint8_t b[4];
+            stbox_dma_from_ram(a + 4 * k, b, 4);
+            printf(" %08X", (unsigned)((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]));
+        }
+        printf("\n");
+    }
     wav_close();
     if (dump) dump_frame(dump);
 #ifdef STBOX_LINE_LOG
@@ -546,6 +603,14 @@ int main(int argc, char **argv)
             printf("DIS %06X  %s\n", a, d);
             a += len ? len : 2;
         }
+    }
+    if (getenv("HARNESS_RAMDUMP")) {               /* RAM + MFP at the end */
+        FILE *rf = fopen(getenv("HARNESS_RAMDUMP"), "wb");
+        if (rf) { fwrite(stbox_shared.ram, 1, stbox_shared.ram_size, rf); fclose(rf); }
+        printf("YM writes: %lu\n", g_ym_writes);
+        printf("MFP:");
+        for (uint32_t r = 0xFFFA01; r <= 0xFFFA25; r += 2) printf(" %02X", stbox_bus_r8(r));
+        printf("\n");
     }
     printf("VERDICT %-7s %s | %us guest in %.1fs host | bus=%u addr=%u ill=%u priv=%u trace=%u | "
            "screen last changed %us%s | vidbase=%06X res=%u\n",

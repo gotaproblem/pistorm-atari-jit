@@ -105,6 +105,22 @@ static bool     status_valid;        /* status_byte describes a command */
 static uint16_t residual;            /* SCREG readback after commands   */
 
 bool acsi_enabled(void)      { return n_targets > 0; }
+
+/* Close every target, so a different set can be attached. The main
+ * machine never calls it; the ST Box's own copy of this file
+ * (stbox_disks.c) does when its disks change between box starts. */
+void acsi_detach_all(void)
+{
+    tgt_init_once();
+    for (int i = 0; i < ACSI_MAX_TARGETS; i++)
+        if (tgt[i].fd >= 0) {
+            close(tgt[i].fd);
+            memset(&tgt[i], 0, sizeof tgt[i]);
+            tgt[i].fd = -1;
+        }
+    n_targets = 0;
+    acsi_release();
+}
 bool acsi_owns_dma(void)     { return owns; }
 bool acsi_irq_active(void)   { return irq; }
 uint16_t acsi_residual_count(void) { return residual; }

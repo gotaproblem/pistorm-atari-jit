@@ -39,6 +39,11 @@ typedef struct {
     uint8_t  machine_ste;     /* 0 = plain ST, 1 = STE (blitter, DMA
                                  sound, STE shifter, joypad ports)      */
     uint8_t  accuracy;        /* 0 = frame tier (v1), 1 = scanline      */
+    uint8_t  cpu_16mhz;       /* 0 = 8 MHz 68000, 1 = 16 MHz (the rest
+                                 of the box stays at ST bus time)       */
+    uint8_t  machine_explicit;/* STBOX.PRG named st/ste: machine_ste is
+                                 fixed; else PSCTRL / the cfg decide at
+                                 every box start and reset              */
 } stbox_cfg_t;
 
 /* ------------------------------------------------------------------ */
@@ -203,6 +208,7 @@ extern volatile int stbox_core_armed_flag;
 int  stbox_core_setup(uint8_t *ram, uint32_t ram_size,
                       const uint8_t *rom, uint32_t rom_size);
 void stbox_core_set_machine(int ste);     /* before setup/reset             */
+void stbox_core_set_cpu_16mhz(int on);    /* 68000 at 16 MHz, bus at 8: before arm */
 void stbox_core_set_blitter(int on);      /* after set_machine: Mega ST etc */
 void stbox_core_set_dmasnd(int on);       /* 0: the STE without DMA sound   */
 
@@ -244,6 +250,29 @@ typedef struct {
     uint32_t pc, ppc, sr, sp;
 } stbox_halt_info_t;
 extern stbox_halt_info_t stbox_halt_info;
+
+/* A GUEST REBOOT: the box's CPU arrived at the TOS reset entry (the ROM's
+ * reset PC) other than straight after a cold reset - a program or TOS
+ * jumped there (reboot, Ctrl+Alt+Del, a crash handler). Snapshot taken
+ * on core 3 at that instruction, reported once by the render thread:
+ * the road there (PCs, and the bytes at the last ones, since the reboot
+ * will overwrite RAM), the registers, and the DMA-sound and MFP state. */
+#define STBOX_RB_PCS   256
+#define STBOX_RB_CODE  48
+typedef struct {
+    uint64_t cycles;
+    uint32_t pcs[STBOX_RB_PCS];          /* oldest first                 */
+    uint32_t code_pc[STBOX_RB_CODE];     /* the last distinct PCs...     */
+    uint8_t  code[STBOX_RB_CODE][10];    /* ...and their first 10 bytes  */
+    int      ncode;
+    uint32_t d[8], a[8], sr, usp, ssp;
+    uint8_t  dma_ctrl, dma_mode;
+    uint32_t dma_start, dma_end, dma_cur, dma_cur_end;
+    uint8_t  iera, ierb, ipra, iprb, isra, isrb, imra, imrb, vr;
+    uint8_t  tacr, tadr, tamain, gpip, aer;
+} stbox_reboot_info_t;
+extern stbox_reboot_info_t stbox_reboot_info;
+int stbox_core_take_reboot_report(void);  /* 1 once per guest reboot     */
 /* last group-0/illegal/privilege exception taken (2/3 bombs etc.) */
 typedef struct {
     uint32_t vector, ppc, pc, sr, sp, a0, a1, a6, d0;
@@ -380,6 +409,12 @@ extern void (*stbox_metal_line)(uint64_t abs_line, unsigned line, int fstart,
                                 unsigned bytes, uint32_t vcnt);
 /* every complete guest -> IKBD command */
 extern void (*stbox_metal_ikbd)(const uint8_t *cmd, int len);
+/* Illegal-instruction hook, installed at each box start (after m68k_init):
+ * NULL = a plain 68000 (APJ-OS STBOX never sets it). stboxmetal points it
+ * at stbox_nf_illg when the build has `hostfs` drives, so PSHOSTFS.PRG
+ * finds the HOSTDOS NatFeat (stbox_nf.c). 1 = handled, 0 = take the
+ * exception. */
+extern int (*stbox_illg_fn)(int opcode);
 /* RAM written by the guest or the box's DMA: bit per long, word per 256
  * bytes; byte per 16 KB block set when any of its bits is */
 extern uint64_t *stbox_metal_dirty;
@@ -388,7 +423,9 @@ extern volatile uint8_t stbox_metal_any;
 uint64_t stbox_core_total_cyc(void);
 
 /* METAL hard disks: IDE at $F00000 and emulated ACSI on the DMA port.
- * All NULL in the emulator. stbox_disk_irq is the disks' GPIP5 level. */
+ * In the emulator stbox_disks.c sets the IDE/ACSI ones when the box has
+ * disks (stbox_ide0/1, stbox_acsi0/1); stbox_racsi stays NULL there.
+ * stbox_disk_irq is the disks' GPIP5 level. */
 #include <stdbool.h>
 typedef struct {
     bool     (*cmd)(uint8_t v, bool first_byte);

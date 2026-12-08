@@ -75,6 +75,19 @@ extern "C" uint32_t psctrl_getint(uint32_t index)
 }
 
 extern "C" int stbox_running(void) { return 0; }
+extern "C" int stbox_disk_insert_path(const char *p) { (void)p; return 0; }
+extern "C" void stbox_reset(void) {}
+/* one hostfs drive, S: = /tmp, for the file selector's start folder */
+extern "C" int emulator_config_hostfs_drive(int i, const char **path, int *ro)
+{
+  if (i != 'S' - 'A') return 0;
+  if (path) *path = "/tmp";
+  if (ro) *ro = 0;
+  return 1;
+}
+extern "C" const char *emulator_config_fdd_path(void) { return ""; }
+extern "C" const char *emulator_config_rom_path(void) { return ""; }
+extern "C" const char *psctrl_box_stbox_floppy(void);   /* psctrl_settings.cpp */
 extern "C" const char *emulator_config_section(void) { return ""; }   /* config_file.c */
 extern "C" int emulator_gemdos_to_host(const char *gem, char *out, size_t n) { (void)gem; (void)out; (void)n; return 0; }   /* atari_natfeat.cpp */
 extern "C" void ym2149_settings_changed(void) { }
@@ -113,6 +126,8 @@ static char g_cfgpath[512];
 const struct emulator_config *emulator_config_current(void) { return &g_cfg; }
 extern "C" const char *emulator_config_path(void) { return g_cfgpath; }
 int emulator_config_fps(void) { return g_cfg.fps ? g_cfg.fps : 25; }
+static char g_diskpath[64];
+extern "C" const char *emulator_config_disk_path(void) { return g_diskpath; }
 
 /* guest memory: a plain buffer, which is what the NatFeat would write into */
 static unsigned char g_guest[4096];
@@ -418,6 +433,22 @@ int main(void)
       if (!g_pulsed[0])
         fail("inserting a floppy did not pulse the media change");
     }
+    /* the box's start disk: a host path is kept (box class, read back
+     * on GETSTR, rendered on save); a bare name the box could not open
+     * is refused rather than stored */
+    if (!strcmp(r.name, "stbox_floppy")) {
+      snprintf((char *)g_guest + 512, 64, "%s", "BARE.ST");
+      if ((int)psctrl_settings_call(PSCTRL_SETSTR, i, 512, 0, 0) != PS_R_REJECT)
+        fail("stbox_floppy took a bare name");
+      snprintf((char *)g_guest + 512, 64, "%s", "/tmp/boot.st");
+      if ((int)psctrl_settings_call(PSCTRL_SETSTR, i, 512, 0, 0) != PS_R_BOXBOOT)
+        fail("stbox_floppy: a host path was not box class");
+      psctrl_settings_call(PSCTRL_GETSTR, i, 64, 256, 0);
+      if (strcmp((const char *)g_guest + 64, "/tmp/boot.st"))
+        fail("stbox_floppy GETSTR gave '%s'", (const char *)g_guest + 64);
+      if (!psctrl_box_stbox_floppy() || strcmp(psctrl_box_stbox_floppy(), "/tmp/boot.st"))
+        fail("psctrl_box_stbox_floppy() does not see the new disk");
+    }
   }
 
   /* --- the config writer keeps the file --------------------------- */
@@ -425,6 +456,7 @@ int main(void)
     FILE *f;
     char line[512];
     int saw_comment = 0, saw_unknown = 0, saw_cpu = 0, saw_debug = 0, nmach = 0;
+    int saw_boxfd = 0, saw_boxfs = 0, saw_boxmhz = 0;
 
     snprintf(g_cfgpath, sizeof(g_cfgpath), "/tmp/psctrl-test-%d.cfg",
              (int)getpid());
@@ -449,6 +481,9 @@ int main(void)
         if (!strncmp(line, "cpu ", 4)) saw_cpu++;
         if (!strncmp(line, "machine ", 8)) nmach++;
         if (!strncmp(line, "debug", 5)) saw_debug++;
+        if (!strcmp(line, "stbox_floppy /tmp/boot.st\n")) saw_boxfd++;
+        if (!strncmp(line, "stbox_hostfs ", 13)) saw_boxfs++;
+        if (!strncmp(line, "stbox_cpu_speed ", 16)) saw_boxmhz++;
       }
       fclose(f);
     }
@@ -457,6 +492,9 @@ int main(void)
     if (saw_cpu != 1)  fail("cpu appears %d times", saw_cpu);
     if (nmach != 1)    fail("machine appears %d times", nmach);
     if (!saw_debug)    fail("no debug line was written");
+    if (saw_boxfd != 1) fail("stbox_floppy written %d times", saw_boxfd);
+    if (saw_boxfs != 1) fail("stbox_hostfs written %d times", saw_boxfs);
+    if (saw_boxmhz != 1) fail("stbox_cpu_speed written %d times", saw_boxmhz);
 
     /* the original is kept */
     {
@@ -541,7 +579,8 @@ int main(void)
       if (f) fclose(f);
 
       rc = (long)psctrl_settings_call(PSCTRL_SETINT, i, (uint32_t)v, 0, 0);
-      if (rc != PS_R_OK && rc != PS_R_RESTART && rc != PS_R_DEFER) {
+      if (rc != PS_R_OK && rc != PS_R_RESTART && rc != PS_R_DEFER &&
+          rc != PS_R_BOXBOOT) {
         fail("%s: %ld -> %ld refused (%ld)", r.name, r.value, v, rc);
         continue;
       }
@@ -600,6 +639,54 @@ int main(void)
       psctrl_settings_call(PSCTRL_LIST, 1, 3, 2000, 8);
       if (strlen((char *)g_guest + 2000) != 7)
         fail("list: short buffer not cut to 7");
+      snprintf(path, sizeof path, "rm -rf '%s'", dir);
+      if (system(path)) {}
+    }
+  }
+
+  /* the box's hard disks: the GEM file selector picks them (PS_LIST
+   * kind 3 = where it opens, as a GEMDOS path on a hostfs drive); a host
+   * path is stored (box class), a bare name is under disk_path, a name
+   * not there is refused, "" clears */
+  {
+    char dir[] = "/tmp/psdiskXXXXXX";
+    char path[600];
+    long k, row = -1;
+
+    if (!mkdtemp(dir)) { fail("disks: mkdtemp"); }
+    else {
+      snprintf(g_diskpath, sizeof g_diskpath, "%s", dir);
+      snprintf(path, sizeof path, "%s/Apj.img", dir);
+      { FILE *f = fopen(path, "w"); if (f) fclose(f); }
+      for (k = 0; k < (long)psctrl_settings_call(PSCTRL_COUNT, 0, 0, 0, 0); k++) {
+        struct row rr;
+        if (parse((int)k, &rr) && !strcmp(rr.name, "stbox_acsi1")) row = k;
+      }
+      if (row < 0) fail("disks: no stbox_acsi1 row");
+      else {
+        char want[600];
+        /* nothing chosen: opens in disk_path, S:\psdiskXXXXXX\ */
+        memset(g_guest + 1000, 0, 256);
+        if ((long)(int32_t)psctrl_settings_call(PSCTRL_LIST, 3, (uint32_t)row, 1000, 256) <= 0)
+          fail("disks: no start folder");
+        snprintf(want, sizeof want, "S:\\%s\\", dir + 5);
+        if (strcmp((char *)g_guest + 1000, want))
+          fail("disks: start folder '%s', wanted '%s'", (char *)g_guest + 1000, want);
+        snprintf((char *)g_guest + 512, 64, "%s", "Apj.img");
+        if ((int)psctrl_settings_call(PSCTRL_SETSTR, (uint32_t)row, 512, 0, 0) != PS_R_BOXBOOT)
+          fail("disks: an image there was not box class");
+        psctrl_settings_call(PSCTRL_GETSTR, (uint32_t)row, 64, 256, 0);
+        if (strcmp((const char *)g_guest + 64, path))
+          fail("disks: GETSTR gave '%s'", (const char *)g_guest + 64);
+        snprintf((char *)g_guest + 512, 64, "%s", "gone.img");
+        if ((int)psctrl_settings_call(PSCTRL_SETSTR, (uint32_t)row, 512, 0, 0) != PS_R_REJECT)
+          fail("disks: a missing image was taken");
+        snprintf((char *)g_guest + 512, 64, "%s", "");
+        psctrl_settings_call(PSCTRL_SETSTR, (uint32_t)row, 512, 0, 0);
+        psctrl_settings_call(PSCTRL_GETSTR, (uint32_t)row, 64, 256, 0);
+        if (strcmp((const char *)g_guest + 64, "(none)"))
+          fail("disks: an empty pick did not clear");
+      }
       snprintf(path, sizeof path, "rm -rf '%s'", dir);
       if (system(path)) {}
     }

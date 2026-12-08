@@ -10,6 +10,7 @@
 #include <strings.h>
 #include <ctype.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include "config_file.h"
 #include "../platforms/atari/setup/setup_cfg.h"  /* sc_invoking_user() */
 
@@ -71,6 +72,13 @@ typedef enum {
   CONFITEM_STBOX_TOS,
   CONFITEM_STBOX_MACHINE,
   CONFITEM_STBOX_PLANE,
+  CONFITEM_STBOX_FLOPPY,
+  CONFITEM_STBOX_HOSTFS,
+  CONFITEM_STBOX_CPU_SPEED,
+  CONFITEM_STBOX_IDE0,
+  CONFITEM_STBOX_IDE1,
+  CONFITEM_STBOX_ACSI0,
+  CONFITEM_STBOX_ACSI1,
   CONFITEM_STRAM_SIZE,
   CONFITEM_FALCON_STRAM,
 } config_item;
@@ -140,6 +148,13 @@ static const config_switch_def config_switches[] = {
   { "stbox_tos", CONFITEM_STBOX_TOS },
   { "stbox_machine", CONFITEM_STBOX_MACHINE },
   { "stbox_plane", CONFITEM_STBOX_PLANE },
+  { "stbox_floppy", CONFITEM_STBOX_FLOPPY },
+  { "stbox_hostfs", CONFITEM_STBOX_HOSTFS },
+  { "stbox_cpu_speed", CONFITEM_STBOX_CPU_SPEED },
+  { "stbox_ide0", CONFITEM_STBOX_IDE0 },
+  { "stbox_ide1", CONFITEM_STBOX_IDE1 },
+  { "stbox_acsi0", CONFITEM_STBOX_ACSI0 },
+  { "stbox_acsi1", CONFITEM_STBOX_ACSI1 },
   { "stram_size", CONFITEM_STRAM_SIZE },
   { "falcon_stram", CONFITEM_FALCON_STRAM },
 };
@@ -289,6 +304,74 @@ int emulator_config_stbox_plane(void)
 int emulator_config_stbox_ste(void)
 {
   return (current_config && current_config->stbox_ste) ? 1 : 0;
+}
+
+const char *emulator_config_stbox_floppy(void)
+{
+  return current_config ? current_config->stbox_floppy : "";
+}
+
+int emulator_config_stbox_hostfs(void)
+{
+  return current_config ? current_config->stbox_hostfs : 0;
+}
+
+int emulator_config_stbox_16mhz(void)
+{
+  return (current_config && current_config->stbox_16mhz) ? 1 : 0;
+}
+
+const char *emulator_config_stbox_disk(int kind, int n)
+{
+  if (!current_config || n < 0 || n > 1)
+    return "";
+  return kind ? current_config->stbox_acsi[n] : current_config->stbox_ide[n];
+}
+
+/* the main machine's ACSI images as attached at load (the box must never
+ * open one of them: two writers on one FAT is a corrupted disk) */
+static char g_main_acsi[8][512];
+static int  g_main_acsi_n;
+
+static int same_file(const char *a, const char *b)
+{
+  struct stat sa, sb;
+  if (!a || !b || !*a || !*b)
+    return 0;
+  if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+  return !strcmp(a, b);
+}
+
+int emulator_config_image_in_use(const char *path)
+{
+  if (!current_config)
+    return 0;
+  if (current_config->ide)
+    for (int i = 0; i < 8; i++)
+      if (same_file(path, current_config->hdd[i].img_path))
+        return 1;
+  for (int i = 0; i < g_main_acsi_n; i++)
+    if (same_file(path, g_main_acsi[i]))
+      return 1;
+  return 0;
+}
+
+/* The box mirrors the machine's own `hostfs X path [ro]` lines rather than
+ * carrying a second set: the same letters in the box as on the desktop.
+ * stbox_host.c cannot include this header (Musashi's enum collides), hence
+ * a plain accessor. */
+int emulator_config_hostfs_drive(int i, const char **path, int *readonly)
+{
+  if (!current_config || i < 0 || i >= HOSTFS_MAX_DRIVES)
+    return 0;
+  if (!current_config->hostfs[i].enabled || !current_config->hostfs[i].path[0])
+    return 0;
+  if (path)
+    *path = current_config->hostfs[i].path;
+  if (readonly)
+    *readonly = current_config->hostfs[i].readonly ? 1 : 0;
+  return 1;
 }
 
 uint32_t emulator_config_stram_size(void)
@@ -623,6 +706,28 @@ const char *emulator_config_rom_path(void)
   if (!g_rom_path[0])
     return "";
   expand_home(g_rom_path, expanded, sizeof expanded);
+  return expanded;
+}
+
+/* fdd_path, ~ expanded - where PSCTRL's file selector opens for floppies */
+const char *emulator_config_fdd_path(void)
+{
+  static char expanded[512];
+
+  if (!g_fdd_path[0])
+    return "";
+  expand_home(g_fdd_path, expanded, sizeof expanded);
+  return expanded;
+}
+
+/* disk_path, ~ expanded - where PSCTRL's file selector opens for disks */
+const char *emulator_config_disk_path(void)
+{
+  static char expanded[512];
+
+  if (!g_disk_path[0])
+    return "";
+  expand_home(g_disk_path, expanded, sizeof expanded);
   return expanded;
 }
 
@@ -1524,6 +1629,81 @@ struct emulator_config *load_config_file_section(char *filename,
         printf ("[CFG] Falcon ST-RAM %uKB\n", cfg->falcon_stram >> 10);
         break;
 
+      case CONFITEM_STBOX_FLOPPY:
+        /* The disk the box puts in drive A: when it starts, if STBOX.PRG
+         * names none - e.g. a boot floppy with PSHOSTFS.PRG in AUTO. The
+         * whole remainder of the line, a bare name under fdd_path as the
+         * fdd lines resolve it. */
+        while (parse_line[str_pos] == ' ' || parse_line[str_pos] == '\t')
+          str_pos++;
+        resolve_path(g_fdd_path, parse_line + str_pos,
+                     cfg->stbox_floppy, sizeof cfg->stbox_floppy);
+        trim_whitespace(cfg->stbox_floppy);
+        printf ("[CFG] STBOX drive A: %s\n", cfg->stbox_floppy);
+        break;
+
+      case CONFITEM_STBOX_HOSTFS:
+        {
+          /* The machine's hostfs drives in the box too (for PSHOSTFS.PRG
+           * in the box's AUTO folder): off, ro (read-only whatever the
+           * hostfs line says) or rw (as the hostfs line says). */
+          char arg[16];
+          int p = 0;
+          memset(arg, 0, sizeof(arg));
+          get_next_string(parse_line + str_pos, arg, &p, ' ');
+          if (!strcasecmp(arg, "ro") || !strcasecmp(arg, "readonly"))
+            cfg->stbox_hostfs = 1;
+          else if (!strcasecmp(arg, "rw") || !strcasecmp(arg, "readwrite") ||
+                   !strcasecmp(arg, "true") || !strcasecmp(arg, "enabled"))
+            cfg->stbox_hostfs = 2;
+          else if (!strcasecmp(arg, "off") || !strcasecmp(arg, "false") ||
+                   !strcasecmp(arg, "disabled") || !arg[0])
+            cfg->stbox_hostfs = 0;
+          else
+            printf ("[CFG] stbox_hostfs: unknown value '%s' - expected off/ro/rw\n", arg);
+          printf ("[CFG] STBOX hostfs %s\n",
+                  cfg->stbox_hostfs == 2 ? "rw" : cfg->stbox_hostfs ? "ro" : "off");
+        }
+        break;
+
+      case CONFITEM_STBOX_IDE0:
+      case CONFITEM_STBOX_IDE1:
+      case CONFITEM_STBOX_ACSI0:
+      case CONFITEM_STBOX_ACSI1:
+        {
+          /* the box's own hard disks (stbox_disks.c): the IDE master /
+           * slave at $F00000 and ACSI IDs 0/1 on its DMA port. A bare
+           * name is under disk_path, as the hdd/acsi lines resolve it. */
+          const int item = get_config_item_type (cur_cmd);
+          const int ide = (item == CONFITEM_STBOX_IDE0 || item == CONFITEM_STBOX_IDE1);
+          const int n = (item == CONFITEM_STBOX_IDE1 || item == CONFITEM_STBOX_ACSI1);
+          char *dst = ide ? cfg->stbox_ide[n] : cfg->stbox_acsi[n];
+          while (parse_line[str_pos] == ' ' || parse_line[str_pos] == '\t')
+            str_pos++;
+          resolve_path(g_disk_path, parse_line + str_pos, dst, 256);
+          trim_whitespace(dst);
+          printf ("[CFG] STBOX %s %d: %s\n", ide ? "IDE" : "ACSI", n, dst);
+        }
+        break;
+
+      case CONFITEM_STBOX_CPU_SPEED:
+        {
+          /* the box's 68000: 8mhz (a real ST) or 16mhz - the emulator's
+           * cpu_speed for the box; its bus, video and timers stay at 8 */
+          char arg[16];
+          int p = 0;
+          memset(arg, 0, sizeof(arg));
+          get_next_string(parse_line + str_pos, arg, &p, ' ');
+          if (!strcasecmp(arg, "16mhz") || !strcmp(arg, "16"))
+            cfg->stbox_16mhz = 1;
+          else if (!strcasecmp(arg, "8mhz") || !strcmp(arg, "8") || !arg[0])
+            cfg->stbox_16mhz = 0;
+          else
+            printf ("[CFG] stbox_cpu_speed: unknown value '%s' - expected 8mhz/16mhz\n", arg);
+          printf ("[CFG] STBOX CPU %s\n", cfg->stbox_16mhz ? "16 MHz" : "8 MHz");
+        }
+        break;
+
       case CONFITEM_STBOX_PLANE:
         cfg->stbox_plane = get_int(parse_line + str_pos);
         printf ("[CFG] STBOX forced overlay plane %d\n", cfg->stbox_plane);
@@ -1611,8 +1791,11 @@ struct emulator_config *load_config_file_section(char *filename,
 
   if (acsi_n && acsi_enabled == 1) {
     extern int acsi_attach_at (int id, const char *path);
-    for (int i = 0; i < acsi_n; i++)
+    g_main_acsi_n = 0;
+    for (int i = 0; i < acsi_n; i++) {
       acsi_attach_at (acsi_id[i], acsi_img[i]);
+      snprintf (g_main_acsi[g_main_acsi_n++], sizeof g_main_acsi[0], "%s", acsi_img[i]);
+    }
   } else if (acsi_n)
     printf ("[CFG] ACSI: %d image line%s ignored - the section has no `acsi enabled`\n",
             acsi_n, acsi_n == 1 ? "" : "s");

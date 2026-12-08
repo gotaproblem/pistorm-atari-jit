@@ -96,7 +96,9 @@ CFILES += platforms/atari/psctrl/psctrl_tunables.c \
           platforms/atari/stbox/stbox_psg.c \
           platforms/atari/stbox/stbox_realfdc.c \
           platforms/atari/stbox/stbox_blit.c \
-          platforms/atari/stbox/stbox_dmasnd.c
+          platforms/atari/stbox/stbox_dmasnd.c \
+          platforms/atari/stbox/stbox_nf.c \
+          platforms/atari/stbox/stbox_disks.c
 
 # -----------------------------------------------------------------
 # C++ source.
@@ -116,6 +118,7 @@ PISTORM_CPP = emulator.c \
               platforms/atari/et4000/pcem/et4000_engine.c \
               platforms/atari/network/atari_natfeat.cpp \
               platforms/atari/network/hostdos.cpp \
+              platforms/atari/stbox/stbox_hostdos.cpp \
               platforms/atari/psctrl/psctrl.cpp \
               platforms/atari/psctrl/psctrl_settings.cpp \
               platforms/atari/psimg/psimg.cpp \
@@ -378,7 +381,8 @@ HEAVY_OBJS = $(CPU_CPP:.cpp=.o) $(JIT_CPP:.cpp=.o)
 $(HEAVY_OBJS): OPT := $(HEAVY_OPT)
 
 DELETEFILES = $(COBJS) $(CPPOBJS) $(COBJS:%.o=%.d) $(CPPOBJS:%.o=%.d) \
-              $(TARGET) ataritest setupvtest stl stl-host .ffmpeg-choice
+              $(TARGET) ataritest setupvtest stl stl-host .ffmpeg-choice \
+              platforms/atari/stbox/stbox_diskcopy.o
 
 # -----------------------------------------------------------------
 # Rules
@@ -405,8 +409,26 @@ $(AV_STAMP): FORCE
 	   echo '$(AV_PREFIX) | $(AV_RPATH_SHOW)' > $@; \
 	   echo "NOTE: FFmpeg choice changed - the emulator will be relinked"; }
 
-$(TARGET): $(COBJS) $(CPPOBJS) $(AV_STAMP)
-	$(CXX) -o $@ $(COBJS) $(CPPOBJS) $(CXXFLAGS) -lpthread -lm -ldl -l:libdrm.a $(SLIRP_LIBS) -lz $(SDL3_LIBS) -lmpg123 -ljpeg $(PDF_LIBS) $(AV_LIBS)
+# The ST Box's own copy of the disk code (stbox_disks.c): the main
+# machine's IDE/ACSI objects linked into one, every global they define
+# - and the fdd_dma_* calls acsi.c makes - renamed stbox_*. A second,
+# independent instance; the sources are not touched.
+STBOX_DISK_SRC_OBJ = platforms/atari/IDE.o platforms/atari/idedriver.o \
+                     platforms/atari/disk_order.o platforms/atari/fdd/acsi.o
+STBOX_DISKCOPY = platforms/atari/stbox/stbox_diskcopy.o
+OBJCOPY ?= objcopy
+NM      ?= nm
+$(STBOX_DISKCOPY): $(STBOX_DISK_SRC_OBJ)
+	$(CC) -r -nostdlib -o $@.tmp $(STBOX_DISK_SRC_OBJ)
+	{ $(NM) -g --defined-only $@.tmp | awk 'NF==3 {print $$3" stbox_"$$3}'; \
+	  for s in fdd_dma_base fdd_dma_base_advance fdd_dma_dir_is_write \
+	           fdd_dma_note_ok fdd_dma_copy_to_ram fdd_dma_copy_from_ram; do \
+	    echo "$$s stbox_$$s"; done; } > $@.syms
+	$(OBJCOPY) --redefine-syms=$@.syms $@.tmp $@
+	rm -f $@.tmp $@.syms
+
+$(TARGET): $(COBJS) $(CPPOBJS) $(AV_STAMP) $(STBOX_DISKCOPY)
+	$(CXX) -o $@ $(COBJS) $(CPPOBJS) $(STBOX_DISKCOPY) $(CXXFLAGS) -lpthread -lm -ldl -l:libdrm.a $(SLIRP_LIBS) -lz $(SDL3_LIBS) -lmpg123 -ljpeg $(PDF_LIBS) $(AV_LIBS)
 	@ldd $@ 2>/dev/null | grep -qE '/usr/lib.*libavcodec' && { \
 	   echo; \
 	   echo "WARNING: this build resolves libavcodec from /usr/lib - the DISTRO"; \
@@ -498,12 +520,15 @@ METAL_CFLAGS = -I. -Iplatforms/atari/setup -Iplatforms/atari -Iplatforms/atari/s
                -Ithird_party/musashi -Ithird_party/musashi/softfloat \
                -DPISTORM_REAL_SDL3 $(SDL3_CFLAGS)
 METAL_OWN = platforms/atari/stbox/stbox_metal.c
-METAL_OBJ = $(METAL_OWN:%.c=obj/metal/%.o) $(patsubst %.c,%.o,$(filter-out $(METAL_OWN),$(METAL_SRC)))
+# HOSTFS: stbox_nf.c and the box's own HOSTDOS engine (stbox_hostdos.cpp),
+# the emulator's objects - C++, so the link is $(CXX)
+METAL_OBJ = $(METAL_OWN:%.c=obj/metal/%.o) $(patsubst %.c,%.o,$(filter-out $(METAL_OWN),$(METAL_SRC))) \
+            platforms/atari/stbox/stbox_nf.o platforms/atari/stbox/stbox_hostdos.o
 obj/metal/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(METAL_CFLAGS) -MMD -MP -c -o $@ $<
 stboxmetal: $(METAL_OBJ)
-	$(CC) $(METAL_OBJ) -o $@ $(CFLAGS) -lm -ldrm $(SDL3_LIBS) -lmpg123 -ldl -lpthread
+	$(CXX) $(METAL_OBJ) -o $@ $(CFLAGS) -lm -ldrm $(SDL3_LIBS) -lmpg123 -ldl -lpthread
 
 # Hybrid STBOX go/no-go: can timed writes hit the real beam to one bus slot?
 # Not part of `all`: stop the emulator first, then sudo ./beamtest.

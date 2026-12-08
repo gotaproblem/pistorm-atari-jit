@@ -93,6 +93,7 @@ void (*stbox_metal_line)(uint64_t abs_line, unsigned line, int fstart,
                          unsigned bytes, uint32_t vcnt);
 void (*stbox_metal_ikbd)(const uint8_t *cmd, int len);
 uint64_t *stbox_metal_dirty;        /* bit per long of RAM written       */
+int (*stbox_illg_fn)(int opcode);   /* NatFeats (stbox_nf.c); NULL = none */
 uint8_t  *stbox_metal_blk;          /* byte per 16 KB block: any bit set */
 volatile uint8_t stbox_metal_any;   /* any bit set since the copier last
                                        found none                        */
@@ -210,6 +211,7 @@ static void ram_recfg(void)
  * 4 MB with plain wrapping and put its screen at $3F8000). The STE's MMU
  * just masks. Hatari's STMemory_MMU_Translate_Addr_STF / _STE. */
 static int g_ste;                  /* STE tier, below */
+static int g_cpu_shift;            /* 0 = 8 MHz CPU, 1 = 16 MHz (below)  */
 static inline uint32_t bank_xlat(uint32_t a, uint32_t phys, uint32_t logical)
 {
     if (phys == logical) return a & (phys - 1);
@@ -304,6 +306,16 @@ volatile int stbox_dma_lmc_master = 40, stbox_dma_lmc_left = 20,
              stbox_dma_lmc_right = 20;
 
 void stbox_core_set_machine(int ste) { g_ste = ste ? 1 : 0; g_blit = g_ste; }
+
+/* The box's CPU clock: 8 MHz (a real ST) or 16 MHz (as the emulator's
+ * `cpu_speed 16mhz`: the 68000 runs twice the cycles, everything else -
+ * the beam, MFP, YM, DMA, FDC, ACIA - keeps the ST's 8 MHz bus time).
+ * Musashi counts CPU clocks; the box's clock is bus cycles; g_cpu_shift
+ * converts, g_cpu_rem carries the odd CPU clock between slices. Set before
+ * the box arms (stbox_start); stboxmetal leaves it at 8 MHz. */
+static int      g_cpu_rem;                 /* CPU clocks not yet a bus
+                                              cycle (16 MHz: 0 or 1)     */
+void stbox_core_set_cpu_16mhz(int on) { g_cpu_shift = on ? 1 : 0; g_cpu_rem = 0; }
 void stbox_core_set_blitter(int on)  { g_blit = on ? 1 : 0; }
 void stbox_core_set_dmasnd(int on)   { if (!on) g_ste_nodma = 1; }
 
@@ -359,7 +371,7 @@ static void psg_snoop(uint8_t reg, uint8_t val)
     extern uint64_t stbox_old_psg_now; t = stbox_old_psg_now;
 #endif
     if (!STBOX_OLD_PSG_ON && g_psg_in_exec) {
-        const int c = m68k_cycles_to_instr_end();
+        const int c = m68k_cycles_to_instr_end() >> g_cpu_shift;
         if (c > 0) t += ((uint64_t)c * g_tpc_fp) >> 32;
     }
     if (t < g_psg_last) t = g_psg_last;
@@ -449,6 +461,16 @@ static struct {
     uint8_t joy_sent[2];      /* last state put on the wire per port    */
     uint8_t joy_rbutton;      /* joystick 1 fire riding as RMB          */
     uint16_t pad_select;      /* STE $FF9202 column select shadow       */
+    /* absolute mouse ($09): the IKBD keeps the position itself and sends
+     * it only when asked ($0D) or on a button the game asked about ($07) */
+    int32_t  abs_x, abs_y, abs_maxx, abs_maxy;
+    int32_t  abs_rx, abs_ry;  /* clicks not yet a whole scale unit      */
+    uint8_t  abs_sx, abs_sy;  /* $0C scale: clicks per unit (0 = 1)     */
+    uint8_t  abs_ybottom;     /* $0F: Y counts up from the bottom       */
+    uint8_t  btn_action;      /* $07 parameter                          */
+    uint8_t  abs_btn;         /* 0000dcba since the last report:
+                                 a right down, b right up, c left down,
+                                 d left up                              */
 } acia;
 #define IKBD_RESET_WINDOW_CYC 502000u   /* 8 MHz cycles (Hatari)     */
 #define STJOY_FIRE 0x80
@@ -957,7 +979,8 @@ static int stbox_int_ack(int level)
                  * B's event to the handler's first instruction is 60 when
                  * an instruction ends 4 cycles after it (Hatari, Beast
                  * II's sky); later when the one in progress runs longer */
-                if (g_in_exec_irq) m68k_use_cycles(MFP_IACK_XTRA);
+                if (g_in_exec_irq)                 /* bus time: x2 at 16 MHz */
+                    m68k_use_cycles(MFP_IACK_XTRA << g_cpu_shift);
                 return (mfp.vr & 0xF0) + ch;
             }
         }
@@ -978,6 +1001,53 @@ static void ikbd_tx(uint8_t b)      /* IKBD -> guest */
     uint8_t nt = (uint8_t)(acia.ft + 1);
     if (nt != acia.fh) { acia.fifo[acia.ft] = b; acia.ft = nt; }
     else g_ikbd_drop++;
+}
+
+/* absolute mouse position report: F7, buttons since the last one, X, Y */
+static void abs_report(void)
+{
+    ikbd_tx(0xF7);
+    ikbd_tx(acia.abs_btn & 0x0F);
+    ikbd_tx((uint8_t)(acia.abs_x >> 8)); ikbd_tx((uint8_t)acia.abs_x);
+    ikbd_tx((uint8_t)(acia.abs_y >> 8)); ikbd_tx((uint8_t)acia.abs_y);
+    acia.abs_btn = 0;
+}
+
+/* a host mouse movement in absolute mode: the IKBD moves its own
+ * position (scale = clicks per unit, clamped 0..max) and sends nothing */
+static void abs_move(int dx, int dy)
+{
+    const int sx = acia.abs_sx ? acia.abs_sx : 1, sy = acia.abs_sy ? acia.abs_sy : 1;
+    acia.abs_rx += dx;
+    acia.abs_ry += acia.abs_ybottom ? -dy : dy;
+    acia.abs_x += acia.abs_rx / sx; acia.abs_rx %= sx;
+    acia.abs_y += acia.abs_ry / sy; acia.abs_ry %= sy;
+    if (acia.abs_x < 0) acia.abs_x = 0;
+    if (acia.abs_x > acia.abs_maxx) acia.abs_x = acia.abs_maxx;
+    if (acia.abs_y < 0) acia.abs_y = 0;
+    if (acia.abs_y > acia.abs_maxy) acia.abs_y = acia.abs_maxy;
+}
+
+/* buttons in absolute mode (bit 0 right, bit 1 left, as in F8): remember
+ * the change for the next report, and act on $07 - as keys ($74 left,
+ * $75 right), or a report on press / release */
+static void abs_buttons(uint8_t now, uint8_t was)
+{
+    static const struct { uint8_t bit, down, up, key; } b[2] = {
+        { 1, 0x01, 0x02, 0x75 },        /* right */
+        { 2, 0x04, 0x08, 0x74 },        /* left  */
+    };
+    for (int i = 0; i < 2; i++) {
+        const int n = (now & b[i].bit) != 0, o = (was & b[i].bit) != 0;
+        if (n == o) continue;
+        if (acia.btn_action & 0x04) {   /* buttons as keys: no report */
+            ikbd_tx(n ? b[i].key : (uint8_t)(b[i].key | 0x80));
+            continue;
+        }
+        acia.abs_btn |= n ? b[i].down : b[i].up;
+        if ((n && (acia.btn_action & 0x01)) || (!n && (acia.btn_action & 0x02)))
+            abs_report();
+    }
 }
 
 /* bytes-of-parameters for guest->IKBD commands we must consume */
@@ -1010,7 +1080,13 @@ static void ikbd_command(void)      /* complete command in acia.cmd */
             if (in_win) acia.mouse_touched = 1;
             joy_resend();
             break;
-        case 0x09: acia.mouse_mode = 1; break;   /* absolute       */
+        case 0x09:                       /* absolute, max X and Y (inclusive) */
+            acia.mouse_mode = 1;
+            acia.abs_maxx = (acia.cmd[1] << 8) | acia.cmd[2];
+            acia.abs_maxy = (acia.cmd[3] << 8) | acia.cmd[4];
+            if (acia.abs_x > acia.abs_maxx) acia.abs_x = acia.abs_maxx;
+            if (acia.abs_y > acia.abs_maxy) acia.abs_y = acia.abs_maxy;
+            break;
         case 0x0A: acia.mouse_mode = 2; break;   /* keycode        */
         case 0x12:                       /* mouse off */
             acia.mouse_mode = 3;
@@ -1051,16 +1127,32 @@ static void ikbd_command(void)      /* complete command in acia.cmd */
                 acia.mouse_touched = acia.both = 0;
                 acia.mouse_off_cmd = acia.joy_off_cmd = 0;
                 acia.joy_sent[0] = acia.joy_sent[1] = 0;
+                acia.abs_x = acia.abs_y = acia.abs_rx = acia.abs_ry = 0;
+                acia.abs_sx = acia.abs_sy = 0; acia.abs_ybottom = 0;
+                acia.btn_action = 0; acia.abs_btn = 0;
                 ikbd_tx(0xF1);           /* version/self-test OK. TODO:
                                             verify $F0 vs $F1 against a
                                             real IKBD before games rely
                                             on it. */
             }
             break;
-        case 0x0D: {                     /* interrogate mouse position */
-            ikbd_tx(0xF7); ikbd_tx(0); ikbd_tx(0); ikbd_tx(0); ikbd_tx(0);
+        case 0x0D:                       /* interrogate mouse position */
+            abs_report();
             break;
-        }
+        case 0x07:                       /* mouse button action */
+            acia.btn_action = acia.cmd[1];
+            break;
+        case 0x0C:                       /* mouse scale */
+            acia.abs_sx = acia.cmd[1]; acia.abs_sy = acia.cmd[2];
+            acia.abs_rx = acia.abs_ry = 0;
+            break;
+        case 0x0E:                       /* load mouse position */
+            acia.abs_x = (acia.cmd[2] << 8) | acia.cmd[3];
+            acia.abs_y = (acia.cmd[4] << 8) | acia.cmd[5];
+            acia.abs_rx = acia.abs_ry = 0;
+            break;
+        case 0x0F: acia.abs_ybottom = 1; break;   /* Y origin at the bottom */
+        case 0x10: acia.abs_ybottom = 0; break;   /* Y origin at the top    */
         case 0x16:                       /* joystick interrogate */
             ikbd_tx(0xFD); ikbd_tx(acia.joy[0]); ikbd_tx(acia.joy[1]);
             break;
@@ -1117,6 +1209,59 @@ static void joy_resend(void)
     joy_emit(0);
 }
 
+/* A host mouse movement, whichever way it came: relative packets when
+ * the guest's IKBD is in relative mode, the IKBD's own position in
+ * absolute mode, nothing in keycode mode or with the mouse off. */
+static void mouse_in(int8_t dx, int8_t dy, uint8_t buttons)
+{
+    const uint8_t was = acia.mouse_buttons;
+    acia.mouse_buttons = buttons & 3;
+    if (acia.mouse_mode == 0) {
+        ikbd_tx(0xF8 | (buttons & 3) | acia.joy_rbutton);
+        ikbd_tx((uint8_t)dx); ikbd_tx((uint8_t)dy);
+    } else if (acia.mouse_mode == 1) {
+        abs_move(dx, dy);
+        abs_buttons(buttons & 3, was);
+    }
+}
+
+/* Raw bytes from the real IKBD (the emulator's box, kbd_usb.c's divert):
+ * the real IKBD stays in relative mode, so its mouse packets are taken
+ * apart and go through mouse_in() - an absolute-mode guest (ProTracker
+ * ST) gets its own position, not relative packets it cannot read. Every
+ * other packet passes through as it came. Packet lengths as a real IKBD
+ * sends them; only the header byte is ever tested. */
+static uint8_t g_rawpkt[8];
+static int     g_rawn, g_rawneed;
+
+static int raw_len(uint8_t v)
+{
+    if (v >= 0xF8 && v <= 0xFB) return 3;      /* relative mouse        */
+    if (v == 0xF6) return 8;                   /* status report         */
+    if (v == 0xF7) return 6;                   /* absolute mouse        */
+    if (v == 0xFC) return 7;                   /* time of day           */
+    if (v == 0xFD) return 3;                   /* joystick report       */
+    if (v == 0xFE || v == 0xFF) return 2;      /* joystick event        */
+    return 1;                                  /* a key                 */
+}
+
+static void raw_in(uint8_t v)
+{
+    if (!g_rawneed) {
+        g_rawneed = raw_len(v);
+        g_rawn = 0;
+    }
+    g_rawpkt[g_rawn++] = v;
+    if (g_rawn < g_rawneed)
+        return;
+    if (g_rawpkt[0] >= 0xF8 && g_rawpkt[0] <= 0xFB)
+        mouse_in((int8_t)g_rawpkt[1], (int8_t)g_rawpkt[2], g_rawpkt[0] & 3);
+    else
+        for (int i = 0; i < g_rawn; i++)
+            ikbd_tx(g_rawpkt[i]);
+    g_rawneed = 0;
+}
+
 /* drain host input ring into the IKBD fifo (core 3 only) */
 static void input_drain(void)
 {
@@ -1128,18 +1273,13 @@ static void input_drain(void)
         if (type == 0) {                          /* key */
             ikbd_tx(a);
         } else if (type == 1) {                   /* mouse relative */
-            acia.mouse_buttons = c & 3;
-            if (acia.mouse_mode == 0) {           /* only when the game
-                                                     wants packets      */
-                ikbd_tx(0xF8 | (c & 3) | acia.joy_rbutton);
-                ikbd_tx(a); ikbd_tx(b);
-            }
+            mouse_in((int8_t)a, (int8_t)b, c);
         } else if (type == 2) {                   /* joystick state */
             acia.joy[a & 1] = b;
             acia.pad[a & 1] = c;
             joy_emit(a & 1);
         } else if (type == 3) {                   /* raw real-IKBD byte  */
-            ikbd_tx(a);
+            raw_in(a);
         }
     }
 }
@@ -1339,7 +1479,7 @@ static inline int ins_write_cyc(void)
         c += 4 * (int)(g_ins_wr + 1);           /* MOVEM regs -> <ea> */
     else if (g_w32_first)
         c -= 4;            /* a long's first word: the bus cycle before */
-    return c;
+    return c >> g_cpu_shift;          /* CPU clocks -> bus cycles       */
 }
 
 static inline uint32_t beam_now(void)
@@ -1873,10 +2013,36 @@ static int wait4_on(void)
     if (g_wait4 < 0) { const char *e = getenv("PISTORM_STBOX_WAIT4"); g_wait4 = !(e && *e == '0'); }
     return g_wait4;
 }
+static int g_berr_nest;              /* inside bus-error processing    */
+
+/* guest-reboot catch (stbox.h): the ROM's reset PC, set by core setup;
+ * g_cold_fresh marks the one legitimate arrival, right after a cold reset */
+static uint32_t g_reset_pc;
+static int      g_cold_fresh;
+static volatile int g_reboot_rep;    /* 2 = taken, not yet reported     */
+stbox_reboot_info_t stbox_reboot_info;
+static void reboot_snapshot(void);
+
 void stbox_pc_hook(unsigned int pc)
 {
+    if (pc == g_reset_pc) {
+        if (g_cold_fresh)
+            g_cold_fresh = 0;
+        else if (!g_reboot_rep)
+            reboot_snapshot();
+    }
     stbox_pc_ring[stbox_pc_ring_idx++ & (STBOX_PC_RING - 1)] = pc;
     g_ins_wr = 0;
+    /* An instruction is starting, so the last bus error's exception
+     * processing (the frame pushes) is over: a fault from here on is a
+     * new one, not a fault within a fault. Musashi leaves
+     * m68k_pulse_bus_error() by longjmp, so stbox_buserr() never gets to
+     * clear this itself; left set until the next slice, a SECOND probe
+     * fault in the same slice - EmuTOS's hardware detection reads $FF8C80
+     * (SCC) and then $FF8E09 (SCU) under its own bus-error handler, which
+     * returns without RTE - was taken for a double bus fault and halted
+     * the box. */
+    g_berr_nest = 0;
     if (g_wait4 > 0) {
         int run = m68k_cycles_run();
         int pad = (g_hook_last - run) & 3;
@@ -1984,7 +2150,6 @@ void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val)
     stbox_accw_n = n + 1;
 }
 
-static int g_berr_nest;              /* inside bus-error processing    */
 static volatile int g_halted;        /* 0 run, 1 halted, 2 unreported  */
 stbox_halt_info_t stbox_halt_info;   /* forensics for the halt report  */
 
@@ -2039,12 +2204,23 @@ static void     hw_write(uint32_t a, uint32_t v, int size);
 static uint16_t mw_data_read(void);           /* STE microwire, below */
 static uint16_t mw_mask_read(void);
 
-static inline void mfp_wait(void) { if (g_in_exec) m68k_use_cycles(MFP_WAIT); }
+static inline void mfp_wait(void) { if (g_in_exec) m68k_use_cycles(MFP_WAIT << g_cpu_shift); }
 static uint8_t mfp_read(uint32_t a)
 {
     switch (a & 0x3F) {
-        case 0x01: if (g_racsi) disk_irq_poll();  /* a real device's IRQ */
-                   return (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
+        case 0x01: {
+                   if (g_racsi) disk_irq_poll();  /* a real device's IRQ */
+                   uint8_t v = (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
+                   /* STE: GPIP7 is the monitor detect XOR "DMA sound
+                    * active". TOS and EmuTOS undo it with $FF8901's play
+                    * bit when they poll for a monitor change in the VBL;
+                    * a constant 1 there while a MOD plays reads as a
+                    * mono monitor, and EmuTOS switches to high res and
+                    * jumps through swv_vec - a reboot (Paula on Play). */
+                   if (g_ste && (dma.ctrl & 1))
+                       v ^= 0x80;
+                   return v;
+                   }
         case 0x03: return mfp.aer;   case 0x05: return mfp.ddr;
         case 0x07: return mfp.iera;  case 0x09: return mfp.ierb;
         case 0x0B: return mfp.ipra;  case 0x0D: return mfp.iprb;
@@ -2317,6 +2493,9 @@ static uint32_t hw_read(uint32_t a, int size)
 
     /* MFP: each access is 4 cycles longer than the 68000's own (Hatari's
      * traced clr.b $fa1b.w = 24, move.b #,$fa1b.w = 20 on an STF) */
+    if (size == 2 && a >= 0xFFFA00 && a <= 0xFFFA3F) {   /* low byte: see hw_write */
+        mfp_wait(); return 0xFF00u | mfp_read(a | 1);
+    }
     if (a >= 0xFFFA01 && a <= 0xFFFA3F) { mfp_wait(); return mfp_read(a); }
 
     /* ACIAs */
@@ -2542,7 +2721,12 @@ static void hw_write(uint32_t a, uint32_t v, int size)
         return;
     }
 
-    /* MFP (wait: see the read side) */
+    /* MFP (wait: see the read side). It sits on the LOW data byte: a
+     * word access at the even address reaches the odd register with the
+     * word's low byte, so move.l #$FF21FF50,$FFFFFA06 sets IERA=$21 and
+     * IERB=$50 (ProTracker ST 2.1 enables Timers A/B/D that way; the box
+     * dropped both halves - no replay, 6 Dec 2026). */
+    if (size == 2 && a >= 0xFFFA00 && a <= 0xFFFA3F) { a |= 1; v &= 0xFF; }
     if (a >= 0xFFFA01 && a <= 0xFFFA3F) { mfp_wait(); mfp_write(a, (uint8_t)v); return; }
 
     /* ACIAs */
@@ -2868,6 +3052,8 @@ int stbox_core_setup(uint8_t *ram, uint32_t ram_size,
     else                            { g_bank_act[0] = 512u<<10;  g_bank_act[1] = 0; }
     memcpy(g_rom, rom, rom_size);
     g_rom_size = rom_size;
+    g_reset_pc = ((uint32_t)rom[4] << 24) | ((uint32_t)rom[5] << 16) |
+                 ((uint32_t)rom[6] << 8) | rom[7];
     /* TOS header: base address at offset 8 */
     g_rom_base = ((uint32_t)rom[8] << 24) | ((uint32_t)rom[9] << 16) |
                  ((uint32_t)rom[10] << 8) | rom[11];
@@ -2884,6 +3070,7 @@ int stbox_core_setup(uint8_t *ram, uint32_t ram_size,
     m68k_init();
     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
     m68k_set_int_ack_callback(stbox_int_ack);
+    m68k_set_illg_instr_callback(stbox_illg_fn);   /* NULL = plain 68000 */
     g_reset_req = 1;
     return 0;
 }
@@ -2943,6 +3130,60 @@ int  stbox_core_armed(void)  { return g_armed; }
 /* returns 1 exactly once per halt event (render thread reports it) */
 int stbox_core_halted(void) { return g_halted != 0; }
 
+int stbox_core_take_reboot_report(void)
+{
+    if (g_reboot_rep == 2) { g_reboot_rep = 1; return 1; }
+    return 0;
+}
+
+/* RAM through the MMU map, or the ROM; anything else reads 0 */
+static uint8_t peek8(uint32_t a)
+{
+    int ok;
+    a &= 0xFFFFFF;
+    if (a >= g_rom_base && a < g_rom_base + g_rom_size)
+        return g_rom[a - g_rom_base];
+    const uint32_t m = ram_map(a, &ok);
+    return ok == 1 ? g_ram[m] : 0;
+}
+
+/* on core 3, once per reboot: a few KB of copying, nothing else */
+static void reboot_snapshot(void)
+{
+    stbox_reboot_info_t *r = &stbox_reboot_info;
+    const unsigned idx = stbox_pc_ring_idx;
+    r->cycles = g_total_cyc;
+    for (int i = 0; i < STBOX_RB_PCS; i++)
+        r->pcs[i] = stbox_pc_ring[(idx - STBOX_RB_PCS + i) & (STBOX_PC_RING - 1)];
+    r->ncode = 0;
+    for (int i = STBOX_RB_PCS - 1; i >= 0 && r->ncode < STBOX_RB_CODE; i--) {
+        const uint32_t p = r->pcs[i];
+        int seen = 0;
+        for (int k = 0; k < r->ncode; k++)
+            if (r->code_pc[k] == p) { seen = 1; break; }
+        if (seen) continue;
+        r->code_pc[r->ncode] = p;
+        for (int b = 0; b < 10; b++)
+            r->code[r->ncode][b] = peek8(p + (uint32_t)b);
+        r->ncode++;
+    }
+    for (int i = 0; i < 8; i++) {
+        r->d[i] = m68k_get_reg(NULL, (m68k_register_t)(M68K_REG_D0 + i));
+        r->a[i] = m68k_get_reg(NULL, (m68k_register_t)(M68K_REG_A0 + i));
+    }
+    r->sr  = m68k_get_reg(NULL, M68K_REG_SR);
+    r->usp = m68k_get_reg(NULL, M68K_REG_USP);
+    r->ssp = m68k_get_reg(NULL, M68K_REG_ISP);
+    r->dma_ctrl = dma.ctrl; r->dma_mode = dma.mode;
+    r->dma_start = dma.start; r->dma_end = dma.end;
+    r->dma_cur = dma.cur; r->dma_cur_end = dma.cur_end;
+    r->iera = mfp.iera; r->ierb = mfp.ierb; r->ipra = mfp.ipra; r->iprb = mfp.iprb;
+    r->isra = mfp.isra; r->isrb = mfp.isrb; r->imra = mfp.imra; r->imrb = mfp.imrb;
+    r->vr = mfp.vr; r->tacr = mfp.tacr; r->tadr = mfp.tadr; r->tamain = mfp.tamain;
+    r->gpip = mfp.gpip; r->aer = mfp.aer;
+    g_reboot_rep = 2;
+}
+
 int stbox_core_take_halt_report(void)
 {
     if (g_halted == 2) { g_halted = 1; return 1; }
@@ -2967,6 +3208,7 @@ static void machine_cold_reset(void)
     mfp.gpip = 0xBF;                  /* GPIP4/5 high (no irq), GPIP7 color…
                                          bit6 low; see mfp_read for GPIP7  */
     memset(&acia, 0, sizeof(acia));
+    g_rawneed = g_rawn = 0;           /* raw IKBD framing starts afresh */
     acia.sr = 0x02;                   /* TDRE */
     acia.joy_event = 1;               /* real IKBD: on at power-up */
     memset(&fdc, 0, sizeof(fdc));
@@ -2990,6 +3232,8 @@ static void machine_cold_reset(void)
     g_halted = 0;
     g_disk_irq_prev = 0;
     g_berr_nest = 0;
+    g_cold_fresh = 1;                  /* the next reset-PC arrival is ours */
+    g_reboot_rep = 0;
     g_hbl_pending = g_vbl_pending = 0;
     g_total_cyc = 0; g_mfp_fp = 0;
     stbox_shared.frame = 0;
@@ -3224,18 +3468,23 @@ void stbox_slice(uint64_t now)
             }
             g_in_exec = g_in_exec_irq = g_psg_in_exec = 1;
             g_hook_last = 0;
-            int cpu = m68k_execute((int)budget);
+            /* budget is bus cycles; at 16 MHz the CPU gets two clocks
+             * for each (g_cpu_shift) */
+            int cpu = m68k_execute((int)(budget << g_cpu_shift));
             g_in_exec = g_in_exec_irq = g_psg_in_exec = 0;
-            if (cpu <= 0) cpu = (int)budget;
+            if (cpu <= 0) cpu = (int)(budget << g_cpu_shift);
             else if (g_wait4 > 0)
                 cpu += (g_hook_last - cpu) & 3;   /* the last one's pad */
-            if (cpu > SLICE_CYC * 2) g_stat_overrun++;
-            ran += cpu;
+            if ((cpu >> g_cpu_shift) > SLICE_CYC * 2) g_stat_overrun++;
+            cpu += g_cpu_rem;
+            g_cpu_rem = cpu & ((1 << g_cpu_shift) - 1);
+            ran += cpu >> g_cpu_shift;
         }
     blitted:
         g_cyc_debt_fp -= (int64_t)ran << 32;
         g_total_cyc += (uint32_t)ran;
-        g_stat_cyc += (uint32_t)ran;
+        g_stat_cyc += (uint32_t)ran << g_cpu_shift;  /* CPU clocks/s:
+                                               the box's MHz as it runs */
 
         if (dbg_on()) {
             uint32_t pc = (uint32_t)m68k_get_reg(NULL, M68K_REG_PC);

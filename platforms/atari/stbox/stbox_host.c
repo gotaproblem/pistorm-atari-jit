@@ -39,6 +39,9 @@
 #include "../et4000/et4000_drm.h"
 #include "../../../third_party/musashi/m68k.h"   /* m68k_disassemble */
 #include "stbox_render.h"
+#include "stbox_nf.h"
+#include "stbox_disks.h"
+#include "platforms/atari/psctrl/psctrl_tunables.h"   /* pst_dbg_hostfs */
 
 /* config_file.h can't be included here: its M68K_CPU_TYPE_* enum (the
  * JIT-side copy) collides with the identical names in Musashi's m68k.h
@@ -51,12 +54,24 @@ extern const char *emulator_config_rom_path(void);    /* "" if unset */
  * see until the emulator restarts. NULL / 0 = PSCTRL has not been used. */
 extern const char *psctrl_box_stbox_tos(void);
 extern int psctrl_box_stbox_plane(int *plane);
+extern const char *psctrl_box_stbox_floppy(void);
+extern int psctrl_box_stbox_hostfs(int *mode);
+/* config_file.c: the box's start disk and hostfs mode, and the machine's
+ * own hostfs lines, which the box mirrors */
+extern const char *emulator_config_stbox_floppy(void);   /* "" if unset */
+extern int emulator_config_stbox_hostfs(void);           /* 0 off 1 ro 2 rw */
+extern int emulator_config_hostfs_drive(int i, const char **path, int *ro);
+extern int emulator_config_stbox_ste(void);
+extern int emulator_config_stbox_16mhz(void);
+extern int psctrl_box_stbox_ste(int *ste);
+extern int psctrl_box_stbox_16mhz(int *on);
 
 /* ------------------------------------------------------------------ */
 /* state                                                              */
 /* ------------------------------------------------------------------ */
 static uint8_t *g_ram;                 /* sandbox ST-RAM (malloc'd)     */
 static uint8_t *g_disk_cur;            /* drive A image buffer we own   */
+static char     g_disk_path_cur[512];  /* ...and the file it came from  */
 static stbox_cfg_t g_cfg;
 static volatile int g_run;             /* render thread keepalive       */
 static pthread_t g_thread;
@@ -555,11 +570,12 @@ static void *render_main(void *arg)
             uint32_t sc[5];
             stbox_core_sched_stats(sc);
             fprintf(stderr, "[STBOX] health: %u frames/5s, %u cps "
-                    "(expect ~250, ~8021248) focus=%d route=%d "
+                    "(expect ~250, ~%u) focus=%d route=%d "
                     "in: key=%u mouse=%u joy=%u raw=%u drop=%u acia_rx=%u\n"
                     "[STBOX]   sched: calls/s=%u slices/s=%u stop:cap=%u debt=%u "
                     "burst~%u ns\n",
                     stbox_shared.frame - last_frame_h, stbox_core_cps(),
+                    g_cfg.cpu_16mhz ? 16042496u : 8021248u, /* CPU clocks/s */
                     g_focus, g_route,
                     in[0], in[1], in[2], in[3], in[4], in[5],
                     sc[0], sc[1], sc[2], sc[3], sc[4]);
@@ -675,6 +691,38 @@ static void *render_main(void *arg)
                     }
                 }
                 seen = n;
+            }
+        }
+        if (stbox_core_take_reboot_report()) {
+            /* the guest jumped to the TOS reset entry: the road there */
+            const stbox_reboot_info_t *r = &stbox_reboot_info;
+            fprintf(stderr, "[STBOX] GUEST REBOOT at guest cycle %llu: the box's "
+                    "CPU went to the TOS reset entry (not after a cold reset)\n",
+                    (unsigned long long)r->cycles);
+            fprintf(stderr, "[STBOX]   d0-7 %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                    r->d[0], r->d[1], r->d[2], r->d[3], r->d[4], r->d[5], r->d[6], r->d[7]);
+            fprintf(stderr, "[STBOX]   a0-7 %08x %08x %08x %08x %08x %08x %08x %08x  "
+                    "sr %04x usp %08x ssp %08x\n",
+                    r->a[0], r->a[1], r->a[2], r->a[3], r->a[4], r->a[5], r->a[6], r->a[7],
+                    r->sr, r->usp, r->ssp);
+            fprintf(stderr, "[STBOX]   DMA sound: ctrl %02x mode %02x frame %06x-%06x "
+                    "in flight %06x-%06x\n", r->dma_ctrl, r->dma_mode,
+                    r->dma_start, r->dma_end, r->dma_cur, r->dma_cur_end);
+            fprintf(stderr, "[STBOX]   MFP: iera %02x ierb %02x ipra %02x iprb %02x "
+                    "isra %02x isrb %02x imra %02x imrb %02x vr %02x | timer A "
+                    "cr %02x dr %02x cnt %02x | gpip %02x aer %02x\n",
+                    r->iera, r->ierb, r->ipra, r->iprb, r->isra, r->isrb,
+                    r->imra, r->imrb, r->vr, r->tacr, r->tadr, r->tamain,
+                    r->gpip, r->aer);
+            fprintf(stderr, "[STBOX]   last %d PCs (oldest first):", STBOX_RB_PCS);
+            for (int i = 0; i < STBOX_RB_PCS; i++)
+                fprintf(stderr, "%s%06x", (i % 16) ? " " : "\n[STBOX]     ", r->pcs[i]);
+            fprintf(stderr, "\n[STBOX]   code at the last distinct PCs (newest first):\n");
+            for (int i = 0; i < r->ncode; i++) {
+                fprintf(stderr, "[STBOX]     %06x:", r->code_pc[i]);
+                for (int b = 0; b < 10; b += 2)
+                    fprintf(stderr, " %02x%02x", r->code[i][b], r->code[i][b + 1]);
+                fprintf(stderr, "\n");
             }
         }
         if (stbox_core_take_halt_report()) {
@@ -949,8 +997,51 @@ int stbox_disk_insert_path(const char *path)
     uint8_t *old = stbox_core_disk_insert(img, size);
     free(old);
     g_disk_cur = img;
+    snprintf(g_disk_path_cur, sizeof g_disk_path_cur, "%s", path);
     fprintf(stderr, "[STBOX] drive A: %s (%u KB)\n", path, size / 1024);
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* HOSTFS in the box                                                  */
+/* ------------------------------------------------------------------ */
+/* The box gets the machine's own hostfs drives - the same letters as on
+ * the desktop - when stbox_hostfs (or PSCTRL's Box hostfs drives) is ro
+ * or rw. PSHOSTFS.PRG in the AUTO folder of the box's boot disk finds
+ * the HOSTDOS NatFeat (stbox_nf.c) and mounts them, as on stboxmetal.
+ * Off installs no hook: every NatFeat opcode is an illegal instruction,
+ * as on a real ST. Must run before stbox_core_setup(), which hands the
+ * hook to Musashi. */
+static void box_hostfs_setup(void)
+{
+    static stbox_nf_drive_t d[26];
+    int mode = 0, n = 0;
+    const char *env = getenv("PISTORM_HOSTFS_DEBUG");
+    const int dbg = pst_dbg_hostfs > 0 || (env && *env && *env != '0');
+
+    if (!psctrl_box_stbox_hostfs(&mode))
+        mode = emulator_config_stbox_hostfs();
+    if (mode) {
+        for (int i = 0; i < 26; i++) {
+            const char *path = NULL;
+            int ro = 0;
+            if (!emulator_config_hostfs_drive(i, &path, &ro))
+                continue;
+            memset(&d[n], 0, sizeof d[n]);
+            d[n].letter = (char)('A' + i);
+            d[n].readonly = (mode == 1) ? 1 : ro;
+            snprintf(d[n].path, sizeof d[n].path, "%s", path);
+            fprintf(stderr, "[STBOX] hostfs %c: %s%s\n", d[n].letter, d[n].path,
+                    d[n].readonly ? " (read-only)" : "");
+            n++;
+        }
+        if (!n)
+            fprintf(stderr, "[STBOX] stbox_hostfs is on but the machine has "
+                            "no hostfs drives to share\n");
+    }
+    stbox_nf_async(1);               /* the box runs in ipl_task: no file
+                                        I/O on core 3 (stbox_nf.c) */
+    stbox_nf_hostfs_init(d, n, dbg);
 }
 
 /* ------------------------------------------------------------------ */
@@ -958,34 +1049,31 @@ int stbox_disk_insert_path(const char *path)
 /* ------------------------------------------------------------------ */
 int stbox_host_init(void) { return 0; }        /* lazy: work is in start */
 
-int stbox_start(const stbox_cfg_t *cfg)
-{
-    if (g_started) return -1;
-    g_cfg = *cfg;
-    g_exc_shown = 0;
-    if (!g_cfg.ram_kb) g_cfg.ram_kb = 4096;
-    uint32_t ram_size = g_cfg.ram_kb * 1024u;
+/* ------------------------------------------------------------------ */
+/* the box's settings, read at every box start AND every box reset     */
+/* ------------------------------------------------------------------ */
+/* Every ST Box setting - TOS, machine, CPU speed, hostfs, hard disks -
+ * is read here when the box starts and again when it is reset (STBOX's
+ * reset, a cold boot into a game, PSCTRL's "Reset the box now"). A
+ * change in PSCTRL needs neither an emulator restart nor a box restart:
+ * the next box reset boots with it. The disk in A: changes at once. */
+static uint8_t g_rom_img[512 * 1024];
 
-    /* ROM, most explicit first:
-     *   1. the path STBOX.PRG passed for THIS launch (a TOS on its
-     *      command line);
-     *   2. the Box TOS chosen in PSCTRL this session (its box-class value,
-     *      which the running config only picks up at the next emulator
-     *      start), else the .cfg's stbox_tos - the user's own choice, and
-     *      the whole point of that field. It only overrode nothing before
-     *      because it sat BELOW the env, so the service's install default
-     *      won every time and the setting looked ignored;
-     *   3. PISTORM_STBOX_TOS - the install default, set in the systemd
-     *      unit, used when the user has chosen nothing.
-     * emulator_config_stbox_tos() is already resolved against rom_path at
-     * load, so a bare "tos104uk.rom" from the picker becomes ~/roms/... */
+/* the TOS image, most explicit first:
+ *   1. the path STBOX.PRG passed for THIS launch (a TOS on its command
+ *      line);
+ *   2. the Box TOS chosen in PSCTRL this session, else the .cfg's
+ *      stbox_tos (already resolved against rom_path at load; a bare name
+ *      from PSCTRL is resolved here);
+ *   3. PISTORM_STBOX_TOS - the install default from the systemd unit.
+ * Read into g_rom_img; its size, or 0 (and said why). */
+static size_t box_rom(const char **used)
+{
     const char *path = g_cfg.tos_path[0] ? g_cfg.tos_path : NULL;
     static char box_tos[512];
     if (!path || !*path) {
         const char *p = psctrl_box_stbox_tos();
         if (p && *p && !strchr(p, '/')) {
-            /* a bare file name from the picker: under rom_path, as the
-             * .cfg loader resolves it */
             const char *rp = emulator_config_rom_path();
             if (rp && *rp) {
                 snprintf(box_tos, sizeof box_tos, "%s/%s", rp, p);
@@ -999,19 +1087,69 @@ int stbox_start(const stbox_cfg_t *cfg)
     if (!path || !*path) {
         fprintf(stderr, "[STBOX] no TOS image (STBOX.PRG path, "
                         "PISTORM_STBOX_TOS, or cfg 'stbox_tos')\n");
-        return -1;
+        return 0;
     }
     FILE *f = fopen(path, "rb");
-    if (!f) { fprintf(stderr, "[STBOX] %s: %s\n", path, strerror(errno)); return -1; }
-    static uint8_t rom[512 * 1024];
-    size_t rsz = fread(rom, 1, sizeof(rom), f);
+    if (!f) { fprintf(stderr, "[STBOX] %s: %s\n", path, strerror(errno)); return 0; }
+    size_t rsz = fread(g_rom_img, 1, sizeof(g_rom_img), f);
     fclose(f);
+    *used = path;
+
+    /* TOS decides what the box is to its software: the _MCH cookie is the
+     * ROM's own probe. A TOS older than 1.06 (1.00-1.04) predates the STE
+     * and reports an ST - and has no cookie jar - whatever chips the box
+     * has. Say which TOS, and say so when the two disagree. */
+    if (rsz >= 4) {
+        const unsigned ver = ((unsigned)g_rom_img[2] << 8) | g_rom_img[3];
+        fprintf(stderr, "[STBOX] TOS %x.%02x (%s)\n", ver >> 8, ver & 0xFF, path);
+        if (g_cfg.machine_ste && ver < 0x0106)
+            fprintf(stderr, "[STBOX] machine STE but TOS %x.%02x knows no STE: the "
+                            "box will look like an ST to its software - use TOS "
+                            "1.06/1.62/2.06 (Box TOS image)\n", ver >> 8, ver & 0xFF);
+    }
+    return rsz;
+}
+
+/* machine and CPU clock: STBOX.PRG's explicit st/ste wins, else PSCTRL
+ * this session, else the .cfg */
+static void box_machine(void)
+{
+    int v = 0;
+    if (!g_cfg.machine_explicit) {
+        if (!psctrl_box_stbox_ste(&v))
+            v = emulator_config_stbox_ste();
+        g_cfg.machine_ste = v ? 1 : 0;
+    }
+    if (!psctrl_box_stbox_16mhz(&v))
+        v = emulator_config_stbox_16mhz();
+    g_cfg.cpu_16mhz = v ? 1 : 0;
+}
+
+int stbox_start(const stbox_cfg_t *cfg)
+{
+    if (g_started) return -1;
+    g_cfg = *cfg;
+    g_exc_shown = 0;
+    if (!g_cfg.ram_kb) g_cfg.ram_kb = 4096;
+    uint32_t ram_size = g_cfg.ram_kb * 1024u;
+
+    box_machine();
+    const char *path = NULL;
+    size_t rsz = box_rom(&path);
+    if (!rsz)
+        return -1;
+    uint8_t *rom = g_rom_img;
 
     /* +32K guard slop: no reader with a racy base can fall off the end */
     g_ram = calloc(1, ram_size + 32768);
     if (!g_ram) return -1;
 
+    box_hostfs_setup();                          /* before core setup: the hook */
+    stbox_disks_setup();                         /* IDE/ACSI: before arm   */
     stbox_core_set_machine(g_cfg.machine_ste);   /* before the first reset */
+    stbox_core_set_cpu_16mhz(g_cfg.cpu_16mhz);   /* before arm             */
+    if (g_cfg.cpu_16mhz)
+        fprintf(stderr, "[STBOX] 68000 at 16 MHz (bus, video, timers at 8)\n");
     if (stbox_core_setup(g_ram, ram_size, rom, (uint32_t)rsz)) {
         fprintf(stderr, "[STBOX] core setup failed (rom %zu bytes)\n", rsz);
         free(g_ram); g_ram = NULL;
@@ -1068,8 +1206,17 @@ int stbox_start(const stbox_cfg_t *cfg)
     stbox_psg_start();
     if (g_cfg.machine_ste)
         stbox_dmasnd_start();
+    /* drive A: the disk STBOX.PRG named, else the box's start disk
+     * (stbox_floppy, or PSCTRL's Box drive A: image this session) */
     if (g_cfg.floppy_a[0])
         stbox_disk_insert_path(g_cfg.floppy_a);
+    else {
+        const char *fd = psctrl_box_stbox_floppy();
+        if (!fd || !*fd)
+            fd = emulator_config_stbox_floppy();
+        if (fd && *fd && stbox_disk_insert_path(fd) != 0)
+            fprintf(stderr, "[STBOX] drive A: %s - cannot load\n", fd);
+    }
     {
         const char *base = strrchr(path, '/');
         fprintf(stderr, "[STBOX] started: %s, %u KB, %s\n",
@@ -1085,6 +1232,7 @@ void stbox_stop(void)
     if (!g_started) return;
     stbox_rfdc_abort();                    /* no new real-FDC errands */
     stbox_core_disarm();
+    stbox_nf_quiesce();                    /* a HOSTDOS call writes g_ram */
     g_run = 0;
     pthread_join(g_thread, NULL);
     for (int i = 0; i < NBUF; i++) buf_free(&g_buf[i]);
@@ -1096,7 +1244,62 @@ void stbox_stop(void)
     fprintf(stderr, "[STBOX] stopped\n");
 }
 
-void stbox_reset(void) { stbox_request_reset(); }
+/* A box reset reads every box setting again (box_rom, box_machine, hostfs,
+ * disks) and cold-boots on them: what was changed in PSCTRL since the box
+ * started applies now, with no emulator or box restart. Runs on the
+ * caller's (host) thread with the engine disarmed: core 3 sees g_armed
+ * clear at its next slice, and one in flight ends well inside 2 ms (the
+ * burst cap is microseconds). The disk in A: goes back in. If the new TOS
+ * cannot be read, the box keeps its old ROM and settings and just resets. */
+void stbox_reset(void)
+{
+    if (!g_started) return;
+    const char *path = NULL;
+    const int was_ste = g_cfg.machine_ste;
+
+    stbox_core_disarm();
+    usleep(2000);
+    stbox_nf_quiesce();                    /* no HOSTDOS call mid-reset */
+
+    box_machine();
+    size_t rsz = box_rom(&path);
+    if (!rsz) {
+        g_cfg.machine_ste = (uint8_t)was_ste;
+        fprintf(stderr, "[STBOX] reset: TOS unreadable - same ROM, same machine\n");
+    } else {
+        box_hostfs_setup();                /* before core setup: the hook */
+        stbox_disks_setup();
+        stbox_core_set_machine(g_cfg.machine_ste);
+        stbox_core_set_cpu_16mhz(g_cfg.cpu_16mhz);
+        if (stbox_core_setup(g_ram, g_cfg.ram_kb * 1024u, g_rom_img, (uint32_t)rsz)) {
+            fprintf(stderr, "[STBOX] reset: core setup failed (rom %zu bytes)\n", rsz);
+            return;                        /* left disarmed: a dead box */
+        }
+        /* core setup dropped the medium: the old buffer is ours again */
+        free(g_disk_cur);
+        g_disk_cur = NULL;
+        if (g_disk_path_cur[0]) {
+            char p[sizeof g_disk_path_cur];
+            snprintf(p, sizeof p, "%s", g_disk_path_cur);
+            stbox_disk_insert_path(p);
+        }
+        if (g_cfg.machine_ste && !was_ste) stbox_dmasnd_start();
+        if (!g_cfg.machine_ste && was_ste) stbox_dmasnd_stop();
+        {
+            const char *base = strrchr(path, '/');
+            fprintf(stderr, "[STBOX] reset: %s, %u KB, %s%s\n",
+                    base ? base + 1 : path, g_cfg.ram_kb,
+                    g_cfg.machine_ste ? "STE" : "ST",
+                    g_cfg.cpu_16mhz ? ", 16 MHz" : "");
+        }
+    }
+    stbox_request_reset();
+    uint64_t now, frq;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
+    if (!frq) frq = 54000000ULL;
+    stbox_core_arm(now, frq);
+}
 
 int stbox_running(void) { return g_started; }
 
