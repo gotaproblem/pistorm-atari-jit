@@ -41,6 +41,9 @@ typedef struct {
     uint8_t  accuracy;        /* 0 = frame tier (v1), 1 = scanline      */
     uint8_t  cpu_16mhz;       /* 0 = 8 MHz 68000, 1 = 16 MHz (the rest
                                  of the box stays at ST bus time)       */
+    uint8_t  machine_explicit;/* STBOX.PRG named st/ste: machine_ste is
+                                 fixed; else PSCTRL / the cfg decide at
+                                 every box start and reset              */
 } stbox_cfg_t;
 
 /* ------------------------------------------------------------------ */

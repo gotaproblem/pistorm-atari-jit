@@ -709,7 +709,18 @@ const char *emulator_config_rom_path(void)
   return expanded;
 }
 
-/* disk_path, ~ expanded - where PSCTRL lists the box's hard-disk images */
+/* fdd_path, ~ expanded - where PSCTRL's file selector opens for floppies */
+const char *emulator_config_fdd_path(void)
+{
+  static char expanded[512];
+
+  if (!g_fdd_path[0])
+    return "";
+  expand_home(g_fdd_path, expanded, sizeof expanded);
+  return expanded;
+}
+
+/* disk_path, ~ expanded - where PSCTRL's file selector opens for disks */
 const char *emulator_config_disk_path(void)
 {
   static char expanded[512];

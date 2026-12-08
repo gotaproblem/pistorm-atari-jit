@@ -181,6 +181,26 @@ uint8_t IDE_intrq_pending ( void )
 }
 
 
+/* Close every image and drop every controller, so InitIDE() can attach a
+ * different set. The main machine never calls it; the ST Box's own copy
+ * of this file (stbox_disks.c) does, when its disks change between box
+ * starts - no emulator restart. */
+void IDE_detach_all ( void )
+{
+  for ( int n = 0; n < 4; n ++ )
+    if ( atariIDE [n] )
+    {
+      ide_free ( atariIDE [n] );
+      atariIDE [n] = NULL;
+    }
+  for ( int i = 0; i < IDE_MAX_HARDFILES; i ++ )
+  {
+    free ( atari_image_file [i] );
+    atari_image_file [i] = NULL;
+  }
+  IDE_enabled = false;
+}
+
 void set_hard_drive_image_file_atari ( uint8_t index, char *filename ) 
 {
   if (atari_image_file[index] != NULL)

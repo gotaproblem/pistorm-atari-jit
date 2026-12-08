@@ -319,6 +319,13 @@ int main(int argc, char **argv)
     if (box_disks) {
         extern void stbox_disks_setup(void);
         stbox_disks_setup();
+        /* HARNESS_IDE0_NEXT: a box reset with a different IDE 0 - the box
+         * copy detaches and attaches afresh (no emulator restart) */
+        const char *nx = getenv("HARNESS_IDE0_NEXT");
+        if (nx && *nx) {
+            setenv("HARNESS_IDE0", nx, 1);
+            stbox_disks_setup();
+        }
     }
     if (stbox_core_setup(ram, ram_size, rom, (uint32_t)rsz)) {
         fprintf(stderr, "core setup failed\n"); return 2;

@@ -22,6 +22,7 @@ extern "C" {
 
 uint8_t IDE_intrq_pending (void);
 void InitIDE(void);
+void IDE_detach_all(void);      /* close all images (the ST Box's copy) */
 void writeIDEB(unsigned int address, unsigned value);
 void writeIDE(unsigned int address, unsigned value);
 void writeIDEL(unsigned int address, unsigned value);

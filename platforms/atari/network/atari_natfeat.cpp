@@ -5584,6 +5584,7 @@ static uae_u32 nf_call_stbox(uae_u32 subid, uaecptr params)
         const char *from;
         if (fl & 2) {
           ste = (int)(fl & 1);
+          cfg.machine_explicit = 1;
           from = "STBOX.PRG's command line";
         } else if (psctrl_box_stbox_ste(&ste))     /* this session's choice */
           from = "PSCTRL Box machine";

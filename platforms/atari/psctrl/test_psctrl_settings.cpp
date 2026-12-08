@@ -75,6 +75,18 @@ extern "C" uint32_t psctrl_getint(uint32_t index)
 }
 
 extern "C" int stbox_running(void) { return 0; }
+extern "C" int stbox_disk_insert_path(const char *p) { (void)p; return 0; }
+extern "C" void stbox_reset(void) {}
+/* one hostfs drive, S: = /tmp, for the file selector's start folder */
+extern "C" int emulator_config_hostfs_drive(int i, const char **path, int *ro)
+{
+  if (i != 'S' - 'A') return 0;
+  if (path) *path = "/tmp";
+  if (ro) *ro = 0;
+  return 1;
+}
+extern "C" const char *emulator_config_fdd_path(void) { return ""; }
+extern "C" const char *emulator_config_rom_path(void) { return ""; }
 extern "C" const char *psctrl_box_stbox_floppy(void);   /* psctrl_settings.cpp */
 extern "C" const char *emulator_config_section(void) { return ""; }   /* config_file.c */
 extern "C" int emulator_gemdos_to_host(const char *gem, char *out, size_t n) { (void)gem; (void)out; (void)n; return 0; }   /* atari_natfeat.cpp */
@@ -632,53 +644,48 @@ int main(void)
     }
   }
 
-  /* PS_LIST kind 2: the box's hard-disk images - "(none)" then *.img in
-   * disk_path; a pick is stored as the full path (boot class), "(none)"
-   * clears, a name not there is refused */
+  /* the box's hard disks: the GEM file selector picks them (PS_LIST
+   * kind 3 = where it opens, as a GEMDOS path on a hostfs drive); a host
+   * path is stored (box class), a bare name is under disk_path, a name
+   * not there is refused, "" clears */
   {
     char dir[] = "/tmp/psdiskXXXXXX";
-    const char *mk[] = { "zz.img", "Apj.img", "x.IMG", "notes.txt" };
-    char path[600], buf[256];
-    long n, k, row = -1;
+    char path[600];
+    long k, row = -1;
 
     if (!mkdtemp(dir)) { fail("disks: mkdtemp"); }
     else {
       snprintf(g_diskpath, sizeof g_diskpath, "%s", dir);
-      for (k = 0; k < 4; k++) {
-        snprintf(path, sizeof path, "%s/%s", dir, mk[k]);
-        FILE *f = fopen(path, "w"); if (f) fclose(f);
-      }
-      n = (long)(int32_t)psctrl_settings_call(PSCTRL_LIST, 2, (uint32_t)-1, 0, 0);
-      const char *want[] = { "(none)", "Apj.img", "zz.img" };
-      if (n != 3)
-        fail("disks: %ld entries, wanted 3", n);
-      for (k = 0; k < 3 && k < n; k++) {
-        psctrl_settings_call(PSCTRL_LIST, 2, (uint32_t)k, 1000, 256);
-        memcpy(buf, g_guest + 1000, 256); buf[255] = 0;
-        if (strcmp(buf, want[k]))
-          fail("disks: entry %ld is '%s', wanted '%s'", k, buf, want[k]);
-      }
+      snprintf(path, sizeof path, "%s/Apj.img", dir);
+      { FILE *f = fopen(path, "w"); if (f) fclose(f); }
       for (k = 0; k < (long)psctrl_settings_call(PSCTRL_COUNT, 0, 0, 0, 0); k++) {
         struct row rr;
         if (parse((int)k, &rr) && !strcmp(rr.name, "stbox_acsi1")) row = k;
       }
       if (row < 0) fail("disks: no stbox_acsi1 row");
       else {
+        char want[600];
+        /* nothing chosen: opens in disk_path, S:\psdiskXXXXXX\ */
+        memset(g_guest + 1000, 0, 256);
+        if ((long)(int32_t)psctrl_settings_call(PSCTRL_LIST, 3, (uint32_t)row, 1000, 256) <= 0)
+          fail("disks: no start folder");
+        snprintf(want, sizeof want, "S:\\%s\\", dir + 5);
+        if (strcmp((char *)g_guest + 1000, want))
+          fail("disks: start folder '%s', wanted '%s'", (char *)g_guest + 1000, want);
         snprintf((char *)g_guest + 512, 64, "%s", "Apj.img");
-        if ((int)psctrl_settings_call(PSCTRL_SETSTR, (uint32_t)row, 512, 0, 0) != PS_R_RESTART)
-          fail("disks: a listed image was not taken");
+        if ((int)psctrl_settings_call(PSCTRL_SETSTR, (uint32_t)row, 512, 0, 0) != PS_R_BOXBOOT)
+          fail("disks: an image there was not box class");
         psctrl_settings_call(PSCTRL_GETSTR, (uint32_t)row, 64, 256, 0);
-        snprintf(path, sizeof path, "%s/Apj.img", dir);
         if (strcmp((const char *)g_guest + 64, path))
           fail("disks: GETSTR gave '%s'", (const char *)g_guest + 64);
         snprintf((char *)g_guest + 512, 64, "%s", "gone.img");
         if ((int)psctrl_settings_call(PSCTRL_SETSTR, (uint32_t)row, 512, 0, 0) != PS_R_REJECT)
           fail("disks: a missing image was taken");
-        snprintf((char *)g_guest + 512, 64, "%s", "(none)");
+        snprintf((char *)g_guest + 512, 64, "%s", "");
         psctrl_settings_call(PSCTRL_SETSTR, (uint32_t)row, 512, 0, 0);
         psctrl_settings_call(PSCTRL_GETSTR, (uint32_t)row, 64, 256, 0);
         if (strcmp((const char *)g_guest + 64, "(none)"))
-          fail("disks: (none) did not clear");
+          fail("disks: an empty pick did not clear");
       }
       snprintf(path, sizeof path, "rm -rf '%s'", dir);
       if (system(path)) {}

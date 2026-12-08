@@ -14,6 +14,7 @@ const char *emulator_config_stbox_disk(int kind, int n)
     return v ? v : "";
 }
 int emulator_config_image_in_use(const char *path) { (void)path; return 0; }
+const char *psctrl_box_stbox_disk(int kind, int n) { (void)kind; (void)n; return NULL; }
 int emulator_falcon_tos(void) { return 0; }
 /* the main machine's DMA chip, which its acsi.c calls: never in a box run */
 #include <stdint.h>

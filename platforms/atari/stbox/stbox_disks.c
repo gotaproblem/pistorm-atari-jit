@@ -146,18 +146,70 @@ static void pin_image(int k, const char *path)
 }
 
 /* ---- setup --------------------------------------------------------- */
-/* Called by stbox_start(), on the NatFeat thread, before the box arms.
- * The images are attached once per emulator run (the box copy of the
- * disk code has no detach); a later box start only resets the
- * controllers. A changed image takes effect at the next emulator start,
- * which is why the PSCTRL rows are boot class. */
+/* stbox_start() and every box reset (stbox_reapply), on a host thread,
+ * with the box disarmed. The images come from PSCTRL's Box IDE/ACSI rows
+ * this session, else the .cfg. A changed set is detached and attached
+ * afresh (IDE_detach_all / acsi_detach_all, the box copy's) - no
+ * emulator restart; an unchanged set only has its controllers reset. */
+#define IDE_detach_all  stbox_IDE_detach_all
+#define acsi_detach_all stbox_acsi_detach_all
+void IDE_detach_all(void);
+void acsi_detach_all(void);
+extern const char *psctrl_box_stbox_disk(int kind, int n);   /* psctrl_settings.cpp */
+
+static char g_cur[4][256];                 /* attached: ide0 ide1 acsi0 acsi1 */
+
+static const char *wanted(int kind, int n)
+{
+    const char *p = psctrl_box_stbox_disk(kind, n);
+    if (!p)
+        p = emulator_config_stbox_disk(kind, n);
+    return p ? p : "";
+}
+
+static void unpin_all(void)
+{
+    for (int k = 0; k < 4; k++)
+        if (g_pin[k].p) {
+            munlock(g_pin[k].p, g_pin[k].n);
+            munmap(g_pin[k].p, g_pin[k].n);
+            g_pin[k].p = NULL;
+            g_pin[k].n = 0;
+        }
+}
+
 void stbox_disks_setup(void)
 {
-    if (!g_attached) {
+    char want[4][256];
+    int same = g_attached;
+
+    for (int k = 0; k < 4; k++) {
+        snprintf(want[k], sizeof want[k], "%s", wanted(k >> 1, k & 1));
+        if (strcmp(want[k], g_cur[k]))
+            same = 0;
+    }
+
+    if (same) {
+        /* a fresh box on the same disks: controllers out of whatever the
+         * last box left */
+        for (int c = 0; c < 4; c++)
+            if (g_ide_on && get_ide(c))
+                stbox_IDE_reset_begin(get_ide(c));
+        if (g_acsi_on)
+            acsi_release();
+    } else {
+        if (g_attached) {
+            IDE_detach_all();
+            acsi_detach_all();
+            unpin_all();
+        }
         g_attached = 1;
+        g_ide_on = g_acsi_on = 0;
+        memcpy(g_cur, want, sizeof g_cur);
+
         for (int n = 0; n < 2; n++) {
-            const char *p = emulator_config_stbox_disk(0, n);
-            if (!p || !*p) continue;
+            const char *p = want[n];
+            if (!*p) continue;
             if (emulator_config_image_in_use(p)) {
                 fprintf(stderr, "[STBOX] IDE %d: %s is the machine's own disk - "
                                 "not attached to the box\n", n, p);
@@ -175,8 +227,8 @@ void stbox_disks_setup(void)
             }
         }
         for (int n = 0; n < 2; n++) {
-            const char *p = emulator_config_stbox_disk(1, n);
-            if (!p || !*p) continue;
+            const char *p = want[2 + n];
+            if (!*p) continue;
             if (emulator_config_image_in_use(p)) {
                 fprintf(stderr, "[STBOX] ACSI %d: %s is the machine's own disk - "
                                 "not attached to the box\n", n, p);
@@ -189,13 +241,6 @@ void stbox_disks_setup(void)
                 fprintf(stderr, "[STBOX] ACSI %d: %s - NOT attached\n", n, p);
         }
         g_acsi_on = acsi_enabled();
-    } else {
-        /* a fresh box: controllers out of whatever the last box left */
-        for (int c = 0; c < 4; c++)
-            if (g_ide_on && get_ide(c))
-                stbox_IDE_reset_begin(get_ide(c));
-        if (g_acsi_on)
-            acsi_release();
     }
 
     stbox_ide_read  = g_ide_on ? d_ide_read : NULL;

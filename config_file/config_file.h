@@ -216,6 +216,7 @@ int emulator_config_stbox_16mhz(void);         /* 1 = stbox_cpu_speed 16mhz */
 /* the box's hard disks: kind 0 = IDE slot n, 1 = ACSI ID n; "" if none */
 const char *emulator_config_stbox_disk(int kind, int n);
 const char *emulator_config_disk_path(void);   /* disk_path, ~ expanded */
+const char *emulator_config_fdd_path(void);    /* fdd_path, ~ expanded */
 /* 1 if the main machine has this image attached (IDE or ACSI) */
 int emulator_config_image_in_use(const char *path);
 /* hostfs drive i (0 = A:): 1 + its host path and ro flag, or 0 if unset */
