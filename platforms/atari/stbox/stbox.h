@@ -250,6 +250,29 @@ typedef struct {
     uint32_t pc, ppc, sr, sp;
 } stbox_halt_info_t;
 extern stbox_halt_info_t stbox_halt_info;
+
+/* A GUEST REBOOT: the box's CPU arrived at the TOS reset entry (the ROM's
+ * reset PC) other than straight after a cold reset - a program or TOS
+ * jumped there (reboot, Ctrl+Alt+Del, a crash handler). Snapshot taken
+ * on core 3 at that instruction, reported once by the render thread:
+ * the road there (PCs, and the bytes at the last ones, since the reboot
+ * will overwrite RAM), the registers, and the DMA-sound and MFP state. */
+#define STBOX_RB_PCS   256
+#define STBOX_RB_CODE  48
+typedef struct {
+    uint64_t cycles;
+    uint32_t pcs[STBOX_RB_PCS];          /* oldest first                 */
+    uint32_t code_pc[STBOX_RB_CODE];     /* the last distinct PCs...     */
+    uint8_t  code[STBOX_RB_CODE][10];    /* ...and their first 10 bytes  */
+    int      ncode;
+    uint32_t d[8], a[8], sr, usp, ssp;
+    uint8_t  dma_ctrl, dma_mode;
+    uint32_t dma_start, dma_end, dma_cur, dma_cur_end;
+    uint8_t  iera, ierb, ipra, iprb, isra, isrb, imra, imrb, vr;
+    uint8_t  tacr, tadr, tamain, gpip, aer;
+} stbox_reboot_info_t;
+extern stbox_reboot_info_t stbox_reboot_info;
+int stbox_core_take_reboot_report(void);  /* 1 once per guest reboot     */
 /* last group-0/illegal/privilege exception taken (2/3 bombs etc.) */
 typedef struct {
     uint32_t vector, ppc, pc, sr, sp, a0, a1, a6, d0;

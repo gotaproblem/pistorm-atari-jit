@@ -543,6 +543,10 @@ int main(int argc, char **argv)
         }
         printf("  %u sectors total\n", nfdc);
     }
+    if (stbox_core_take_reboot_report())
+        printf("GUEST REBOOT at cycle %llu, last pc %06x, %d code sites\n",
+               (unsigned long long)stbox_reboot_info.cycles,
+               stbox_reboot_info.pcs[STBOX_RB_PCS - 1], stbox_reboot_info.ncode);
     if (peek) {
         unsigned a = 0, n = 1;
         sscanf(peek, "%x:%u", &a, &n);

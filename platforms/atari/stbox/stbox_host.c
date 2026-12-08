@@ -692,6 +692,38 @@ static void *render_main(void *arg)
                 seen = n;
             }
         }
+        if (stbox_core_take_reboot_report()) {
+            /* the guest jumped to the TOS reset entry: the road there */
+            const stbox_reboot_info_t *r = &stbox_reboot_info;
+            fprintf(stderr, "[STBOX] GUEST REBOOT at guest cycle %llu: the box's "
+                    "CPU went to the TOS reset entry (not after a cold reset)\n",
+                    (unsigned long long)r->cycles);
+            fprintf(stderr, "[STBOX]   d0-7 %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                    r->d[0], r->d[1], r->d[2], r->d[3], r->d[4], r->d[5], r->d[6], r->d[7]);
+            fprintf(stderr, "[STBOX]   a0-7 %08x %08x %08x %08x %08x %08x %08x %08x  "
+                    "sr %04x usp %08x ssp %08x\n",
+                    r->a[0], r->a[1], r->a[2], r->a[3], r->a[4], r->a[5], r->a[6], r->a[7],
+                    r->sr, r->usp, r->ssp);
+            fprintf(stderr, "[STBOX]   DMA sound: ctrl %02x mode %02x frame %06x-%06x "
+                    "in flight %06x-%06x\n", r->dma_ctrl, r->dma_mode,
+                    r->dma_start, r->dma_end, r->dma_cur, r->dma_cur_end);
+            fprintf(stderr, "[STBOX]   MFP: iera %02x ierb %02x ipra %02x iprb %02x "
+                    "isra %02x isrb %02x imra %02x imrb %02x vr %02x | timer A "
+                    "cr %02x dr %02x cnt %02x | gpip %02x aer %02x\n",
+                    r->iera, r->ierb, r->ipra, r->iprb, r->isra, r->isrb,
+                    r->imra, r->imrb, r->vr, r->tacr, r->tadr, r->tamain,
+                    r->gpip, r->aer);
+            fprintf(stderr, "[STBOX]   last %d PCs (oldest first):", STBOX_RB_PCS);
+            for (int i = 0; i < STBOX_RB_PCS; i++)
+                fprintf(stderr, "%s%06x", (i % 16) ? " " : "\n[STBOX]     ", r->pcs[i]);
+            fprintf(stderr, "\n[STBOX]   code at the last distinct PCs (newest first):\n");
+            for (int i = 0; i < r->ncode; i++) {
+                fprintf(stderr, "[STBOX]     %06x:", r->code_pc[i]);
+                for (int b = 0; b < 10; b += 2)
+                    fprintf(stderr, " %02x%02x", r->code[i][b], r->code[i][b + 1]);
+                fprintf(stderr, "\n");
+            }
+        }
         if (stbox_core_take_halt_report()) {
             fprintf(stderr, "[STBOX] DOUBLE BUS FAULT - box halted. "
                     "first fault @ %06x, second @ %06x, pc=%06x ppc=%06x "

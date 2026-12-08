@@ -1888,8 +1888,22 @@ static int wait4_on(void)
 }
 static int g_berr_nest;              /* inside bus-error processing    */
 
+/* guest-reboot catch (stbox.h): the ROM's reset PC, set by core setup;
+ * g_cold_fresh marks the one legitimate arrival, right after a cold reset */
+static uint32_t g_reset_pc;
+static int      g_cold_fresh;
+static volatile int g_reboot_rep;    /* 2 = taken, not yet reported     */
+stbox_reboot_info_t stbox_reboot_info;
+static void reboot_snapshot(void);
+
 void stbox_pc_hook(unsigned int pc)
 {
+    if (pc == g_reset_pc) {
+        if (g_cold_fresh)
+            g_cold_fresh = 0;
+        else if (!g_reboot_rep)
+            reboot_snapshot();
+    }
     stbox_pc_ring[stbox_pc_ring_idx++ & (STBOX_PC_RING - 1)] = pc;
     g_ins_wr = 0;
     /* An instruction is starting, so the last bus error's exception
@@ -2892,6 +2906,8 @@ int stbox_core_setup(uint8_t *ram, uint32_t ram_size,
     else                            { g_bank_act[0] = 512u<<10;  g_bank_act[1] = 0; }
     memcpy(g_rom, rom, rom_size);
     g_rom_size = rom_size;
+    g_reset_pc = ((uint32_t)rom[4] << 24) | ((uint32_t)rom[5] << 16) |
+                 ((uint32_t)rom[6] << 8) | rom[7];
     /* TOS header: base address at offset 8 */
     g_rom_base = ((uint32_t)rom[8] << 24) | ((uint32_t)rom[9] << 16) |
                  ((uint32_t)rom[10] << 8) | rom[11];
@@ -2968,6 +2984,60 @@ int  stbox_core_armed(void)  { return g_armed; }
 /* returns 1 exactly once per halt event (render thread reports it) */
 int stbox_core_halted(void) { return g_halted != 0; }
 
+int stbox_core_take_reboot_report(void)
+{
+    if (g_reboot_rep == 2) { g_reboot_rep = 1; return 1; }
+    return 0;
+}
+
+/* RAM through the MMU map, or the ROM; anything else reads 0 */
+static uint8_t peek8(uint32_t a)
+{
+    int ok;
+    a &= 0xFFFFFF;
+    if (a >= g_rom_base && a < g_rom_base + g_rom_size)
+        return g_rom[a - g_rom_base];
+    const uint32_t m = ram_map(a, &ok);
+    return ok == 1 ? g_ram[m] : 0;
+}
+
+/* on core 3, once per reboot: a few KB of copying, nothing else */
+static void reboot_snapshot(void)
+{
+    stbox_reboot_info_t *r = &stbox_reboot_info;
+    const unsigned idx = stbox_pc_ring_idx;
+    r->cycles = g_total_cyc;
+    for (int i = 0; i < STBOX_RB_PCS; i++)
+        r->pcs[i] = stbox_pc_ring[(idx - STBOX_RB_PCS + i) & (STBOX_PC_RING - 1)];
+    r->ncode = 0;
+    for (int i = STBOX_RB_PCS - 1; i >= 0 && r->ncode < STBOX_RB_CODE; i--) {
+        const uint32_t p = r->pcs[i];
+        int seen = 0;
+        for (int k = 0; k < r->ncode; k++)
+            if (r->code_pc[k] == p) { seen = 1; break; }
+        if (seen) continue;
+        r->code_pc[r->ncode] = p;
+        for (int b = 0; b < 10; b++)
+            r->code[r->ncode][b] = peek8(p + (uint32_t)b);
+        r->ncode++;
+    }
+    for (int i = 0; i < 8; i++) {
+        r->d[i] = m68k_get_reg(NULL, (m68k_register_t)(M68K_REG_D0 + i));
+        r->a[i] = m68k_get_reg(NULL, (m68k_register_t)(M68K_REG_A0 + i));
+    }
+    r->sr  = m68k_get_reg(NULL, M68K_REG_SR);
+    r->usp = m68k_get_reg(NULL, M68K_REG_USP);
+    r->ssp = m68k_get_reg(NULL, M68K_REG_ISP);
+    r->dma_ctrl = dma.ctrl; r->dma_mode = dma.mode;
+    r->dma_start = dma.start; r->dma_end = dma.end;
+    r->dma_cur = dma.cur; r->dma_cur_end = dma.cur_end;
+    r->iera = mfp.iera; r->ierb = mfp.ierb; r->ipra = mfp.ipra; r->iprb = mfp.iprb;
+    r->isra = mfp.isra; r->isrb = mfp.isrb; r->imra = mfp.imra; r->imrb = mfp.imrb;
+    r->vr = mfp.vr; r->tacr = mfp.tacr; r->tadr = mfp.tadr; r->tamain = mfp.tamain;
+    r->gpip = mfp.gpip; r->aer = mfp.aer;
+    g_reboot_rep = 2;
+}
+
 int stbox_core_take_halt_report(void)
 {
     if (g_halted == 2) { g_halted = 1; return 1; }
@@ -3015,6 +3085,8 @@ static void machine_cold_reset(void)
     g_halted = 0;
     g_disk_irq_prev = 0;
     g_berr_nest = 0;
+    g_cold_fresh = 1;                  /* the next reset-PC arrival is ours */
+    g_reboot_rep = 0;
     g_hbl_pending = g_vbl_pending = 0;
     g_total_cyc = 0; g_mfp_fp = 0;
     stbox_shared.frame = 0;
