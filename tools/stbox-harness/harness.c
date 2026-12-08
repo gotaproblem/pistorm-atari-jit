@@ -505,6 +505,13 @@ int main(int argc, char **argv)
                     if (what[0] == 'F' && !what[1]) { stbox_joy_event(1, 0x80); stbox_joy_event(1, 0x00); }
                     else if (what[0] == 'M' && sscanf(what + 1, "%d/%d/%d", &mx, &my, &mb) == 3)
                         stbox_mouse_rel(mx, my, mb);       /* "M20/-5/0": move, buttons */
+                    else if (what[0] == 'R' && sscanf(what + 1, "%d/%d/%d", &mx, &my, &mb) == 3) {
+                        /* "R20/-5/0": the same as raw bytes from a real
+                         * IKBD (the emulator's box: kbd_usb.c's divert) */
+                        stbox_ikbd_byte((uint8_t)(0xF8 | (mb & 3)));
+                        stbox_ikbd_byte((uint8_t)mx);
+                        stbox_ikbd_byte((uint8_t)my);
+                    }
                     else { unsigned sc = (unsigned)strtoul(what, NULL, 16);
                            stbox_key_event((uint8_t)sc, 1); stbox_key_event((uint8_t)sc, 0); }
                 }

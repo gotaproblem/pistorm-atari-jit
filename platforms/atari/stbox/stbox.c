@@ -1209,6 +1209,59 @@ static void joy_resend(void)
     joy_emit(0);
 }
 
+/* A host mouse movement, whichever way it came: relative packets when
+ * the guest's IKBD is in relative mode, the IKBD's own position in
+ * absolute mode, nothing in keycode mode or with the mouse off. */
+static void mouse_in(int8_t dx, int8_t dy, uint8_t buttons)
+{
+    const uint8_t was = acia.mouse_buttons;
+    acia.mouse_buttons = buttons & 3;
+    if (acia.mouse_mode == 0) {
+        ikbd_tx(0xF8 | (buttons & 3) | acia.joy_rbutton);
+        ikbd_tx((uint8_t)dx); ikbd_tx((uint8_t)dy);
+    } else if (acia.mouse_mode == 1) {
+        abs_move(dx, dy);
+        abs_buttons(buttons & 3, was);
+    }
+}
+
+/* Raw bytes from the real IKBD (the emulator's box, kbd_usb.c's divert):
+ * the real IKBD stays in relative mode, so its mouse packets are taken
+ * apart and go through mouse_in() - an absolute-mode guest (ProTracker
+ * ST) gets its own position, not relative packets it cannot read. Every
+ * other packet passes through as it came. Packet lengths as a real IKBD
+ * sends them; only the header byte is ever tested. */
+static uint8_t g_rawpkt[8];
+static int     g_rawn, g_rawneed;
+
+static int raw_len(uint8_t v)
+{
+    if (v >= 0xF8 && v <= 0xFB) return 3;      /* relative mouse        */
+    if (v == 0xF6) return 8;                   /* status report         */
+    if (v == 0xF7) return 6;                   /* absolute mouse        */
+    if (v == 0xFC) return 7;                   /* time of day           */
+    if (v == 0xFD) return 3;                   /* joystick report       */
+    if (v == 0xFE || v == 0xFF) return 2;      /* joystick event        */
+    return 1;                                  /* a key                 */
+}
+
+static void raw_in(uint8_t v)
+{
+    if (!g_rawneed) {
+        g_rawneed = raw_len(v);
+        g_rawn = 0;
+    }
+    g_rawpkt[g_rawn++] = v;
+    if (g_rawn < g_rawneed)
+        return;
+    if (g_rawpkt[0] >= 0xF8 && g_rawpkt[0] <= 0xFB)
+        mouse_in((int8_t)g_rawpkt[1], (int8_t)g_rawpkt[2], g_rawpkt[0] & 3);
+    else
+        for (int i = 0; i < g_rawn; i++)
+            ikbd_tx(g_rawpkt[i]);
+    g_rawneed = 0;
+}
+
 /* drain host input ring into the IKBD fifo (core 3 only) */
 static void input_drain(void)
 {
@@ -1220,23 +1273,13 @@ static void input_drain(void)
         if (type == 0) {                          /* key */
             ikbd_tx(a);
         } else if (type == 1) {                   /* mouse relative */
-            const uint8_t was = acia.mouse_buttons;
-            acia.mouse_buttons = c & 3;
-            if (acia.mouse_mode == 0) {           /* only when the game
-                                                     wants packets      */
-                ikbd_tx(0xF8 | (c & 3) | acia.joy_rbutton);
-                ikbd_tx(a); ikbd_tx(b);
-            } else if (acia.mouse_mode == 1) {    /* absolute: the IKBD's
-                                                     own position       */
-                abs_move((int8_t)a, (int8_t)b);
-                abs_buttons(c & 3, was);
-            }
+            mouse_in((int8_t)a, (int8_t)b, c);
         } else if (type == 2) {                   /* joystick state */
             acia.joy[a & 1] = b;
             acia.pad[a & 1] = c;
             joy_emit(a & 1);
         } else if (type == 3) {                   /* raw real-IKBD byte  */
-            ikbd_tx(a);
+            raw_in(a);
         }
     }
 }
@@ -3165,6 +3208,7 @@ static void machine_cold_reset(void)
     mfp.gpip = 0xBF;                  /* GPIP4/5 high (no irq), GPIP7 color…
                                          bit6 low; see mfp_read for GPIP7  */
     memset(&acia, 0, sizeof(acia));
+    g_rawneed = g_rawn = 0;           /* raw IKBD framing starts afresh */
     acia.sr = 0x02;                   /* TDRE */
     acia.joy_event = 1;               /* real IKBD: on at power-up */
     memset(&fdc, 0, sizeof(fdc));
