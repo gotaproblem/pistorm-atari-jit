@@ -1188,7 +1188,9 @@ static const char *row_value(const struct state *st, const struct row *r,
 /* which [psctrl] path a key's files live under, or NULL */
 static const char *image_base_key(const char *key)
 {
-    if (!strcasecmp(key, "hdd") || !strcasecmp(key, "acsi")) return "disk_path";
+    if (!strcasecmp(key, "hdd") || !strcasecmp(key, "acsi") ||
+        !strncasecmp(key, "stbox_ide", 9) || !strncasecmp(key, "stbox_acsi", 10))
+        return "disk_path";
     if (!strcasecmp(key, "fdd") || !strcasecmp(key, "stbox_floppy")) return "fdd_path";
     if (!strcasecmp(key, "rom") || !strcasecmp(key, "stbox_tos")) return "rom_path";
     return NULL;

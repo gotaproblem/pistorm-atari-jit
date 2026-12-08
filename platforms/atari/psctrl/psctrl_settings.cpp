@@ -816,6 +816,18 @@ ITEM("stbox_cpu_speed", "Box CPU speed", PS_TAB_STBOX, PS_K_ENUM, PS_C_BOXBOOT,
  * floppy with PSHOSTFS.PRG in AUTO is what gives the box its drives */
 ITEM("stbox_floppy", "Box drive A: image", PS_TAB_STBOX, PS_K_STR, PS_C_BOXBOOT,
      PS_U_NONE, 0, 0, 0, NULL, 0, PS_F_NEWLINE, NULL, jg_zero, NULL, NULL),
+/* the box's own hard disks (stbox_disks.c): images under disk_path, picked
+ * from the host's list (PS_LIST kind 2). Boot class: the box's copy of the
+ * disk code attaches them once per emulator run. A disk the main machine
+ * has attached is refused at box start (two writers, one FAT). */
+ITEM("stbox_ide0", "Box IDE 0 (master)", PS_TAB_STBOX, PS_K_STR, PS_C_BOOT,
+     PS_U_NONE, 0, 0, 0, NULL, 0, PS_F_NEWLINE, NULL, jg_zero, NULL, NULL),
+ITEM("stbox_ide1", "Box IDE 1 (slave)", PS_TAB_STBOX, PS_K_STR, PS_C_BOOT,
+     PS_U_NONE, 0, 0, 0, NULL, 0, 0, NULL, jg_zero, NULL, NULL),
+ITEM("stbox_acsi0", "Box ACSI 0", PS_TAB_STBOX, PS_K_STR, PS_C_BOOT,
+     PS_U_NONE, 0, 0, 0, NULL, 0, 0, NULL, jg_zero, NULL, NULL),
+ITEM("stbox_acsi1", "Box ACSI 1", PS_TAB_STBOX, PS_K_STR, PS_C_BOOT,
+     PS_U_NONE, 0, 0, 0, NULL, 0, 0, NULL, jg_zero, NULL, NULL),
 /* the machine's own hostfs drives, in the box (stbox_nf.c, PSHOSTFS.PRG) */
 ITEM("stbox_hostfs", "Box hostfs drives", PS_TAB_STBOX, PS_K_ENUM, PS_C_BOXBOOT,
      PS_U_NONE, 0, 2, 1, L_boxfs, 3, 0, NULL, bg_stbox_hostfs, bs_stbox_hostfs, NULL),
@@ -994,6 +1006,8 @@ void psctrl_apply_pending(void)
 /* string values                                                       */
 /* ------------------------------------------------------------------ */
 
+static char *box_disk_field(const char *name);   /* below, by the lists */
+
 static const char *item_str(const struct ps_item *it)
 {
   static char buf[PATH_MAX];
@@ -1010,6 +1024,9 @@ static const char *item_str(const struct ps_item *it)
   if (!strcmp(it->name, "stbox_floppy")) {
     boot_seed();
     return g_boot.stbox_floppy[0] ? g_boot.stbox_floppy : "(none)";
+  }
+  if (char *d = box_disk_field(it->name)) {
+    return d[0] ? d : "(none)";
   }
   if (!strcmp(it->name, "floppy_a") || !strcmp(it->name, "floppy_b")) {
     int drive = it->name[7] == 'b';
@@ -1041,6 +1058,29 @@ static const char *setstr_map(const char *s, char *buf, size_t n)
 static int item_setstr(const struct ps_item *it, const char *s)
 {
   char mapped[PATH_MAX];
+
+  if (char *d = box_disk_field(it->name)) {
+    /* from the host's list: "(none)" clears, a bare name is under
+     * disk_path; a host path is taken as it is */
+    char full[PATH_MAX];
+    if (!s || !*s || !strcmp(s, "(none)")) {
+      d[0] = '\0';
+    } else {
+      s = setstr_map(s, mapped, sizeof mapped);
+      if (!strchr(s, '/')) {
+        const char *dp = emulator_config_disk_path();
+        if (!dp || !*dp)
+          return PS_R_REJECT;
+        snprintf(full, sizeof full, "%s/%s", dp, s);
+        s = full;
+      }
+      if (access(s, R_OK | W_OK) != 0 || strlen(s) >= 256)
+        return PS_R_REJECT;
+      memcpy(d, s, strlen(s) + 1);
+    }
+    g_boot_dirty = 1;
+    return PS_R_RESTART;
+  }
 
   if (!strcmp(it->name, "rom")) {
     s = setstr_map(s, mapped, sizeof mapped);
@@ -1110,6 +1150,60 @@ static int item_setstr(const struct ps_item *it, const char *s)
 // SHADOW~1..~6. This hands the guest the real names of one folder at a
 // time; the guest inserts by host path (item_setstr takes any path with a
 // '/' as-is). One folder is held at a time - there is one picker.
+
+/* the shadow field behind a box-disk row, or NULL */
+static char *box_disk_field(const char *name)
+{
+  if (strncmp(name, "stbox_ide", 9) && strncmp(name, "stbox_acsi", 10))
+    return NULL;
+  const int ide = name[6] == 'i';
+  const int k = name[strlen(name) - 1] - '0';
+  if (k < 0 || k > 1)
+    return NULL;
+  boot_seed();
+  return ide ? g_boot.stbox_ide[k] : g_boot.stbox_acsi[k];
+}
+
+/* PS_LIST kind 2: the hard-disk images in disk_path, for the box's IDE
+ * and ACSI rows - "(none)" first, then *.img by name. The guest shows
+ * them three at a time and sends the pick back through SETSTR. i -1 =
+ * build the list and return its length; i >= 0 = copy entry i out. */
+static std::vector<std::string> g_dimg;
+
+static uint32_t list_disks(int32_t i, uint32_t p2, uint32_t p3)
+{
+  if (i == -1) {
+    const char *dp = emulator_config_disk_path();
+    DIR *d;
+    struct dirent *e;
+
+    g_dimg.clear();
+    g_dimg.push_back("(none)");
+    if (dp && *dp && (d = opendir(dp)) != NULL) {
+      std::vector<std::string> v;
+      while ((e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        /* IDE.c attaches a name ending "img" (case as written) */
+        if (e->d_name[0] != '.' && n > 4 && !strcmp(e->d_name + n - 4, ".img"))
+          v.push_back(e->d_name);
+      }
+      closedir(d);
+      std::sort(v.begin(), v.end(), [](const std::string &a, const std::string &b) {
+        return strcasecmp(a.c_str(), b.c_str()) < 0; });
+      g_dimg.insert(g_dimg.end(), v.begin(), v.end());
+    }
+    return (uint32_t)g_dimg.size();
+  }
+  if (!p2 || !p3 || i < 0 || (size_t)i >= g_dimg.size())
+    return (uint32_t)-1;
+  const std::string &s = g_dimg[(size_t)i];
+  uint32_t n = (uint32_t)s.size() + 1;
+  if (n > p3)
+    n = p3;
+  psctrl_guest_write(p2, s.c_str(), n - 1);
+  psctrl_guest_write(p2 + n - 1, "", 1);
+  return n - 1;
+}
 
 static std::string g_ldir;
 static std::vector<std::string> g_lent;
@@ -1436,6 +1530,8 @@ uint32_t psctrl_settings_call(uint32_t subop, uint32_t p0, uint32_t p1,
     }
 
     case PSCTRL_LIST:
+      if (p0 == 2)
+        return list_disks((int32_t)p1, p2, p3);
       if (p0 == 1)
         return list_dir((int32_t)p1, p2, p3);
       /* No host-served list for any field. An empty list sends the
@@ -1472,7 +1568,7 @@ static const char *const g_bootkeys[] = {
   "native_hdmi", "psvidel", "vga", "monitor", "ym2149", "dma_sound", "falcon_dsp",
   "ide", "kbd", "network", "network_irq", "rom", "stbox_tos",
   "stbox_plane", "stbox_machine", "stbox_cpu_speed", "stbox_floppy",
-  "stbox_hostfs",
+  "stbox_hostfs", "stbox_ide0", "stbox_ide1", "stbox_acsi0", "stbox_acsi1",
   "jit_cache", "cpu_speed"
 };
 #define NBOOTKEYS ((int)(sizeof(g_bootkeys) / sizeof(g_bootkeys[0])))

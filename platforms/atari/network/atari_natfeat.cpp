@@ -5581,11 +5581,18 @@ static uae_u32 nf_call_stbox(uae_u32 subid, uaecptr params)
       {
         uae_u32 fl = nf_get_param(params, 2);
         int ste = 0;
-        if (fl & 2)
+        const char *from;
+        if (fl & 2) {
           ste = (int)(fl & 1);
-        else if (!psctrl_box_stbox_ste(&ste))     /* this session's choice */
+          from = "STBOX.PRG's command line";
+        } else if (psctrl_box_stbox_ste(&ste))     /* this session's choice */
+          from = "PSCTRL Box machine";
+        else {
           ste = emulator_config_stbox_ste();
+          from = "cfg stbox_machine";
+        }
         cfg.machine_ste = ste ? 1 : 0;
+        fprintf(stderr, "[STBOX] machine %s - from %s\n", ste ? "STE" : "ST", from);
         int mhz16 = 0;
         if (!psctrl_box_stbox_16mhz(&mhz16))       /* this session's choice */
           mhz16 = emulator_config_stbox_16mhz();

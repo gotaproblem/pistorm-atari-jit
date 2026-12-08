@@ -40,6 +40,7 @@
 #include "../../../third_party/musashi/m68k.h"   /* m68k_disassemble */
 #include "stbox_render.h"
 #include "stbox_nf.h"
+#include "stbox_disks.h"
 #include "platforms/atari/psctrl/psctrl_tunables.h"   /* pst_dbg_hostfs */
 
 /* config_file.h can't be included here: its M68K_CPU_TYPE_* enum (the
@@ -1058,11 +1059,25 @@ int stbox_start(const stbox_cfg_t *cfg)
     size_t rsz = fread(rom, 1, sizeof(rom), f);
     fclose(f);
 
+    /* TOS decides what the box is to its software: the _MCH cookie is the
+     * ROM's own probe. A TOS older than 1.06 (1.00-1.04) predates the STE
+     * and reports an ST - and has no cookie jar - whatever chips the box
+     * has. Say which TOS, and say so when the two disagree. */
+    if (rsz >= 4) {
+        const unsigned ver = ((unsigned)rom[2] << 8) | rom[3];
+        fprintf(stderr, "[STBOX] TOS %x.%02x (%s)\n", ver >> 8, ver & 0xFF, path);
+        if (g_cfg.machine_ste && ver < 0x0106)
+            fprintf(stderr, "[STBOX] machine STE but TOS %x.%02x knows no STE: the "
+                            "box will look like an ST to its software - use TOS "
+                            "1.06/1.62/2.06 (Box TOS image)\n", ver >> 8, ver & 0xFF);
+    }
+
     /* +32K guard slop: no reader with a racy base can fall off the end */
     g_ram = calloc(1, ram_size + 32768);
     if (!g_ram) return -1;
 
     box_hostfs_setup();                          /* before core setup: the hook */
+    stbox_disks_setup();                         /* IDE/ACSI: before arm   */
     stbox_core_set_machine(g_cfg.machine_ste);   /* before the first reset */
     stbox_core_set_cpu_16mhz(g_cfg.cpu_16mhz);   /* before arm             */
     if (g_cfg.cpu_16mhz)

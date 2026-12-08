@@ -114,6 +114,8 @@ static char g_cfgpath[512];
 const struct emulator_config *emulator_config_current(void) { return &g_cfg; }
 extern "C" const char *emulator_config_path(void) { return g_cfgpath; }
 int emulator_config_fps(void) { return g_cfg.fps ? g_cfg.fps : 25; }
+static char g_diskpath[64];
+extern "C" const char *emulator_config_disk_path(void) { return g_diskpath; }
 
 /* guest memory: a plain buffer, which is what the NatFeat would write into */
 static unsigned char g_guest[4096];
@@ -625,6 +627,59 @@ int main(void)
       psctrl_settings_call(PSCTRL_LIST, 1, 3, 2000, 8);
       if (strlen((char *)g_guest + 2000) != 7)
         fail("list: short buffer not cut to 7");
+      snprintf(path, sizeof path, "rm -rf '%s'", dir);
+      if (system(path)) {}
+    }
+  }
+
+  /* PS_LIST kind 2: the box's hard-disk images - "(none)" then *.img in
+   * disk_path; a pick is stored as the full path (boot class), "(none)"
+   * clears, a name not there is refused */
+  {
+    char dir[] = "/tmp/psdiskXXXXXX";
+    const char *mk[] = { "zz.img", "Apj.img", "x.IMG", "notes.txt" };
+    char path[600], buf[256];
+    long n, k, row = -1;
+
+    if (!mkdtemp(dir)) { fail("disks: mkdtemp"); }
+    else {
+      snprintf(g_diskpath, sizeof g_diskpath, "%s", dir);
+      for (k = 0; k < 4; k++) {
+        snprintf(path, sizeof path, "%s/%s", dir, mk[k]);
+        FILE *f = fopen(path, "w"); if (f) fclose(f);
+      }
+      n = (long)(int32_t)psctrl_settings_call(PSCTRL_LIST, 2, (uint32_t)-1, 0, 0);
+      const char *want[] = { "(none)", "Apj.img", "zz.img" };
+      if (n != 3)
+        fail("disks: %ld entries, wanted 3", n);
+      for (k = 0; k < 3 && k < n; k++) {
+        psctrl_settings_call(PSCTRL_LIST, 2, (uint32_t)k, 1000, 256);
+        memcpy(buf, g_guest + 1000, 256); buf[255] = 0;
+        if (strcmp(buf, want[k]))
+          fail("disks: entry %ld is '%s', wanted '%s'", k, buf, want[k]);
+      }
+      for (k = 0; k < (long)psctrl_settings_call(PSCTRL_COUNT, 0, 0, 0, 0); k++) {
+        struct row rr;
+        if (parse((int)k, &rr) && !strcmp(rr.name, "stbox_acsi1")) row = k;
+      }
+      if (row < 0) fail("disks: no stbox_acsi1 row");
+      else {
+        snprintf((char *)g_guest + 512, 64, "%s", "Apj.img");
+        if ((int)psctrl_settings_call(PSCTRL_SETSTR, (uint32_t)row, 512, 0, 0) != PS_R_RESTART)
+          fail("disks: a listed image was not taken");
+        psctrl_settings_call(PSCTRL_GETSTR, (uint32_t)row, 64, 256, 0);
+        snprintf(path, sizeof path, "%s/Apj.img", dir);
+        if (strcmp((const char *)g_guest + 64, path))
+          fail("disks: GETSTR gave '%s'", (const char *)g_guest + 64);
+        snprintf((char *)g_guest + 512, 64, "%s", "gone.img");
+        if ((int)psctrl_settings_call(PSCTRL_SETSTR, (uint32_t)row, 512, 0, 0) != PS_R_REJECT)
+          fail("disks: a missing image was taken");
+        snprintf((char *)g_guest + 512, 64, "%s", "(none)");
+        psctrl_settings_call(PSCTRL_SETSTR, (uint32_t)row, 512, 0, 0);
+        psctrl_settings_call(PSCTRL_GETSTR, (uint32_t)row, 64, 256, 0);
+        if (strcmp((const char *)g_guest + 64, "(none)"))
+          fail("disks: (none) did not clear");
+      }
       snprintf(path, sizeof path, "rm -rf '%s'", dir);
       if (system(path)) {}
     }

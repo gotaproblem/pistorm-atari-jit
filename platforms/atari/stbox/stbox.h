@@ -397,7 +397,9 @@ extern volatile uint8_t stbox_metal_any;
 uint64_t stbox_core_total_cyc(void);
 
 /* METAL hard disks: IDE at $F00000 and emulated ACSI on the DMA port.
- * All NULL in the emulator. stbox_disk_irq is the disks' GPIP5 level. */
+ * In the emulator stbox_disks.c sets the IDE/ACSI ones when the box has
+ * disks (stbox_ide0/1, stbox_acsi0/1); stbox_racsi stays NULL there.
+ * stbox_disk_irq is the disks' GPIP5 level. */
 #include <stdbool.h>
 typedef struct {
     bool     (*cmd)(uint8_t v, bool first_byte);

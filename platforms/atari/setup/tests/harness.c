@@ -679,6 +679,8 @@ static void run_relevance(void)
     CHECK(se_env("stbox_telemetry") == SE_APJ, "stbox_telemetry is ST Box");
     CHECK(se_env("stbox_floppy") == SE_APJ, "stbox_floppy is ST Box");
     CHECK(se_env("stbox_hostfs") == SE_APJ, "stbox_hostfs is ST Box");
+    CHECK(se_env("stbox_ide0") == SE_APJ, "stbox_ide0 is ST Box");
+    CHECK(se_env("stbox_acsi1") == SE_APJ, "stbox_acsi1 is ST Box");
     CHECK(se_env_rule("stbox_tos", "gem") != NULL, "stbox_tos must be skipped outside apj-os");
     CHECK(se_env_rule("stbox_tos", "apj-os") == NULL, "stbox_tos allowed in apj-os");
     CHECK(se_env_rule("stbox_tos", "apj-os-test") == NULL, "an apj* build is APJ-OS");
