@@ -570,11 +570,12 @@ static void *render_main(void *arg)
             uint32_t sc[5];
             stbox_core_sched_stats(sc);
             fprintf(stderr, "[STBOX] health: %u frames/5s, %u cps "
-                    "(expect ~250, ~8021248) focus=%d route=%d "
+                    "(expect ~250, ~%u) focus=%d route=%d "
                     "in: key=%u mouse=%u joy=%u raw=%u drop=%u acia_rx=%u\n"
                     "[STBOX]   sched: calls/s=%u slices/s=%u stop:cap=%u debt=%u "
                     "burst~%u ns\n",
                     stbox_shared.frame - last_frame_h, stbox_core_cps(),
+                    g_cfg.cpu_16mhz ? 16042496u : 8021248u, /* CPU clocks/s */
                     g_focus, g_route,
                     in[0], in[1], in[2], in[3], in[4], in[5],
                     sc[0], sc[1], sc[2], sc[3], sc[4]);
