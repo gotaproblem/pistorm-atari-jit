@@ -1886,10 +1886,22 @@ static int wait4_on(void)
     if (g_wait4 < 0) { const char *e = getenv("PISTORM_STBOX_WAIT4"); g_wait4 = !(e && *e == '0'); }
     return g_wait4;
 }
+static int g_berr_nest;              /* inside bus-error processing    */
+
 void stbox_pc_hook(unsigned int pc)
 {
     stbox_pc_ring[stbox_pc_ring_idx++ & (STBOX_PC_RING - 1)] = pc;
     g_ins_wr = 0;
+    /* An instruction is starting, so the last bus error's exception
+     * processing (the frame pushes) is over: a fault from here on is a
+     * new one, not a fault within a fault. Musashi leaves
+     * m68k_pulse_bus_error() by longjmp, so stbox_buserr() never gets to
+     * clear this itself; left set until the next slice, a SECOND probe
+     * fault in the same slice - EmuTOS's hardware detection reads $FF8C80
+     * (SCC) and then $FF8E09 (SCU) under its own bus-error handler, which
+     * returns without RTE - was taken for a double bus fault and halted
+     * the box. */
+    g_berr_nest = 0;
     if (g_wait4 > 0) {
         int run = m68k_cycles_run();
         int pad = (g_hook_last - run) & 3;
@@ -1997,7 +2009,6 @@ void stbox_accw_log(int kind, unsigned int addr, int size, unsigned int val)
     stbox_accw_n = n + 1;
 }
 
-static int g_berr_nest;              /* inside bus-error processing    */
 static volatile int g_halted;        /* 0 run, 1 halted, 2 unreported  */
 stbox_halt_info_t stbox_halt_info;   /* forensics for the halt report  */
 
