@@ -3008,6 +3008,9 @@ void stbox_input_snapshot(uint32_t out[14])
     out[12] = acia.cr; out[13] = acia.joy_rbutton;
 }
 
+/* keyboard bytes the guest lost to an unread ACIA (6850 overrun) */
+uint32_t stbox_acia_lost(void) { return g_acia_lost; }
+
 void stbox_input_stats(uint32_t out[6])
 {
     out[0] = g_in_cnt[0]; out[1] = g_in_cnt[1];

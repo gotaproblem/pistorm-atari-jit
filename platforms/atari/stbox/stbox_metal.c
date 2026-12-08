@@ -142,6 +142,7 @@ static struct {
     /* what ran just before a write that went out over 1 us late */
     uint64_t late_by[6];
     double   late_by_ns[6], flush_max_ns, poll_max_ns, probe_max_ns;
+    double   poll_gap_max_ns;                  /* longest time between ACIA polls */
 } M;
 #define M_INIT() memset(&M, 0, sizeof M)
 
@@ -525,9 +526,20 @@ static void m_ikbd(const uint8_t *c, int len)
 {
     ilog_put('C', c[0], len > 1 ? c[1] : 0);
     switch (c[0]) {
-    case 0x08: case 0x12: case 0x14: case 0x15: case 0x1A:
+    case 0x08: case 0x12: case 0x14:
         ilog_put('X', c[0], 0);
         acia_send(c[0]); break;
+    /* Interrogation ($15) and joysticks off ($1A) stay in the box. The
+     * box answers $16 from the joystick state the real IKBD's EVENTS
+     * give it: forwarded, $15 stopped those events and every $16 after
+     * it answered the last position before the switch (a joystick that
+     * froze in games that poll it). The real IKBD keeps reporting
+     * joysticks - $14, which also takes the mouse off joystick 0's port,
+     * as $15 does on a real one; the box's model decides what the
+     * guest gets. */
+    case 0x15:
+        ilog_put('X', 0x14, 0);
+        acia_send(0x14); break;
     case 0x80:
         if (len >= 2 && c[1] == 0x01) { acia_send(0x80); acia_send(0x01); }
         break;
@@ -1289,7 +1301,7 @@ static void *reporter(void *arg)
                 }
                 pd0 = M.pal_drop;
             }
-            char why[200]; int L = 0;
+            char why[512]; int L = 0;
             if (M.relocks != q_rel)
                 L += snprintf(why + L, sizeof why - L, " lost the beam and re-locked (%llu so far);",
                               (unsigned long long)M.relocks);
@@ -1299,8 +1311,17 @@ static void *reporter(void *arg)
             /* a dead line (framing errors) overruns now and then too:
              * that is noise from the unplugged keyboard, not a lost key */
             if (M.acia_ovr != q_ovr && !(M.acia_fe - q_fe > 100 || M.acia_zero - q_zero > 100))
-                L += snprintf(why + L, sizeof why - L, " %llu keyboard bytes lost (ACIA overrun);",
-                              (unsigned long long)(M.acia_ovr - q_ovr));
+                L += snprintf(why + L, sizeof why - L, " %llu keyboard bytes lost (ACIA overrun, longest gap"
+                              " between keyboard polls %.0f us);",
+                              (unsigned long long)(M.acia_ovr - q_ovr), M.poll_gap_max_ns / 1000.0);
+            {   /* the guest's side: a byte it had not read when the next came */
+                static uint32_t q_lost;
+                const uint32_t lost = stbox_acia_lost();
+                if (lost != q_lost)
+                    L += snprintf(why + L, sizeof why - L, " %u keyboard bytes the ST program did not read in time"
+                                  " (box ACIA overrun);", lost - q_lost);
+                q_lost = lost;
+            }
             {   /* said once when it starts and once when it stops: an ST whose
                  * keyboard is unplugged would otherwise say it every 5 s */
                 static int dead;
@@ -1322,7 +1343,7 @@ static void *reporter(void *arg)
             /* keep the per-interval maxima from growing without bound */
             M.late_max_ns = 0; M.slice_max_ns = 0; M.q_max = 0; M.e_max = 0; M.burst_late_max_ns = 0;
             M.box_ns = M.flush_ns = M.wait_ns = M.write_ns = 0; M.box_behind = 0;
-            M.flush_max_ns = M.poll_max_ns = M.probe_max_ns = 0;
+            M.flush_max_ns = M.poll_max_ns = M.probe_max_ns = 0; M.poll_gap_max_ns = 0;
             vc_r = vc_w;
             ilog_r_skip();
             continue;
@@ -2430,6 +2451,12 @@ int main(int argc, char **argv)
 
         if ((uint64_t)now >= next_poll && gap > pollg) {
             const uint64_t a0 = ticks();
+            static uint64_t last_poll;
+            if (last_poll) {
+                const double pg = (double)(a0 - last_poll) * NSPT;
+                if (pg > M.poll_gap_max_ns) M.poll_gap_max_ns = pg;
+            }
+            last_poll = a0;
             padq_drain();
             acia_poll();
             act(3, a0);
