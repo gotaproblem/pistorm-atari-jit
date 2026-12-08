@@ -2081,8 +2081,19 @@ static inline void mfp_wait(void) { if (g_in_exec) m68k_use_cycles(MFP_WAIT << g
 static uint8_t mfp_read(uint32_t a)
 {
     switch (a & 0x3F) {
-        case 0x01: if (g_racsi) disk_irq_poll();  /* a real device's IRQ */
-                   return (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
+        case 0x01: {
+                   if (g_racsi) disk_irq_poll();  /* a real device's IRQ */
+                   uint8_t v = (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
+                   /* STE: GPIP7 is the monitor detect XOR "DMA sound
+                    * active". TOS and EmuTOS undo it with $FF8901's play
+                    * bit when they poll for a monitor change in the VBL;
+                    * a constant 1 there while a MOD plays reads as a
+                    * mono monitor, and EmuTOS switches to high res and
+                    * jumps through swv_vec - a reboot (Paula on Play). */
+                   if (g_ste && (dma.ctrl & 1))
+                       v ^= 0x80;
+                   return v;
+                   }
         case 0x03: return mfp.aer;   case 0x05: return mfp.ddr;
         case 0x07: return mfp.iera;  case 0x09: return mfp.ierb;
         case 0x0B: return mfp.ipra;  case 0x0D: return mfp.iprb;
