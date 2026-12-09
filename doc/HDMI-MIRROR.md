@@ -64,10 +64,10 @@ mirror, which copied the screen once per VBL, is still available as
 - Floppy/ACSI DMA into the visible screen is not logged. Nor are writes
   through the unhooked `stram_direct` window (nor do they reach the real
   Shifter). A screen there (Frontier's $F0000/$F8000 on a 4 MB machine) is
-  copied when the CPU takes the VBL that latched it, and drawn from that
-  copy: a write into it during its own frame shows a frame late, and a
-  program drawing faster than the VBL into the screen on show does not
-  tear on HDMI.
+  copied once a frame - at the first base write after the counter reload,
+  or at the VBL if that comes first - and drawn from that copy: a write
+  into it during its own frame shows a frame late, and a program drawing
+  faster than the VBL into the screen on show does not tear on HDMI.
 - The STE is modelled as an STF plus line width, fine scroll and counter
   writes. The GST MCU's preload differences (left border +20 on the STE)
   are not modelled.
