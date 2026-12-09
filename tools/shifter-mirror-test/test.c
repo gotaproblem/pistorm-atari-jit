@@ -22,6 +22,9 @@ uint64_t shm_ticks_host(void) { return fake_t; }
 volatile uint16_t st_palette[16];
 static uint8_t *mem;
 uint32_t pistorm_stram_top(void) { return 0x400000u; }
+/* the screen in the stram_direct window (frames 50-51): writes unlogged */
+static int g_unhooked;
+int pistorm_stram_unhooked(uint32_t a, uint32_t len) { (void)a; (void)len; return g_unhooked; }
 
 /* ---- the simulated machine ------------------------------------------ */
 /* SHM_TEST_PPM: the ST's crystal off nominal; SHM_TEST_LAG: worst VBL
@@ -242,6 +245,8 @@ int main(void)
             shm_vbl_sighting();
         }
         at(k, 0, VBL_OFS_CYC + 200);
+        if (k == 50) g_unhooked = 1;
+        if (k == 52) g_unhooked = 0;
         shm_cpu_vbl_taken();
         for (int i = 0; i < 313; i++)
             bytes_of_line[i] = 160;
@@ -272,6 +277,13 @@ int main(void)
         if (k == 48) {                         /* palette edge, to the cycle */
             at(k, 63 + 100, 220); io16(0xFF8242, 0x700);
             at(k, 300, 0);        io16(0xFF8242, 0x777);
+        }
+        if (k == 50) {                         /* unlogged writes into the screen on show */
+            /* Frontier at JIT speed: draws its next frame into the buffer
+             * being shown, through the stram_direct window (no log). The
+             * frame must be the screen as it was at its VBL. */
+            at(k, 63 + 10, 0);    mem[BASE + 80 * 160] = 0; mem[BASE + 80 * 160 + 1] = 0;
+            at(k, 63 + 150, 300); mem[BASE + 70 * 160] = 0; mem[BASE + 70 * 160 + 1] = 0;
         }
         if (k == 47) {                         /* bottom border off */
             at(k, 262, 492); io8(0xFF820A, 0x00);
@@ -360,6 +372,19 @@ int main(void)
             printf("frame 48: a write at cycle 220 colours from cycle 192\n");
             expect("line 100 cycle 191 white", px(63 + 100 - 34, 191), WHITE);
             expect("line 100 cycle 192 red", px(63 + 100 - 34, 192), RED);
+        }
+        if (k == 50) {
+            printf("frame 50: unlogged writes into the screen on show (stram_direct)\n");
+            expect("line 70, written after its fetch: still 1", dpx(70, 5), WHITE);
+            expect("line 80, written before its fetch: 1 (a frame late)", dpx(80, 5), WHITE);
+        }
+        if (k == 51) {
+            printf("frame 51: the unlogged writes show a frame later\n");
+            expect("line 70 now colour 0", dpx(70, 5), BLUE);
+            expect("line 80 now colour 0", dpx(80, 5), BLUE);
+            at(k + 1, 0, 0);
+            mem[BASE + 70 * 160] = 0xFF; mem[BASE + 70 * 160 + 1] = 0xFF;
+            mem[BASE + 80 * 160] = 0xFF; mem[BASE + 80 * 160 + 1] = 0xFF;
         }
         if (k == 47) {
             printf("frame 47: bottom border removed\n");

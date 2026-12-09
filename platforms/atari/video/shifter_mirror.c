@@ -46,8 +46,8 @@
  *   effects that depend on 2-cycle precision (a +2 line made with a switch
  *   on cycle 54) are decided on that view. DMA (floppy/ACSI) into the
  *   screen is not logged. Writes through the unhooked direct ST-RAM window
- *   (stram_direct) are not logged - but those never reach the real Shifter
- *   either.
+ *   (stram_direct) are not logged either (nor do they reach the real
+ *   Shifter): a screen there is copied at its VBL instead (vsnap).
  *
  * ENVIRONMENT (tuning and diagnosis)
  *   PISTORM_SHM=0            use the old snapshot mirror
@@ -154,6 +154,32 @@ static volatile uint32_t cal_w;
 volatile uint64_t        shm_cal_lo = UINT64_MAX;
 static volatile uint64_t cal_hi, cal_P;
 static volatile uint32_t cal_tries;
+
+/* ---- screens the CPU writes without a log -----------------------------
+ * The stram_direct window (pistorm_natmem.cpp) takes guest writes with no
+ * hook: nothing reaches the real bus and nothing is logged here. A screen
+ * there - Frontier keeps its two at $F0000/$F8000, fixed 1 MB-ST addresses,
+ * inside the window on a 4 MB machine - could not be undone: its program,
+ * at JIT speed, drew several frames per VBL into both buffers, the one on
+ * show included, and the renderer's copy (taken after the frame) caught it
+ * half-cleared - the 3D view flashed. Logging those writes instead cost a
+ * third of the speed and lapped the log (9 Dec 2026: 90K writes a frame).
+ * So such a screen is copied once, when the CPU takes the VBL that latched
+ * it, and that copy is the frame. A write into it during its own frame
+ * then shows a frame late (the real Shifter would show it from its line
+ * on) - nothing tears. */
+#define VS_N     4
+#define VS_BYTES (256u * 1024u)
+typedef struct {
+    volatile uint32_t seq;                /* odd while the CPU copies     */
+    uint64_t t;                           /* when the VBL was taken       */
+    uint32_t base, len;
+    uint8_t *buf;
+} vsnap_t;
+static vsnap_t  vsnap[VS_N];
+static uint32_t vsnap_w;
+int pistorm_stram_unhooked(uint32_t a, uint32_t len);   /* pistorm_natmem.cpp */
+static struct { unsigned taken, used, torn; } vs_st;
 
 /* ======================================================================
  * CPU thread
@@ -267,6 +293,20 @@ void shm_cpu_vbl_taken(void)
     shm_rlen[2] = shm_rlen[1];
     shm_rlo[1]  = shm_rlo[0];
     shm_rlen[1] = g_frame_bytes;
+    const uint32_t b = shm_rlo[1], n = shm_rlen[1];
+    if (vsnap[0].buf && n && n <= VS_BYTES && b + n <= pistorm_stram_top() &&
+        pistorm_stram_unhooked(b, n)) {
+        vsnap_t *v = &vsnap[vsnap_w % VS_N];
+        __atomic_store_n(&v->seq, v->seq + 1u, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        v->t = shm_ticks();
+        v->base = b;
+        v->len = n;
+        memcpy(v->buf, g_natmem + b, n);
+        __atomic_store_n(&v->seq, v->seq + 1u, __ATOMIC_RELEASE);
+        vsnap_w++;
+        vs_st.taken++;
+    }
 }
 
 void shm_cal_poll_slow(uint64_t now)
@@ -353,6 +393,11 @@ int shm_init(const uint8_t *natmem, int ste)
         return -1;
     g_natmem  = natmem;
     g_ste     = ste;
+    for (int i = 0; i < VS_N; i++)
+        vsnap[i].buf = (uint8_t *)malloc(VS_BYTES);
+    for (int i = 0; i < VS_N; i++)
+        if (!vsnap[i].buf)
+            vsnap[0].buf = NULL;          /* no snapshots: copies as before */
     /* Framed like the ST's RGB output on a real monitor. Photos of the same
      * desktop on the same 1080p panel (2 Nov 2026), Shifter output against
      * HDMI: the monitor shows the 320-pixel display across 82% of the
@@ -975,6 +1020,10 @@ static void stats_print(void)
             st.lf[0] / fr, st.lf[1] / fr, st.lf[2] / fr, st.lf[3] / fr, st.lf[4] / fr,
             st.lf[6] / fr, st.lf[5] / fr,
             (unsigned long long)st.top_off, (unsigned long long)st.bottom_off);
+    if (vs_st.taken)                      /* a screen in the stram_direct window */
+        fprintf(stderr, "[SHM] unlogged screen: copied at %u VBLs, %u frames drawn from the copy, %u torn\n",
+                vs_st.taken, vs_st.used, vs_st.torn);
+    vs_st.taken = vs_st.used = vs_st.torn = 0;
     (void)c2us;
     memset(&st, 0, sizeof st);
     st.t0 = now;
@@ -1141,6 +1190,32 @@ static void render_mono(uint32_t *dst, uint32_t pitch, const vstate_t *s)
 static void mono_out(uint32_t *w, uint32_t *h, uint32_t *sw, uint32_t *sh)
 {
     *w = MONO_W; *h = MONO_H; *sw = MONO_W; *sh = MONO_H;
+}
+
+/* the frame's screen, if the CPU copied it at this frame's VBL (a screen
+ * in the stram_direct window, see vsnap): over the live copy */
+static void vsnap_apply(uint32_t lo, uint32_t hi, double O, double P)
+{
+    if (!vsnap[0].buf || hi <= lo)
+        return;
+    for (int i = 0; i < VS_N; i++) {
+        vsnap_t *v = &vsnap[i];
+        const uint32_t s1 = __atomic_load_n(&v->seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u)
+            continue;
+        const double t = (double)v->t;
+        if (t < O || t >= O + P || lo < v->base || hi > v->base + v->len)
+            continue;
+        memcpy(snapbuf, v->buf + (lo - v->base), hi - lo);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&v->seq, __ATOMIC_RELAXED) != s1) {
+            vs_st.torn++;                 /* overwritten meanwhile: live copy */
+            memcpy(snapbuf, g_natmem + lo, hi - lo);
+            return;
+        }
+        vs_st.used++;
+        return;
+    }
 }
 
 /* copy the frame's screen memory [lo, hi) (+8 for a partial last group) */
@@ -1398,6 +1473,7 @@ int shm_render(uint32_t *dst, uint32_t pitch, uint32_t *w, uint32_t *h,
 
     /* pass 2: screen memory as each word was fetched */
     snap_copy(lo, &hi);
+    vsnap_apply(lo, hi, O, P);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     const uint32_t iu = __atomic_load_n(&ring_w, __ATOMIC_ACQUIRE);
     if (iu - i0 >= SHM_RING) {
