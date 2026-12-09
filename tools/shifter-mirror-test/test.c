@@ -22,7 +22,7 @@ uint64_t shm_ticks_host(void) { return fake_t; }
 volatile uint16_t st_palette[16];
 static uint8_t *mem;
 uint32_t pistorm_stram_top(void) { return 0x400000u; }
-/* the screen in the stram_direct window (frames 50-51): writes unlogged */
+/* the screen in the stram_direct window (frames 50-55): writes unlogged */
 static int g_unhooked;
 int pistorm_stram_unhooked(uint32_t a, uint32_t len) { (void)a; (void)len; return g_unhooked; }
 
@@ -246,7 +246,7 @@ int main(void)
         }
         at(k, 0, VBL_OFS_CYC + 200);
         if (k == 50) g_unhooked = 1;
-        if (k == 52) g_unhooked = 0;
+        if (k == 56) g_unhooked = 0;
         shm_cpu_vbl_taken();
         for (int i = 0; i < 313; i++)
             bytes_of_line[i] = 160;
@@ -284,6 +284,14 @@ int main(void)
              * frame must be the screen as it was at its VBL. */
             at(k, 63 + 10, 0);    mem[BASE + 80 * 160] = 0; mem[BASE + 80 * 160 + 1] = 0;
             at(k, 63 + 150, 300); mem[BASE + 70 * 160] = 0; mem[BASE + 70 * 160 + 1] = 0;
+        }
+        if (k == 53) {                         /* base written, then drawn on early */
+            /* Setscreen at line 300 names the finished buffer; the counter
+             * reloads it at line 310; at line 311 - before the next VBL is
+             * even taken - the program starts drawing into it again.
+             * Frame 54 is the buffer as it was when its base was written. */
+            at(k, 300, 0);   io8(0xFF8201, (uint8_t)(BASE >> 16)); io8(0xFF8203, (uint8_t)(BASE >> 8));
+            at(k, 311, 100); mem[BASE + 90 * 160] = 0; mem[BASE + 90 * 160 + 1] = 0;
         }
         if (k == 47) {                         /* bottom border off */
             at(k, 262, 492); io8(0xFF820A, 0x00);
@@ -385,6 +393,16 @@ int main(void)
             at(k + 1, 0, 0);
             mem[BASE + 70 * 160] = 0xFF; mem[BASE + 70 * 160 + 1] = 0xFF;
             mem[BASE + 80 * 160] = 0xFF; mem[BASE + 80 * 160 + 1] = 0xFF;
+        }
+        if (k == 54) {
+            printf("frame 54: drawn on after its reload, before its VBL\n");
+            expect("line 90 as at the base write: 1", dpx(90, 5), WHITE);
+        }
+        if (k == 55) {
+            printf("frame 55: no base write - the VBL copy\n");
+            expect("line 90 now colour 0", dpx(90, 5), BLUE);
+            at(k + 1, 0, 0);
+            mem[BASE + 90 * 160] = 0xFF; mem[BASE + 90 * 160 + 1] = 0xFF;
         }
         if (k == 47) {
             printf("frame 47: bottom border removed\n");
