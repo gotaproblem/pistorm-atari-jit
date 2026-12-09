@@ -46,8 +46,8 @@
  *   effects that depend on 2-cycle precision (a +2 line made with a switch
  *   on cycle 54) are decided on that view. DMA (floppy/ACSI) into the
  *   screen is not logged. Writes through the unhooked direct ST-RAM window
- *   (stram_direct) are not logged - but those never reach the real Shifter
- *   either.
+ *   (stram_direct) are not logged either (nor do they reach the real
+ *   Shifter): a screen there is copied at its VBL instead (vsnap).
  *
  * ENVIRONMENT (tuning and diagnosis)
  *   PISTORM_SHM=0            use the old snapshot mirror
@@ -155,6 +155,81 @@ volatile uint64_t        shm_cal_lo = UINT64_MAX;
 static volatile uint64_t cal_hi, cal_P;
 static volatile uint32_t cal_tries;
 
+/* ---- screens the CPU writes without a log -----------------------------
+ * The stram_direct window (pistorm_natmem.cpp) takes guest writes with no
+ * hook: nothing reaches the real bus and nothing is logged here. A screen
+ * there - Frontier keeps its two at $F0000/$F8000, fixed 1 MB-ST addresses,
+ * inside the window on a 4 MB machine - could not be undone: its program,
+ * at JIT speed, drew several frames per VBL into both buffers, the one on
+ * show included, and the renderer's copy (taken after the frame) caught it
+ * half-cleared - the 3D view flashed. Logging those writes instead cost a
+ * third of the speed and lapped the log (9 Dec 2026: 90K writes a frame).
+ * So such a screen is copied by the CPU once a frame, and the frame is
+ * drawn from the copy. The copy must be of the buffer the counter reload
+ * took (line 310), before the program draws on it again. A double-
+ * buffering program draws on it only after naming the other buffer - a
+ * base write - so the copy is made at the first base write after the
+ * reload (of the base as it stood, i.e. the one reloaded), or at the VBL
+ * if that comes first. One copy a frame. The reload's time comes from the
+ * renderer's lock (vs_R, vs_P).
+ *  - Copied at the VBL only (first cut): at 5-6 screens a VBL the base was
+ *    often written between the reload and the VBL being taken - the copy
+ *    was of the next buffer; 10-50 of 250 frames still flashed.
+ *  - Copied at every base write (second cut): Frontier wrote its base up
+ *    to 5600 times a second - 180 MB/s of copying, and the 32-slot ring
+ *    turned over within a frame: no frame found its copy.
+ * A write into a buffer drawn in place (no base writes) during its own
+ * frame shows a frame late; nothing tears. */
+#define VS_N     8
+#define VS_BYTES (128u * 1024u)
+typedef struct {
+    volatile uint32_t seq;                /* odd while the CPU copies     */
+    uint64_t R;                           /* the reload it is the frame of */
+    uint32_t base, len;
+    uint8_t *buf;
+} vsnap_t;
+static vsnap_t  vsnap[VS_N];
+static uint32_t vsnap_w;
+static volatile uint64_t vs_R, vs_P;      /* a reload's tick and the frame period (renderer) */
+static uint64_t vs_done;                  /* the reload last copied for (CPU) */
+int pistorm_stram_unhooked(uint32_t a, uint32_t len);   /* pistorm_natmem.cpp */
+static struct { unsigned taken, at_base, used, torn; } vs_st;
+
+/* CPU thread, at a base write (b = the base before it) or the VBL (b =
+ * the base now): the first such since the last reload copies b for that
+ * reload, if it is all in the stram_direct window */
+static void vs_check(uint32_t b, int at_base)
+{
+    const uint64_t P = __atomic_load_n(&vs_P, __ATOMIC_RELAXED);
+    uint64_t R = __atomic_load_n(&vs_R, __ATOMIC_RELAXED);
+    if (!vsnap[0].buf || !P || !R)
+        return;
+    const uint64_t now = shm_ticks();
+    /* the last reload at or before now */
+    if (now >= R)
+        R += (now - R) / P * P;
+    else
+        R -= ((R - now) + P - 1u) / P * P;
+    if (R < vs_done + P / 2u)             /* this reload done (the estimate moves a little) */
+        return;
+    vs_done = R;
+    const uint32_t n = g_frame_bytes;
+    if (!n || n > VS_BYTES || b + n > pistorm_stram_top() || !pistorm_stram_unhooked(b, n))
+        return;
+    vsnap_t *v = &vsnap[vsnap_w % VS_N];
+    __atomic_store_n(&v->seq, v->seq + 1u, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    v->R = R;
+    v->base = b;
+    v->len = n;
+    memcpy(v->buf, g_natmem + b, n);
+    __atomic_store_n(&v->seq, v->seq + 1u, __ATOMIC_RELEASE);
+    vsnap_w++;
+    vs_st.taken++;
+    if (at_base)
+        vs_st.at_base++;
+}
+
 /* ======================================================================
  * CPU thread
  * ====================================================================== */
@@ -206,9 +281,12 @@ static void reg_w8(uint64_t t, uint32_t r, uint8_t b)
             ev_push(t, (SHM_K_REG << 24) | 0x0Du, cpu_reg[0x0D], 0);
             cpu_reg[0x0D] = 0;
         }
+        vs_check(shm_rlo[0], 1);          /* before: the base the reload took */
         base_range_update();
-    } else if (r == 0x0D)
+    } else if (r == 0x0D) {
+        vs_check(shm_rlo[0], 1);
         base_range_update();
+    }
 }
 
 static void pal_w16(uint64_t t, unsigned idx, uint16_t w)
@@ -267,6 +345,7 @@ void shm_cpu_vbl_taken(void)
     shm_rlen[2] = shm_rlen[1];
     shm_rlo[1]  = shm_rlo[0];
     shm_rlen[1] = g_frame_bytes;
+    vs_check(shm_rlo[1], 0);
 }
 
 void shm_cal_poll_slow(uint64_t now)
@@ -353,6 +432,11 @@ int shm_init(const uint8_t *natmem, int ste)
         return -1;
     g_natmem  = natmem;
     g_ste     = ste;
+    for (int i = 0; i < VS_N; i++)
+        vsnap[i].buf = (uint8_t *)malloc(VS_BYTES);
+    for (int i = 0; i < VS_N; i++)
+        if (!vsnap[i].buf)
+            vsnap[0].buf = NULL;          /* no snapshots: copies as before */
     /* Framed like the ST's RGB output on a real monitor. Photos of the same
      * desktop on the same 1080p panel (2 Nov 2026), Shifter output against
      * HDMI: the monitor shows the 320-pixel display across 82% of the
@@ -975,6 +1059,11 @@ static void stats_print(void)
             st.lf[0] / fr, st.lf[1] / fr, st.lf[2] / fr, st.lf[3] / fr, st.lf[4] / fr,
             st.lf[6] / fr, st.lf[5] / fr,
             (unsigned long long)st.top_off, (unsigned long long)st.bottom_off);
+    if (vs_st.taken)                      /* a screen in the stram_direct window */
+        fprintf(stderr, "[SHM] unlogged screen: %u copies (%u at a base write, the rest at the VBL), "
+                "%u frames drawn from a copy, %u torn\n",
+                vs_st.taken, vs_st.at_base, vs_st.used, vs_st.torn);
+    memset(&vs_st, 0, sizeof vs_st);
     (void)c2us;
     memset(&st, 0, sizeof st);
     st.t0 = now;
@@ -1141,6 +1230,34 @@ static void render_mono(uint32_t *dst, uint32_t pitch, const vstate_t *s)
 static void mono_out(uint32_t *w, uint32_t *h, uint32_t *sw, uint32_t *sh)
 {
     *w = MONO_W; *h = MONO_H; *sw = MONO_W; *sh = MONO_H;
+}
+
+/* the frame's screen, if the CPU copied it for the reload R that started
+ * it (a screen in the stram_direct window, see vsnap): over the live copy.
+ * Tells the CPU the next reload. */
+static void vsnap_apply(uint32_t lo, uint32_t hi, double P, double R)
+{
+    __atomic_store_n(&vs_P, (uint64_t)P, __ATOMIC_RELAXED);
+    __atomic_store_n(&vs_R, (uint64_t)(R + P), __ATOMIC_RELAXED);
+    if (!vsnap[0].buf || hi <= lo)
+        return;
+    for (int i = 0; i < VS_N; i++) {
+        vsnap_t *v = &vsnap[i];
+        const uint32_t s1 = __atomic_load_n(&v->seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u)
+            continue;
+        if (fabs((double)v->R - R) > P / 2 || lo < v->base || hi > v->base + v->len)
+            continue;
+        memcpy(snapbuf, v->buf + (lo - v->base), hi - lo);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&v->seq, __ATOMIC_RELAXED) != s1) {
+            vs_st.torn++;                 /* overwritten meanwhile: live copy */
+            memcpy(snapbuf, g_natmem + lo, hi - lo);
+            return;
+        }
+        vs_st.used++;
+        return;
+    }
 }
 
 /* copy the frame's screen memory [lo, hi) (+8 for a partial last group) */
@@ -1398,6 +1515,7 @@ int shm_render(uint32_t *dst, uint32_t pitch, uint32_t *w, uint32_t *h,
 
     /* pass 2: screen memory as each word was fetched */
     snap_copy(lo, &hi);
+    vsnap_apply(lo, hi, P, R);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     const uint32_t iu = __atomic_load_n(&ring_w, __ATOMIC_ACQUIRE);
     if (iu - i0 >= SHM_RING) {

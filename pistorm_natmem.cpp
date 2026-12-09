@@ -6182,6 +6182,18 @@ static void stram_alias_apply_banks(void)
 /* x0 is arg(adr)->result; x19-x28 (incl the JIT's R_MEMSTART=x27 and   */
 /* R_REGSTRUCT=x28) are callee-saved and preserved by the C helper.    */
 /* ------------------------------------------------------------------ */
+/* shifter_mirror.c: is [a, a+len) all in the stram_direct window (writes
+ * neither logged nor on the bus)? Asked on the CPU thread at each VBL. */
+extern "C" int pistorm_stram_unhooked(uint32_t a, uint32_t len)
+{
+    if (!len)
+        return 0;
+    for (uint32_t p = a & ~0xFFFFu; p < a + len; p += 0x10000u)
+        if (mem_banks[bankindex(p)] != &pistorm_lowram_bank)
+            return 0;
+    return 1;
+}
+
 extern "C" uae_u32 pistorm_grd_dispatch_l(uae_u32 adr) { return mem_banks[bankindex(adr)]->lget(adr); }
 extern "C" uae_u32 pistorm_grd_dispatch_w(uae_u32 adr) { return mem_banks[bankindex(adr)]->wget(adr); }
 extern "C" uae_u32 pistorm_grd_dispatch_b(uae_u32 adr) { return mem_banks[bankindex(adr)]->bget(adr); }
