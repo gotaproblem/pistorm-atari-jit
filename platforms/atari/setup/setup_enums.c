@@ -382,6 +382,7 @@ static const struct { const char *key; int tab; int kind; const char *tick; } ca
     { "stbox_slice_cyc",SE_TAB_TUNING,  SE_K_INT,    "64"      },
     { "stbox_telemetry",SE_TAB_TUNING,  SE_K_SWITCH, "1"       },
     { "ipl_confirm_ns", SE_TAB_TUNING,  SE_K_INT,    "2000"    },
+    { "hbl",            SE_TAB_TUNING,  SE_K_SWITCH, "1"       },
     { "blit_trace",     SE_TAB_TUNING,  SE_K_INT,    "0"       },
     /* the HDMI audio buffer (SDL device frames): a tuning knob, not a
      * sound choice - the default suits everything but very heavy JIT load */
@@ -552,6 +553,7 @@ const char *se_machine_min_cpu(const char *machine)
  */
 static const struct { const char *key; const char *off; int on; } absent_on[] = {
     { "lmc",            "0",        1 },
+    { "hbl",            "0",        1 },
     { "drm_dirtyband",  "0",        1 },
     { "comp_constjump", "0",        0 },   /* off unless given (jit_glue) */
     { "compnf",         "0",        0 },

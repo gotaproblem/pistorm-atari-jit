@@ -26,6 +26,7 @@ volatile int pst_blit_timed_ns   = 0;
 volatile int pst_ym_gain_x100    = 100;
 volatile int pst_ym_lag_ms       = 100;
 volatile int pst_lmc             = 1;
+volatile int pst_hbl             = 1;
 volatile int pst_audio_frames    = 2048;
 
 volatile int pst_mouse_thresh    = 0;
@@ -158,6 +159,7 @@ void psctrl_tunables_init(void)
   pst_ym_gain_x100   = env_gain_x100("PISTORM_YM_GAIN",    pst_ym_gain_x100);
   pst_ym_lag_ms      = env_int ("PISTORM_YM_LAG_MS",       pst_ym_lag_ms, 5, 200);
   pst_lmc            = env_bool("PISTORM_LMC",             pst_lmc);
+  pst_hbl            = env_bool("PISTORM_HBL",             pst_hbl);
   pst_audio_frames   = env_int ("PISTORM_AUDIO_FRAMES",    pst_audio_frames, 512, 8192);
 
   pst_mouse_thresh   = env_int ("PISTORM_MOUSE_THRESH",    pst_mouse_thresh, 0, 15);

@@ -1997,7 +1997,13 @@ static void *ipl_task(void *)
        * av_held. A real HBL handler returns 0 here and is delivered normally. */
       if (ipl == 2)
       {
-        if (pistorm_hbl_handler_is_rte())
+        /* `hbl 0` (pst_hbl): never deliver level 2. For guests that have
+         * no use for it - APJ-OS: an ARAnyM EmuTOS, MiNT, XaAES, fVDI.
+         * MiNT idles in STOP at mask 0; every line's HBL woke it (EmuTOS's
+         * int_hbl raises the mask, MiNT lowers it again), and the
+         * taskbar read 30-100% CPU on an idle desktop (10 Dec 2026, 3600
+         * HBLs a second with re-arming off, every line with it on). */
+        if (!pst_hbl || pistorm_hbl_handler_is_rte())
         {
           av_held = 2;
           __asm__ volatile("mrs %0, cntvct_el0" : "=r"(av2_tick));

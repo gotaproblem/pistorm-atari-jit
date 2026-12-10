@@ -62,6 +62,7 @@ extern volatile int pst_blit_timed_ns;
 extern volatile int pst_ym_gain_x100;     /* 0..400, hundredths of unity  */
 extern volatile int pst_ym_lag_ms;        /* 5..200                       */
 extern volatile int pst_lmc;              /* 0/1 LMC1992 shadow           */
+extern volatile int pst_hbl;              /* 0: never deliver HBL (level 2) */
 extern volatile int pst_audio_frames;     /* 512..8192, boot only         */
 
 /* --- input --------------------------------------------------------- */

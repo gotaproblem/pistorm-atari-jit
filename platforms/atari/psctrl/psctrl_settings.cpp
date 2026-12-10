@@ -901,6 +901,7 @@ LIVE_BOOL("gemdos_debug", "GEMDOS trace", PS_TAB_DEBUG, &pst_dbg_gemdos, NULL),
 LIVE_BOOL("stram_debug", "ST-RAM trace", PS_TAB_DEBUG, &pst_dbg_stram, NULL),
 
 /* -------------------------------------------------------- Advanced --- */
+LIVE_BOOL("hbl", "HBL interrupts", PS_TAB_ADV, &pst_hbl, NULL),
 ITEM("save_cfg", "Save to .cfg", PS_TAB_ADV, PS_K_ACTION, PS_C_LIVE,
      PS_U_NONE, 0, 0, 0, NULL, 0, 0, NULL, jg_zero, NULL, NULL),
 RO_INT("cfg_dirty", "Unsaved boot changes", PS_TAB_ADV, PS_U_NONE, NULL)
