@@ -1085,16 +1085,16 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
     <div class="sec-head" style="margin-bottom:0">
       <span class="eyebrow">Raspberry Pi 3B</span>
       <h2>The smallest board that runs APJ-OS</h2>
-      <p>The same benchmark on APJ-OS 1.0 on a Raspberry Pi 3B 1&nbsp;GB, a JIT 68040 with FPU as on the other boards. Run on 13 December 2026. The Pi 3B's Cortex-A53 is an older, in-order core, and its memory is LPDDR2, so it runs at roughly a third of a stock Pi 4 on most figures. That is still over a hundred times an 8&nbsp;MHz ST.</p>
+      <p>The same benchmark on APJ-OS 1.0 on a Raspberry Pi 3B 1&nbsp;GB at its stock 1.2&nbsp;GHz, a JIT 68040 with FPU as on the other boards. Run on 13 December 2026. The Pi 3B's Cortex-A53 is an older, in-order core, and its memory is LPDDR2, so it runs at roughly a third of a stock Pi 4 on most figures. That is still over a hundred times an 8&nbsp;MHz ST.</p>
     </div>
     <div class="hero-num">
-      <div><span class="big">111×</span><span class="lbl">an 8&nbsp;MHz ST by Dhrystone 2.1</span></div>
+      <div><span class="big">111×</span><span class="lbl">an 8&nbsp;MHz ST by Dhrystone 2.1, at a stock 1.2&nbsp;GHz</span></div>
       <div><span class="big">88</span><span class="lbl">DMIPS, 0.29× a stock Pi 4</span></div>
       <div><span class="big">318</span><span class="lbl">CoreMark, 020+ build, 0.30× a stock Pi 4</span></div>
     </div>
 
     <div class="tbl-wrap"><table class="cmp">
-      <thead><tr><th>Test</th><th>Pi 3B</th><th>Pi 4, 1.5&nbsp;GHz</th><th>Pi 3B vs Pi 4 stock</th></tr></thead>
+      <thead><tr><th>Test</th><th>Pi 3B, 1.2&nbsp;GHz</th><th>Pi 4, 1.5&nbsp;GHz</th><th>Pi 3B vs Pi 4 stock</th></tr></thead>
       <tbody>
         <tr class="grp"><td colspan="4">Processor</td></tr>
         <tr><td>Dhrystone 2.1</td><td class="num">88.29 DMIPS</td><td class="num">304.66 DMIPS</td><td class="num">×0.29</td></tr>
@@ -1117,11 +1117,11 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
         <tr><td>fVDI blit throughput</td><td class="num">84,705 KB/s</td><td class="num">407,547 KB/s</td><td class="num">×0.21</td></tr>
       </tbody>
     </table></div>
-    <p class="caption">The ALU and tight-loop figures hold up best, at half a Pi 4's: short register-only code suits the A53. Anything that goes to memory falls to a quarter or a third, and the fVDI blit, which is the Pi copying pixels, falls furthest (×0.21), so drawing takes 41% of a 3D frame where it takes 29% on a Pi 4. CoreMark 1.0 : 317.586344 / GCC12.3.0 -O2 -m68020-60 / STACK, 12.5&nbsp;s. PSCTRL noted 7 JIT cache flushes, as on the Pi 4 and Pi 5.</p>
+    <p class="caption">The Pi 3B runs at 80% of a stock Pi 4's clock, so most of the gap is the core and the memory, not the clock. The ALU and tight-loop figures hold up best, at half a Pi 4's: short register-only code suits the A53. Anything that goes to memory falls to a quarter or a third, and the fVDI blit, which is the Pi copying pixels, falls furthest (×0.21), so drawing takes 41% of a 3D frame where it takes 29% on a Pi 4. CoreMark 1.0 : 317.586344 / GCC12.3.0 -O2 -m68020-60 / STACK, 12.5&nbsp;s. PSCTRL noted 7 JIT cache flushes, as on the Pi 4 and Pi 5.</p>
 
     <figure style="margin:0;min-width:0">
       <a href="pi3b-bench.png" class="shot"><img src="pi3b-bench.png" width="1920" height="1080" loading="lazy" alt="The Bench tab of APJ-OS Settings on a Pi 3B: Dhrystone 88.29 DMIPS (x110.8 ST), CoreMark 317.58, FPU 130.63 MFLOPS; the taskbar shows 68040+FPU, Pi3B 1GB, APJ-OS v1.0"></a>
-      <figcaption class="caption">Pi 3B 1&nbsp;GB, 55.8&nbsp;°C. A screen dump from the machine.</figcaption>
+      <figcaption class="caption">Pi 3B 1&nbsp;GB, stock 1.2&nbsp;GHz, 55.8&nbsp;°C. A screen dump from the machine.</figcaption>
     </figure>
   </div>
 </section>
