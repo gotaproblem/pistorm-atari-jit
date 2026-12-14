@@ -880,6 +880,8 @@ fi
 # --------------------------------------------------------------------------
 if ask DOS "Install DOS games (psdos + DOSBox Pure, builds for ~30 minutes)?" n; then
   say "Building psdos"
+  # libslirp: the DOS PC's network card (Windows 9x) on the Pi's network
+  sudo apt-get install -y libslirp-dev || say "libslirp-dev not installed - psdos builds without networking"
   make -C "$HERE/psdos" psdos || die "psdos did not build - see psdos/Makefile"
   if [ ! -e "$HERE/psdos/dosbox_pure_libretro.so" ]; then
     say "Building the DOSBox Pure core (about 30 minutes on two cores)"
