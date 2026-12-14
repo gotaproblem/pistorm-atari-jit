@@ -326,6 +326,12 @@ static void apply_av_info(const struct retro_system_av_info *av)
 
 static bool RETRO_CALLCONV environment(unsigned cmd, void *data)
 {
+  /* The switch is on the command without its EXPERIMENTAL bit, so a case
+   * for an experimental command must drop the bit too: written plainly
+   * (GET_VFS_INTERFACE = 45 | EXPERIMENTAL) it could never match. The VFS
+   * one never did - DOSBox Pure's system-folder scan had no directory
+   * functions, found no installed OS, and its start menu never offered
+   * "Run Installed Operating System" (Windows 95, 14 Dec 2026). */
   switch (cmd & ~RETRO_ENVIRONMENT_EXPERIMENTAL) {
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
       ((struct retro_log_callback *)data)->log = core_log;
@@ -383,7 +389,7 @@ static bool RETRO_CALLCONV environment(unsigned cmd, void *data)
     case RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK:
       g_kbd_cb = ((const struct retro_keyboard_callback *)data)->callback;
       return true;
-    case RETRO_ENVIRONMENT_GET_VFS_INTERFACE: {
+    case RETRO_ENVIRONMENT_GET_VFS_INTERFACE & ~RETRO_ENVIRONMENT_EXPERIMENTAL: {
       struct retro_vfs_interface_info *vi = data;
       if (vi->required_interface_version > 3)
         return false;
@@ -402,10 +408,10 @@ static bool RETRO_CALLCONV environment(unsigned cmd, void *data)
     case RETRO_ENVIRONMENT_SHUTDOWN:
       g_core_exit = 1;
       return true;
-    case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+    case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE & ~RETRO_ENVIRONMENT_EXPERIMENTAL:
       *(int *)data = 3;
       return true;
-    case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
+    case RETRO_ENVIRONMENT_GET_FASTFORWARDING & ~RETRO_ENVIRONMENT_EXPERIMENTAL:
       *(bool *)data = false;
       return true;
     case RETRO_ENVIRONMENT_GET_CAN_DUPE:
