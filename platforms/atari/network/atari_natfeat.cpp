@@ -6327,6 +6327,15 @@ static void psdos_dosgem_stats(int what, uint64_t us)
 {
   static uint64_t since, polls, takes, fetch_us, after_sum, after_max, t_take;
   static uint64_t blit_n0, blit_us0, blit_px0;
+  /* Off unless asked for (PISTORM_PSDOS_STATS=1): a line every 5 s for as
+   * long as the window is open filled the console and the journal. */
+  static int on = -1;
+  if (on < 0) {
+    const char *e = getenv("PISTORM_PSDOS_STATS");
+    on = e && *e && *e != '0';
+  }
+  if (!on)
+    return;
   const uint64_t now = get_time_us();
   if (what == 0) {                         /* POLL */
     polls++;
