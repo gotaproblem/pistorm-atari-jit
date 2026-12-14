@@ -2157,6 +2157,13 @@ static void screendump_signal(int sig)
     g_screendump_req = 1;
 }
 
+/* the same from the Ctrl+Alt+Help hotkey (kbd_usb.c); the render thread
+ * takes it at its next frame. Nothing happens without HDMI output. */
+void display_request_screendump(void)
+{
+    g_screendump_req = 1;
+}
+
 //void screenDump(int w, int h)
 //{
  //   (void)w;
