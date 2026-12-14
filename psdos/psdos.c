@@ -1004,6 +1004,14 @@ static void reexec_for_load(const char *path)
 {
   char buf[64];
   int fds[3] = { g_client_fd, g_listen_fd, g_shm_fd };
+  /* Unload the core first, as a normal exit does. exec throws away the
+   * process without running the core's teardown, and DOSBox Pure writes a
+   * disk image through stdio: writes still in the FILE buffer were lost.
+   * Windows 95 on a .vhd found its disk unclean and ran ScanDisk at the
+   * next boot (2 of 4 boots, 14 Dec 2026) whenever another image was
+   * opened, or the PC reset after shutting down, without quitting DOSGEM
+   * in between. */
+  core_unload_ex(1);
   /* everything the core opened (a game's ZIP, an ISO) must NOT ride
    * along into the next game's process; only our three do */
 #ifdef SYS_close_range
