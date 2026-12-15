@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
 html{-webkit-text-size-adjust:100%} body{margin:0} img{max-width:100%} [hidden]{display:none!important}
-/* Layout: a small multi-page site in one file (hash routes: home, benchmarks, config, psctrl). Sticky nav; pages alternate prose with GEM-style "window" panels. */
+/* Layout: a small multi-page site in one file (hash routes: home, stl, config, psctrl, stbox, dos, benchmarks). Sticky nav; pages alternate prose with GEM-style "window" panels. */
 :root {
   --bg: #f3f5f2;
   --surface: #ffffff;
@@ -291,9 +291,11 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: 
     <ul>
       <li><a href="#home" data-link="home">Home</a></li>
       <li><a href="#install" data-link="home">Install</a></li>
+      <li><a href="#stl" data-link="stl">STL</a></li>
       <li><a href="#config" data-link="config">Config</a></li>
-      <li><a href="#psctrl" data-link="psctrl">PSCTRL</a></li>
+      <li><a href="#psctrl" data-link="psctrl">Settings</a></li>
       <li><a href="#stbox" data-link="stbox">ST Box</a></li>
+      <li><a href="#dos" data-link="dos">DOS</a></li>
       <li><a href="#benchmarks" data-link="benchmarks">Benchmarks</a></li>
       <li><a href="#apjos" data-link="home">APJ-OS</a></li>
       <li><a href="https://github.com/gotaproblem/pistorm-atari-jit">GitHub</a></li>
@@ -327,12 +329,9 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: 
 <span class="p">$</span> sudo ./ataritest --reset
 <span class="p">$</span> sudo ./ataritest --memory tests=rw
 
-<span class="c"># start the launcher: the setup page comes</span>
-<span class="c"># up on the ST monitor and on HDMI</span>
-<span class="p">$</span> sh run-pistorm.sh
-
-<span class="c"># or boot the last build straight away</span>
-<span class="p">$</span> sh run-pistorm.sh --no-setup</pre>
+<span class="c"># start STL, the launcher: your builds come</span>
+<span class="c"># up as icons on the ST monitor</span>
+<span class="p">$</span> sudo sh run-pistorm.sh</pre>
     </div>
   </div>
 </header>
@@ -398,6 +397,15 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: 
         <div class="feat"><h4>ST Box</h4><p>A sandboxed 68000 ST or STe in a resizable GEM window under APJ-OS, for games that want a plain machine. <a href="#stbox">More</a></p></div>
       </div>
     </div>
+
+    <div class="feat-group">
+      <h3>Launcher and extras</h3>
+      <div class="features">
+        <div class="feat"><h4>STL, the ST launcher</h4><p>The machine boots to a desktop of your builds on the ST's monitor, with a file manager, the Pi's status and one-click floppy games. <a href="#stl">More</a></p></div>
+        <div class="feat"><h4>DOS and Windows 95</h4><p>DOSBox Pure on the Pi, shown in a GEM window by DOSGEM. DOS games, and Windows 95 with networking. <a href="#dos">More</a></p></div>
+        <div class="feat"><h4>Hotkeys and the clock</h4><p>Ctrl+Alt+Undo back to STL, Ctrl+Alt+Help for a screen dump. On a plain ST, GEM gets the date and time from the Pi.</p></div>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -429,7 +437,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: 
           <dt>STe</dt><dd>A custom STe board, available online or from users on the Discord</dd>
           <dt>CPLD</dt><dd>PiStorm firmware 0.83a or later; 1.1b recommended (EPM240 and EPM570 builds). The emulator won't start on older firmware</dd>
         </dl>
-        <p class="note">The CPLD firmware does 68000 bus arbitration, so the ST's DMA chip works: real ACSI hard disks, and the real floppy drive or a Gotek.</p>
+        <p class="note">The CPLD firmware does 68000 bus arbitration, so the ST's DMA chip works: real ACSI hard disks, and the real floppy drive or a Gotek. Flash it from the Pi with <code>rtl/pistormflash</code>, which runs on the Pi 3, 4 and 5.</p>
       </div>
     </div>
   </div>
@@ -471,7 +479,7 @@ git clone https://github.com/gotaproblem/pistorm-atari-jit.git</pre></div>
       </li>
       <li>
         <h3>Run the installer and reboot</h3>
-        <p>It checks the OS, installs dependencies, merges the boot firmware settings, builds the emulator and puts the file tree in place. It asks about the autostart service, a Samba share and the web browser engine.</p>
+        <p>It checks the OS, installs dependencies, merges the boot firmware settings, builds the emulator and puts the file tree in place. It asks about the autostart service, a Samba share, the web browser engine and DOS games.</p>
         <div class="cmd"><button class="copy-btn" type="button">Copy</button>
 <pre class="term">cd ~/pistorm-atari-jit
 ./install-full.sh
@@ -486,8 +494,8 @@ sudo ./ataritest --reset
 sudo ./ataritest --memory tests=rw</pre></div>
       </li>
       <li>
-        <h3>Boot from the setup page</h3>
-        <p>The launcher shows your builds with a countdown on the last one. <kbd>Enter</kbd> boots, <kbd>E</kbd> edits. See <a href="#config">Config</a> for what each setting does.</p>
+        <h3>Boot into STL</h3>
+        <p>The machine starts in <a href="#stl">STL</a>, a desktop with an icon for each build. <kbd>Enter</kbd> launches, <kbd>F2</kbd> edits. See <a href="#config">Config</a> for what each setting does.</p>
         <div class="cmd"><button class="copy-btn" type="button">Copy</button>
 <pre class="term">sh run-pistorm.sh</pre></div>
       </li>
@@ -499,8 +507,8 @@ sudo ./ataritest --memory tests=rw</pre></div>
   <div class="wrap">
     <div class="apj">
       <div style="min-width:0">
-        <a href="apjos-desktop.png" class="shot"><img src="apjos-desktop.png" width="1920" height="1080" alt="APJ-OS 1.0 desktop at 1920×1080 with drive icons, the taskbar showing CPU 8%, 59.8°C, 68040+FPU, Pi4B 2GB, and PSCTRL's benchmark tab open"></a>
-        <p class="caption">APJ-OS 1.0 on a Pi 4B 2 GB at 1920×1080, with PSCTRL's benchmark results. A screen dump from the machine.</p>
+        <a href="apjos-desktop.png" class="shot"><img src="apjos-desktop.png" width="1920" height="1080" alt="APJ-OS 1.0 desktop at 1920×1080 with drive icons, the taskbar showing CPU 8%, 59.8°C, 68040+FPU, Pi4B 2GB, and the benchmark tab of APJ-OS Settings open"></a>
+        <p class="caption">APJ-OS 1.0 on a Pi 4B 2 GB at 1920×1080, with the benchmark results in APJ-OS Settings. A screen dump from the machine.</p>
       </div>
       <div style="display:grid;gap:22px;min-width:0">
         <span class="eyebrow">APJ-OS 1.0</span>
@@ -508,8 +516,8 @@ sudo ./ataritest --memory tests=rw</pre></div>
         <p class="lede">A ready-to-flash distribution: the emulator plus FreeMiNT, XaAES and the Bespoke Desktop, at up to 1920×1080 in 32-bit colour over HDMI.</p>
         <ul class="list">
           <li><strong>Fluent theme</strong><span>Flat window chrome, themed menus and dialogs, anti-aliased text, a live PiStorm taskbar and four virtual desktops.</span></li>
-          <li><strong>Apps that use the Pi</strong><span>PDFGEM reads PDFs and WEBGEM browses the web, both rendered on the Pi. MP3GEM and VIDGEM play audio and video.</span></li>
-          <li><strong>Control and monitoring</strong><span><a href="#psctrl">PSCTRL</a> changes settings on the running machine. PSMON shows the JIT, memory and the Pi's clock and temperature.</span></li>
+          <li><strong>Apps that use the Pi</strong><span>PDFGEM reads PDFs and WEBGEM browses the web, both rendered on the Pi. MP3GEM and VIDGEM play audio and video. <a href="#dos">DOSGEM</a> runs DOS games and Windows 95.</span></li>
+          <li><strong>Control and monitoring</strong><span><a href="#psctrl">APJ-OS Settings</a> changes settings on the running machine. APJ-OS Monitor shows the JIT, memory and the Pi's clock and temperature.</span></li>
           <li><strong>Old software still runs</strong><span>Legacy GEM programs keep their layout. The theme restyles them without resizing anything.</span></li>
         </ul>
         <div class="cta"><a class="btn primary" href="https://github.com/gotaproblem/apj-os">Get APJ-OS</a></div>
@@ -518,7 +526,7 @@ sudo ./ataritest --memory tests=rw</pre></div>
     <div class="repos">
       <a class="repo" href="https://github.com/gotaproblem/pistorm-atari-jit"><span class="n">pistorm-atari-jit</span><span class="b">main</span><p>The emulator, JIT and NatFeats.</p></a>
       <a class="repo" href="https://github.com/gotaproblem/apj-os"><span class="n">apj-os</span><span class="b">main</span><p>The distribution and SD image build.</p></a>
-      <a class="repo" href="https://github.com/gotaproblem/apj-os-tools"><span class="n">apj-os-tools</span><span class="b">main</span><p>PSCTRL, PSMON, PDFGEM, WEBGEM, MP3GEM, VIDGEM, skins.</p></a>
+      <a class="repo" href="https://github.com/gotaproblem/apj-os-tools"><span class="n">apj-os-tools</span><span class="b">main</span><p>APJ-OS Settings and Monitor (PSCTRL, PSMON), PDFGEM, WEBGEM, MP3GEM, VIDGEM, DOSGEM, skins.</p></a>
       <a class="repo" href="https://github.com/gotaproblem/freemint/tree/apj-os-fluent"><span class="n">freemint</span><span class="b">apj-os-fluent</span><p>XaAES with the Fluent renderer and window chrome.</p></a>
       <a class="repo" href="https://github.com/gotaproblem/teradesk/tree/apj-os-fluent"><span class="n">teradesk</span><span class="b">apj-os-fluent</span><p>The Bespoke Desktop: taskbar, themes, workspaces.</p></a>
       <a class="repo" href="https://github.com/gotaproblem/toswin2/tree/apj-os-fluent"><span class="n">toswin2</span><span class="b">apj-os-fluent</span><p>Terminal windows with themed text.</p></a>
@@ -583,7 +591,7 @@ sudo ./ataritest --memory tests=rw</pre></div>
   <div class="wrap">
     <span class="eyebrow">Configuration</span>
     <h1>One file, any number of machines</h1>
-    <p class="lede">Everything lives in <code>configs/psctrl.cfg</code>. Each <code>[section]</code> is a build: a complete machine. You rarely need to edit it by hand, because the setup page and PSCTRL both write it.</p>
+    <p class="lede">Everything lives in <code>configs/psctrl.cfg</code>. Each <code>[section]</code> is a build: a complete machine. You rarely need to edit it by hand, because STL and APJ-OS Settings both write it.</p>
   </div>
 </header>
 
@@ -591,7 +599,7 @@ sudo ./ataritest --memory tests=rw</pre></div>
   <div class="wrap two">
     <div class="prose">
       <h2>Shape of the file</h2>
-      <p>A <code>[psctrl]</code> block holds the setup page's own settings. Every other section is a build, and the emulator loads exactly one of them: the one you pick on the page, or the <code>boot</code> key.</p>
+      <p>A <code>[psctrl]</code> block holds STL's own settings. Every other section is a build, and the emulator loads exactly one of them: the one you launch in STL, or the <code>boot</code> key.</p>
       <p>Nothing is inherited between builds. Each says everything it needs. Lines are <code>key value</code>, <code>#</code> starts a comment, and a key on its own means on. Sizes are in KB unless you add <code>M</code> or <code>G</code>.</p>
       <p>A build whose name starts with <code>apj</code> gets the APJ-OS-only keys on the page. The installer copies the default file in once and never overwrites yours.</p>
     </div>
@@ -626,21 +634,19 @@ hostfs S /home/pistorm/atari-share</pre>
 <section class="block">
   <div class="wrap">
     <div class="sec-head">
-      <span class="eyebrow">Setup page</span>
+      <span class="eyebrow">STL</span>
       <h2>Pick a machine before the 68k boots</h2>
-      <p>Drawn by the Pi on the ST's own video and mirrored to HDMI. It works with the ST keyboard, a USB keyboard or a gamepad. Nothing is written until you save or boot.</p>
+      <p>STL, the ST launcher, shows every build as an icon on the ST's own monitor, and on HDMI if you want it. It works with the ST keyboard, USB and Bluetooth ones, or a gamepad.</p>
     </div>
     <div class="keys">
-      <div class="key"><kbd>Enter</kbd><span>Boot the build under the cursor</span></div>
-      <div class="key"><kbd>E</kbd><span>Edit it</span></div>
-      <div class="key"><kbd>N</kbd><span>New build, empty or a copy</span></div>
-      <div class="key"><kbd>D</kbd><span>Delete a build</span></div>
-      <div class="key"><kbd>S</kbd><span>Save</span></div>
-      <div class="key"><kbd>F12</kbd><span>Screen dump (Help on the ST)</span></div>
-      <div class="key"><kbd>Esc</kbd><span>Leave and boot the last build</span></div>
-      <div class="key"><kbd>C</kbd> <kbd>M</kbd><span>Clock and date format</span></div>
+      <div class="key"><kbd>Enter</kbd><span>Launch the selected build</span></div>
+      <div class="key"><kbd>F2</kbd><span>Edit its settings</span></div>
+      <div class="key"><kbd>F4</kbd><span>New build, empty or a copy</span></div>
+      <div class="key"><kbd>F7</kbd><span>What starts at power-on, and after how long</span></div>
+      <div class="key"><kbd>Help</kbd><span>Screen dump (F12 on a PC keyboard)</span></div>
+      <div class="key"><kbd>F10</kbd><span>Shut the Pi down</span></div>
     </div>
-    <p class="caption">The editor has seven tabs: Machine, Video, Sound, Input, Drives, Network and Tuning. Skip the page with <code>countdown 0</code> or <code>--no-setup</code>.</p>
+    <p class="caption">Right-click an icon to rename, duplicate or delete a build. Everything else about STL is on <a href="#stl">its own page</a>. <code>PISTORM_STL=0</code> brings back the old setup page.</p>
   </div>
 </section>
 
@@ -706,9 +712,9 @@ hostfs S /home/pistorm/atari-share</pre>
 <div data-page="psctrl">
 <header class="page-head">
   <div class="wrap">
-    <span class="eyebrow">PSCTRL · desk accessory</span>
-    <h1>Change the running machine from the Atari</h1>
-    <p class="lede">PSCTRL puts every switch and tunable the emulator has in one window, and applies changes while your program runs. It ships as <code>PSCTRL.ACC</code> and <code>PSCTRL.PRG</code> in apj-os-tools.</p>
+    <span class="eyebrow">APJ-OS Settings · PSCTRL desk accessory</span>
+    <h1>Change the running machine from APJ-OS</h1>
+    <p class="lede">APJ-OS Settings puts the emulator's switches and tunables in one window, and applies changes while your program runs. It ships as <code>PSCTRL.ACC</code> and <code>PSCTRL.PRG</code> in apj-os-tools. Plain TOS and games builds are set up in <a href="#stl">STL</a>, which writes the same <code>psctrl.cfg</code>.</p>
   </div>
 </header>
 
@@ -716,14 +722,16 @@ hostfs S /home/pistorm/atari-share</pre>
   <div class="wrap two">
     <div class="prose">
       <h2>Why an accessory</h2>
-      <p>An accessory sits in the Desk menu of every application under TOS and XaAES, so you can open it while a game or the ST Box is running. That's the point: <code>jit_power</code> is worth moving against the game you're actually playing.</p>
+      <p>An accessory sits in the Desk menu of every application under XaAES, so you can open it while a game or the ST Box is running. That's the point: <code>jit_power</code> is worth moving against the game you're actually playing.</p>
       <p>Put <code>PSCTRL.ACC</code> in the root of the boot drive and the skins in <code>C:\GEMSYS\SKINS\</code>. It follows the desktop's Fluent theme at 100, 125 or 175% scale. Without a skin it still runs on plain controls.</p>
       <h2 style="margin-top:20px">It describes itself</h2>
-      <p>No control is compiled into the program. At startup it asks the emulator for every setting, with its key, title, tab, kind, range and current value, and builds the tabs from the answers. A new emulator switch shows up without rebuilding PSCTRL.</p>
+      <p>No control is compiled into the program. At startup it asks the emulator for every setting, with its key, title, tab, kind, range and current value, and builds the tabs from the answers. A new emulator switch shows up without rebuilding it.</p>
+      <h2 style="margin-top:20px">Only what a running APJ-OS needs</h2>
+      <p>The CPU, Video and Audio settings are the machine's shape, fixed before the build starts, so they live in STL rather than here. The ST Box tab covers the box's TOS, machine, CPU speed, floppy, IDE and ACSI disks and hostfs drives, and none of them needs an emulator restart.</p>
     </div>
     <div class="panel">
       <h3>Tabs</h3>
-      <div class="tabs-strip"><span>JIT</span><span>Bench</span><span>CPU</span><span>Video</span><span>Audio</span><span>Input</span><span>ST Box</span><span>Floppy</span><span>Network</span><span>Debug</span><span>Advanced</span></div>
+      <div class="tabs-strip"><span>JIT</span><span>Bench</span><span>Input</span><span>ST Box</span><span>Floppy</span><span>Network</span><span>Debug</span><span>Advanced</span></div>
       <h3 style="margin-top:8px">Controls</h3>
       <div class="tbl-wrap"><table style="min-width:0">
         <tbody>
@@ -731,7 +739,7 @@ hostfs S /home/pistorm/atari-share</pre>
           <tr><td>A few short choices</td><td class="muted">radio buttons</td></tr>
           <tr><td>Longer lists</td><td class="muted">a pop-up list</td></tr>
           <tr><td>Numbers</td><td class="muted">a slider with the value</td></tr>
-          <tr><td>Files</td><td class="muted">a field that lists the Pi's images</td></tr>
+          <tr><td>Files</td><td class="muted">the full GEM file selector</td></tr>
           <tr><td>Live readouts</td><td class="muted">refreshed twice a second</td></tr>
         </tbody>
       </table></div>
@@ -780,9 +788,9 @@ hostfs S /home/pistorm/atari-share</pre>
 <section class="block">
   <div class="wrap two">
     <div class="prose">
-      <span class="eyebrow">PSMON</span>
+      <span class="eyebrow">APJ-OS Monitor · PSMON</span>
       <h2>Its companion: the monitor</h2>
-      <p>PSMON shows the live JIT figures (speed as a multiple of an 8&nbsp;MHz ST, JIT hit rate, idle time, cache use, compiles), guest memory, and the Pi underneath: board, RAM, ARM clock, temperature and throttle state.</p>
+      <p>APJ-OS Monitor shows the live JIT figures (speed as a multiple of an 8&nbsp;MHz ST, JIT hit rate, idle time, cache use, compiles), guest memory, and the Pi underneath: board, RAM, ARM clock, temperature and throttle state.</p>
       <p>The throttle row matters. A Pi that is thermally capped runs the JIT slower, and nothing on the Atari side would otherwise tell you why a figure dropped.</p>
     </div>
     <div class="panel">
@@ -791,6 +799,164 @@ hostfs S /home/pistorm/atari-share</pre>
       <div class="cmd"><button class="copy-btn" type="button">Copy</button>
 <pre class="term">cd apj-os-tools/psctrl && make
 cd ../psmon && make</pre></div>
+    </div>
+  </div>
+</section>
+</div>
+
+<!-- ============================================================ STL -->
+<div data-page="stl">
+<header class="page-head">
+  <div class="wrap">
+    <span class="eyebrow">STL · the ST launcher</span>
+    <h1>Every machine on one desktop</h1>
+    <p class="lede">STL is what the Atari boots into. Every build in <code>psctrl.cfg</code> is an icon on a desktop on the ST's own monitor. Launch one and it takes the whole machine: the JIT emulator, or the real chips for a metal build. When it ends, you're back at STL. It replaces the old setup page.</p>
+  </div>
+</header>
+
+<section class="block">
+  <div class="wrap two">
+    <div class="prose">
+      <h2>The desktop</h2>
+      <p>Up to 16 builds, each drawn as what it is: an ST, an STE, a Mega ST, a Falcon, or a 68000 chip for a metal build. Drag an icon to rearrange the desktop. The line along the bottom describes the selected build: machine and TOS, memory, CPU, blitter, disks and screen.</p>
+      <p>The taskbar shows the PiStorm's CPLD firmware, the Pi's state, its temperature, the date and the clock. <code>PI OK</code> turns to <code>UV</code> or <code>TEMP</code> on under-voltage or a temperature limit, so a flaky power supply shows up before it causes trouble.</p>
+      <p><strong>My Machine</strong> is the real ST, probed over the bus at start-up: the model and TOS, ST-RAM per bank, blitter, monitor, and the IDE and ACSI devices that answer. STL writes a matching metal build for it the first time it runs.</p>
+      <p>STL runs on the Pi with the 68k halted. Medium resolution on a colour monitor, high on a mono one, and the same desktop on HDMI when you want it.</p>
+    </div>
+    <div class="panel">
+      <h3>Keys</h3>
+      <div class="keys" style="grid-template-columns:1fr">
+        <div class="key"><kbd>Enter</kbd><span>Launch (or double-click, or pad A)</span></div>
+        <div class="key"><kbd>F2</kbd><span>The build's settings</span></div>
+        <div class="key"><kbd>F3</kbd><span>Files: the two-pane file manager</span></div>
+        <div class="key"><kbd>F4</kbd><span>New build, empty or a copy</span></div>
+        <div class="key"><kbd>F5</kbd><span>Pi status and the events log</span></div>
+        <div class="key"><kbd>F6</kbd><span>HDMI on or off</span></div>
+        <div class="key"><kbd>F7</kbd><span>STL settings: what starts at power-on</span></div>
+        <div class="key"><kbd>F8</kbd><span>My Machine</span></div>
+        <div class="key"><kbd>F10</kbd><span>Shut the Pi down</span></div>
+        <div class="key"><kbd>Help</kbd><span>Screen dump (F12 or PgUp on a PC keyboard)</span></div>
+      </div>
+      <p class="caption">The ST's keyboard and mouse, USB and Bluetooth ones, and gamepads all work, including ones that connect after STL has started.</p>
+    </div>
+  </div>
+</section>
+
+<section class="block">
+  <div class="wrap">
+    <div class="sec-head">
+      <span class="eyebrow">Files</span>
+      <h2>A file manager on the Pi's side</h2>
+      <p>Two panes, each on a place: any build's hostfs share, the disk, floppy and ROM folders, USB sticks, the Pi's home folder, or an SMB share on your network that STL mounts for you.</p>
+    </div>
+    <div class="three">
+      <div class="panel"><h3>Copy, move, rename</h3><p class="muted">F5 and F6 copy and move to the other pane. Nothing is ever overwritten, and Delete moves things to a <code>.trash</code> folder rather than removing them.</p></div>
+      <div class="panel"><h3>Inside images and zips</h3><p class="muted">Disk images and <code>.zip</code> files open like folders. Text and hex viewers work on any file, and Degas and NEOchrome pictures are shown on the whole screen.</p></div>
+      <div class="panel"><h3>Play a floppy</h3><p class="muted">Double-click a <code>.st</code> or <code>.msa</code> and it boots in drive A of your games build, or on the real ST's chips. <code>psctrl.cfg</code> isn't touched.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="block">
+  <div class="wrap two">
+    <div class="prose">
+      <span class="eyebrow">Inside a build</span>
+      <h2>Hotkeys that always work</h2>
+      <p>From a USB or Bluetooth keyboard they work whatever the build is doing, even in a captured DOS window, the ST Box, or a hung program. From the ST's own keyboard they're seen as the build reads the keyboard.</p>
+      <p>The ST's reset button, APJ-OS's <em>Restart</em> and a build that fails to start all bring you back to STL too. <code>PISTORM_HOTKEYS=0</code> turns the hotkeys off.</p>
+      <p>On a plain ST the Atari's clock is set for you: when TOS, EmuTOS or MiNT asks the keyboard processor for the time, the emulator answers with the Pi's. No AUTO-folder program needed.</p>
+    </div>
+    <div class="panel">
+      <h3>Keys</h3>
+      <div class="keys" style="grid-template-columns:1fr">
+        <div class="key"><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Undo</kbd><span>End the build, back to STL (End on a PC keyboard)</span></div>
+        <div class="key"><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>Undo</kbd><span>Shut the Pi down</span></div>
+        <div class="key"><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Help</kbd><span>HDMI screen dump (PgUp on a PC keyboard)</span></div>
+      </div>
+      <p class="caption">Screen dumps go to <code>screendumps/</code> beside the emulator as numbered PNGs. On the ST keyboard, TOS may also take Alt+Help as a hardcopy request.</p>
+    </div>
+  </div>
+</section>
+
+<section class="block">
+  <div class="wrap two">
+    <div class="prose">
+      <h2>Get it</h2>
+      <p>STL is in <code>main</code> and is built with the emulator. <code>run-pistorm.sh</code> starts it whenever it's there, so with the autostart service the machine boots straight into it. <code>PISTORM_STL=0</code> brings the old setup page back.</p>
+      <p><a href="https://github.com/gotaproblem/pistorm-atari-jit/blob/main/doc/STL.md">STL.md</a> covers every key, the settings and the file manager in full.</p>
+    </div>
+    <div class="cmd"><button class="copy-btn" type="button">Copy</button>
+<pre class="term">cd ~/pistorm-atari-jit
+make -j2
+sudo systemctl restart pistorm</pre></div>
+  </div>
+</section>
+</div>
+
+<!-- ============================================================ DOS -->
+<div data-page="dos">
+<header class="page-head">
+  <div class="wrap">
+    <span class="eyebrow">PSDOS · DOSGEM</span>
+    <h1>A DOS PC in a GEM window</h1>
+    <p class="lede">The Pi runs a PC with DOSBox Pure, and APJ-OS shows it in a window. DOS games, and Windows 95 installed from its CD, sit on the desktop beside your Atari programs.</p>
+  </div>
+</header>
+
+<section class="block">
+  <div class="wrap">
+    <figure style="margin:0">
+      <a href="win95-dosgem.png" class="shot"><img src="win95-dosgem.png" width="1920" height="1080" loading="lazy" alt="Windows 95 starting up inside the DOSGEM window on the APJ-OS desktop at 1920 by 1080, with the window's key help line above it"></a>
+      <figcaption class="caption">Windows 95 starting in DOSGEM on APJ-OS, Pi 4. A screen dump from the machine.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="block">
+  <div class="wrap two">
+    <div class="prose">
+      <h2>How it's built</h2>
+      <p><strong>psdos</strong> runs on the Pi as its own process: the DOSBox Pure libretro core with its ARM64 dynamic recompiler. It starts when DOSGEM connects and stops after ten idle minutes.</p>
+      <p><strong>DOSGEM.PRG</strong> is the window on the Atari side. It shows the PC's screen, scaled to fit, and sends it the keyboard, mouse and pads through the PSDOS NatFeat. The Pi does the work, down to copying each frame into the Atari's screen.</p>
+      <p>Click in the window to capture the keyboard and mouse. Ctrl+Alt+G, the middle button or Scroll Lock releases them. Pads play whenever the window is on top.</p>
+    </div>
+    <div class="panel">
+      <h3>Install</h3>
+      <p class="muted">The installer builds psdos and the DOSBox Pure core, which takes about 30 minutes on two cores. DOSGEM.PRG goes in <code>apj-os/natfeats</code> with the other apps.</p>
+      <div class="cmd"><button class="copy-btn" type="button">Copy</button>
+<pre class="term">cd ~/pistorm-atari-jit
+BUILD=0 DOS=1 ./install-full.sh</pre></div>
+      <p class="muted">Games go in <code>atari-share/dosgames</code>, or anywhere DOSGEM can open: a folder, a <code>.zip</code>, an <code>.exe</code>, or a CD image.</p>
+    </div>
+  </div>
+</section>
+
+<section class="block">
+  <div class="wrap">
+    <div class="sec-head">
+      <span class="eyebrow">Windows 95</span>
+      <h2>Install it once, boot it from the start menu</h2>
+      <p>Open the CD image in DOSGEM and install to a hard-disk image. From then on DOSBox Pure's start menu offers <em>Run Installed Operating System</em>, and games open alongside it appear as drive D:.</p>
+    </div>
+    <div class="three">
+      <div class="panel"><h3>On the network</h3><p class="muted">The PC has an NE2000 card (I/O 300h, IRQ 10) connected through the Pi with user-mode NAT. Windows gets its address by DHCP, and the Pi itself is <code>192.168.254.253</code>, so its Samba share is a network drive.</p></div>
+      <div class="panel"><h3>The web, within reason</h3><p class="muted">Plain HTTP, FTP, telnet and IRC work. Modern HTTPS sites don't: Windows 95's browsers have no TLS 1.2.</p></div>
+      <div class="panel"><h3>Video</h3><p class="muted">Screens bigger than the window are averaged down rather than picked, so 800×600 and up stay readable, and the window grows to fit them.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="block">
+  <div class="wrap two">
+    <div class="prose">
+      <span class="eyebrow">Speed</span>
+      <h2>A 486DX2-66 to Pentium 75</h2>
+      <p>The PC runs on one of the Pi 4's Linux cores. DOSBox Pure's automatic speed settles at about 55,000 cycles, which is a 486DX2-66 to Pentium-75 class machine.</p>
+      <p>Real-mode and 486-era games run well: Commander Keen, the LucasArts adventures, Doom and earlier. Pentium-class 3D games don't. The Atari side isn't the limit: DOSGEM could show about 25 frames a second.</p>
+    </div>
+    <div class="panel">
+      <h3>Read more</h3>
+      <p class="muted"><a href="https://github.com/gotaproblem/pistorm-atari-jit/blob/main/psdos/README.md">psdos/README.md</a> covers the core options, the network, and how to tell what's slowing a game down. DOSGEM's source is in <a href="https://github.com/gotaproblem/apj-os-tools">apj-os-tools</a>.</p>
     </div>
   </div>
 </section>
@@ -839,7 +1005,7 @@ cd ../psmon && make</pre></div>
             <tr><td class="k">stbox_plane</td><td>Force an HDMI overlay plane. Leave it out for automatic.</td></tr>
           </tbody>
         </table></div>
-        <p class="caption">These keys appear on the setup page for any build whose name starts with <code>apj</code>. <code>PISTORM_STBOX_TOS</code> overrides <code>stbox_tos</code>.</p>
+        <p class="caption">These keys are on the ST Box tab of <a href="#psctrl">APJ-OS Settings</a>. <code>PISTORM_STBOX_TOS</code> overrides <code>stbox_tos</code>.</p>
       </div>
       <div class="panel">
         <h3>At launch</h3>
@@ -975,7 +1141,7 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
   <div class="wrap">
     <span class="eyebrow">Benchmarks</span>
     <h1>How fast is it?</h1>
-    <p class="lede">PSCTRL's benchmark on APJ-OS 1.0: a JIT 68040 with FPU on a Raspberry Pi 4B 2&nbsp;GB, at its stock 1.5&nbsp;GHz and overclocked to 2.1&nbsp;GHz, both with <code>jit_power 6</code> (8192 chain budget). Run on 8 October 2026. The same benchmark on <a href="#pi5">a Pi 5</a> and <a href="#pi3b">a Pi 3B</a> follows.</p>
+    <p class="lede">The benchmark in APJ-OS Settings (PSCTRL) on APJ-OS 1.0: a JIT 68040 with FPU on a Raspberry Pi 4B 2&nbsp;GB, at its stock 1.5&nbsp;GHz and overclocked to 2.1&nbsp;GHz, both with <code>jit_power 6</code> (8192 chain budget). Run on 8 October 2026. The same benchmark on <a href="#pi5">a Pi 5</a> and <a href="#pi3b">a Pi 3B</a> follows.</p>
   </div>
 </header>
 
@@ -1015,11 +1181,11 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
 
     <div class="two">
       <figure style="margin:0;min-width:0">
-        <a href="apjos-desktop.png" class="shot"><img src="apjos-desktop.png" width="1920" height="1080" alt="PSCTRL's Bench tab at the stock 1.5 GHz clock"></a>
+        <a href="apjos-desktop.png" class="shot"><img src="apjos-desktop.png" width="1920" height="1080" alt="The Bench tab of APJ-OS Settings at the stock 1.5 GHz clock"></a>
         <figcaption class="caption">1.5&nbsp;GHz stock, <code>jit_power 6</code>, 59.8&nbsp;°C.</figcaption>
       </figure>
       <figure style="margin:0;min-width:0">
-        <a href="bench-2100.png" class="shot"><img src="bench-2100.png" width="1920" height="1080" alt="PSCTRL's Bench tab with the Pi overclocked to 2.1 GHz"></a>
+        <a href="bench-2100.png" class="shot"><img src="bench-2100.png" width="1920" height="1080" alt="The Bench tab of APJ-OS Settings with the Pi overclocked to 2.1 GHz"></a>
         <figcaption class="caption">2.1&nbsp;GHz (<code>arm_freq=2100</code>, <code>over_voltage=6</code>), <code>jit_power 6</code>, 67.6&nbsp;°C.</figcaption>
       </figure>
     </div>
@@ -1067,7 +1233,7 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
 
     <div class="two">
       <figure style="margin:0;min-width:0">
-        <a href="pi5-bench.png" class="shot"><img src="pi5-bench.png" width="1920" height="1080" loading="lazy" alt="PSCTRL's Bench tab on a Pi 5: Dhrystone 707.02 DMIPS (x887.3 ST), CoreMark 2565.74, FPU 884.87 MFLOPS; the taskbar shows 68040+FPU, Pi5 4GB, APJ-OS v1.0"></a>
+        <a href="pi5-bench.png" class="shot"><img src="pi5-bench.png" width="1920" height="1080" loading="lazy" alt="The Bench tab of APJ-OS Settings on a Pi 5: Dhrystone 707.02 DMIPS (x887.3 ST), CoreMark 2565.74, FPU 884.87 MFLOPS; the taskbar shows 68040+FPU, Pi5 4GB, APJ-OS v1.0"></a>
         <figcaption class="caption">Pi 5 4&nbsp;GB, stock 2.4&nbsp;GHz, 46.8&nbsp;°C. A screen dump from the machine.</figcaption>
       </figure>
       <div class="panel">
@@ -1236,8 +1402,8 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
   <div class="wrap">
     <div class="sec-head">
       <span class="eyebrow">Run your own</span>
-      <h2>The PSCTRL benchmark</h2>
-      <p>Open PSCTRL's Bench tab and press <kbd>B</kbd>. Pick the 68000 or 020+ CoreMark build first. It runs inside the accessory and reports each figure next to your previous run.</p>
+      <h2>The APJ-OS Settings benchmark</h2>
+      <p>Open the Bench tab of APJ-OS Settings and press <kbd>B</kbd>. Pick the 68000 or 020+ CoreMark build first. It runs inside the accessory and reports each figure next to your previous run.</p>
     </div>
     <div class="tbl-wrap"><table>
       <thead><tr><th>Figure</th><th>What runs</th><th>What it tells you</th></tr></thead>
