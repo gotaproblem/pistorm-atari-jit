@@ -32,6 +32,27 @@ per line. Rebuilding psdos alone:
   doc/GAMEPAD_README.md. DOSBox Pure's start menu (L/R tabs) has the Gamepad
   Mapper.
 
+## Network (Windows 9x)
+
+When DOSBox Pure boots an installed OS it fits an NE2000 card (I/O 300h, IRQ 10).
+psdos connects it to the Pi's network through libslirp (user-mode NAT, as
+in QEMU): no root, no TAP device, nothing on the Pi's own network changes.
+It needs `libslirp-dev` at build time (install-full.sh DOS=1 installs it);
+without it psdos builds and the card stays unplugged. `PSDOS_NET=0` in
+psdos's environment unplugs it too.
+
+DOSBox Pure answers the card's DHCP itself, so in Windows only the driver
+and TCP/IP are needed: Control Panel, Network, Add Adapter, Novell/Anthem
+NE2000 (I/O 300, IRQ 10); Add Protocol, Microsoft TCP/IP, "obtain an IP address
+automatically". Windows then has 192.168.0.2, router and DNS
+192.168.254.254 (the internet, through the Pi), and the Pi itself is
+192.168.254.253 - a connection there reaches the Pi's own services, e.g.
+Samba as `\\192.168.254.253\share` (Windows 95 needs SMB1 / NT1 and
+NTLMv1 enabled for that share's Samba).
+
+Modern HTTPS sites will not load in Windows 95's browsers (no TLS 1.2);
+plain HTTP, FTP, telnet and IRC work.
+
 ## Performance and limits
 
 The emulated PC runs on ONE of the Pi 4's Linux cores (core 1, shared

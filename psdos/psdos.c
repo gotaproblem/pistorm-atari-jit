@@ -58,6 +58,7 @@
 #include <unistd.h>
 
 #include "libretro.h"
+#include "psdos_net.h"
 #include "../platforms/atari/dos/psdos_proto.h"
 
 /* --------------------------------------------------------------- state -- */
@@ -389,6 +390,9 @@ static bool RETRO_CALLCONV environment(unsigned cmd, void *data)
     case RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK:
       g_kbd_cb = ((const struct retro_keyboard_callback *)data)->callback;
       return true;
+    case RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE:   /* the NE2000: psdos_net.c */
+      net_set_interface((const struct retro_netpacket_callback *)data);
+      return true;
     case RETRO_ENVIRONMENT_GET_VFS_INTERFACE & ~RETRO_ENVIRONMENT_EXPERIMENTAL: {
       struct retro_vfs_interface_info *vi = data;
       if (vi->required_interface_version > 3)
@@ -602,6 +606,7 @@ static int core_open(void)
 static void core_unload_ex(int deinit)
 {
   if (g_loaded) {
+    net_stop();
     C.unload_game();
     g_loaded = 0;
   }
@@ -651,6 +656,7 @@ static int core_load(const char *path)
   }
   g_loaded = 1;
   g_used = 1;
+  net_start();                          /* the NE2000's frames to the Pi's network */
   /* the core may answer the keyboard only after a game is loaded */
   C.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
   C.set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
@@ -1421,6 +1427,7 @@ static void frame(void)
 {
   double t = now_s();
   C.run();
+  net_tick();
   double t1 = now_s();
   g_core_us = (uint32_t)((t1 - t) * 1e6);
   stats_tick(t, t1);
@@ -1465,6 +1472,7 @@ static int selftest(const char *path, double secs)
   while (now_s() - t0 < secs && !g_quit && !g_core_exit) {
     double t = now_s();
     C.run();
+    net_tick();
     double d = now_s() - t;
     busy += d;
     if (d > worst) worst = d;

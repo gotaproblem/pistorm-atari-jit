@@ -14,13 +14,22 @@
 CFLAGS  ?= -O2 -g -Wall -Wextra
 LDLIBS  += -ldl
 
+# The NE2000's network (psdos_net.c) needs libslirp (apt install
+# libslirp-dev); without it psdos builds and the card stays unplugged.
+SLIRP_CFLAGS := $(shell pkg-config --cflags slirp 2>/dev/null)
+SLIRP_LIBS   := $(shell pkg-config --libs slirp 2>/dev/null)
+ifneq ($(SLIRP_LIBS),)
+CFLAGS  += -DPSDOS_NET $(SLIRP_CFLAGS)
+LDLIBS  += $(SLIRP_LIBS)
+endif
+
 DBP_URL ?= https://github.com/schellingb/dosbox-pure
 DBP_TAG ?= 1.0-preview6
 DBP_DIR ?= dosbox-pure-$(DBP_TAG)
 JOBS    ?= 2
 
-psdos: psdos.c libretro.h ../platforms/atari/dos/psdos_proto.h
-	$(CC) $(CFLAGS) -o $@ psdos.c $(LDLIBS)
+psdos: psdos.c psdos_net.c psdos_net.h libretro.h ../platforms/atari/dos/psdos_proto.h
+	$(CC) $(CFLAGS) -o $@ psdos.c psdos_net.c $(LDLIBS)
 
 core: dosbox_pure_libretro.so
 
