@@ -38,6 +38,7 @@
 #include "platforms/atari/audio/ym2149.h"
 #include "platforms/atari/st_blitter.h"
 #include "platforms/atari/kbd_usb.h"
+#include "platforms/atari/ikbd_clock.h"
 #include "platforms/atari/joy_usb.h"
 #include "platforms/atari/psvidel/psvidel.h"
 #include "platforms/atari/falcon/falcon.h"
@@ -3796,8 +3797,9 @@ static inline uae_u8 kbd_acia_data_read(void)
      * The hotkeys watch only FRESH bytes (RDRF set before the read: a
      * guest may read the data register twice and get the same byte), so
      * the status is sampled first - a status read clears nothing. */
-    int fresh = kbd_hotkeys_on() && (ps_acia_kbd_read8(KBD_ACIA_CTRL) & 0x01);
-    uae_u8 v = ps_acia_kbd_read8(KBD_ACIA_DATA);
+    int fresh = (kbd_hotkeys_on() || ikbd_clock_on()) &&
+                (ps_acia_kbd_read8(KBD_ACIA_CTRL) & 0x01);
+    uae_u8 v = ikbd_clock_rx(ps_acia_kbd_read8(KBD_ACIA_DATA), fresh);
     if (kbd_hotkeys_on())
         kbd_hotkey_ikbd_byte(v, fresh);
     return kbd_native_rx_filter(v);
@@ -4538,7 +4540,7 @@ static void hw_lput_raw(uaecptr a, uae_u32 v)
                     ((uae_u32)kbd_usb_ctrl_filter((uae_u8)(v >> 24)) << 24);
                 kbd_usb_tx_snoop((uae_u8)(v >> 8));      /* $FFFC02      */
             }
-            else if (a == KBD_ACIA_CTRL && kbd_native_mouse_enabled())
+            else if (a == KBD_ACIA_CTRL && kbd_native_tx_wanted())
                 kbd_native_tx_snoop((uae_u8)(v >> 8));   /* $FFFC02      */
             if (a == KBD_ACIA_CTRL)
                 ps_acia_kbd_ctrl_written((uint8_t)(v >> 24));
@@ -4667,7 +4669,7 @@ static void hw_wput_raw(uaecptr a, uae_u32 v)
                 else if (a == KBD_ACIA_DATA)
                     kbd_usb_tx_snoop((uae_u8)(v >> 8));
             }
-            else if (a == KBD_ACIA_DATA && kbd_native_mouse_enabled())
+            else if (a == KBD_ACIA_DATA && kbd_native_tx_wanted())
                 kbd_native_tx_snoop((uae_u8)(v >> 8));
             if (a == KBD_ACIA_CTRL)
                 ps_acia_kbd_ctrl_written((uint8_t)(v >> 8));
@@ -4790,7 +4792,7 @@ static void hw_bput_raw(uaecptr a, uae_u32 v)
                 else if (a == KBD_ACIA_DATA)
                     kbd_usb_tx_snoop((uae_u8)v);
             }
-            else if (a == KBD_ACIA_DATA && kbd_native_mouse_enabled())
+            else if (a == KBD_ACIA_DATA && kbd_native_tx_wanted())
                 kbd_native_tx_snoop((uae_u8)v);
             if (a == KBD_ACIA_CTRL)
                 ps_acia_kbd_ctrl_written((uint8_t)v);

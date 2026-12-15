@@ -128,9 +128,12 @@ extern volatile uint32_t kbd_usb_stat_dropped_bytes;
 /* the link fails.                                                     */
 /* ------------------------------------------------------------------ */
 int     kbd_native_mouse_enabled(void);   /* threshold configured?     */
+int     kbd_native_tx_wanted(void);       /* threshold or IKBD clock:
+                                             call kbd_native_tx_snoop   */
 int     kbd_ikbd_divert_active(void);     /* STBOX running: shadow $FFFC02
                                              so real IKBD bytes can be
-                                             routed into the sandbox     */
+                                             routed into the sandbox,
+                                             or the IKBD clock is on     */
 void    kbd_native_tx_snoop(uint8_t v);   /* guest -> IKBD byte        */
 uint8_t kbd_native_rx_filter(uint8_t v);  /* IKBD -> guest byte        */
 int     kbd_hotkeys_on(void);             /* emulator hotkeys enabled  */
