@@ -75,8 +75,8 @@ psdos.conf:
     core: Speed: 100.0%, DOS: 320x240@70.01hz, Actual: 70.02fps, Drawn: 4fps, Cycles: 53545 (DynRec)
 
 Drawn is the game's real frame rate, Cycles the emulated CPU speed; Speed
-under 100% means the Pi cannot keep up. The emulator console shows the
-Atari side:
+under 100% means the Pi cannot keep up. With `PISTORM_PSDOS_STATS=1` in
+the emulator's environment, its console shows the Atari side every 5 s:
 
     [PSDOS] dosgem: ticks 50.0/s, taken 5.6/s, fetch 2.78 ms, after 18.0 ms avg ..., big blits 5.6/s 4.23 ms avg 1223 Kpx (copy-rows)
 
