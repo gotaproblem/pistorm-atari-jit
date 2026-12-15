@@ -48,6 +48,13 @@ clean **`--uninstall`** that reverses every system change.
   sudo rtl/pistormflash -s rtl/EPM240_bitstream_dev_253.svf    # 0.83a (minimum)
   ```
 
+  `pistormflash` runs on a Pi 3, Pi 4 or Pi 5 (it finds the board's GPIO
+  block itself; the JTAG pins are GPIO 24-27 on all of them). Stop the
+  emulator first. `sudo rtl/pistormflash -c` only reads the JTAG chain - it
+  should list one Altera device - and is a safe first check on a new setup.
+  Its source is in `rtl/pistormflash-src` (Lib(X)SVF, ISC licence; `make`
+  there rebuilds it).
+
   The emulator prints `[INIT] PiSTorm firmware EPM240 1.1b` (`EPM570 1.1b` on
   an EPM570; or `1.0b`,
   `0.83a`) at start-up, and with 1.0b or later `[MAIN] ST reset button
