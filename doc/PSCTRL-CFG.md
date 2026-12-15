@@ -295,6 +295,7 @@ set them in `run-pistorm.sh` or with `sudo env VAR=... sh run-pistorm.sh`.
 | `PISTORM_HDC_TRACE=1/2` | Real-ACSI trace: one line per command (`=2`: write commands only) with status, GPIP5 timing, bytes moved and the driver's Timer C wait count; sectors 0, 1 and 2097151 dumped in full on read and write. For HDDRIVER/HDDRUTIL problems |
 | `PISTORM_ACSI_CDB_GAP_US=n` | Real ACSI: pause n us after each command byte (default 5; 0 = old timing) |
 | `PISTORM_HOTKEYS=0` | Turn off the emulator hotkeys: Ctrl+Alt+Undo restarts the emulator, Ctrl+Alt+Shift+Undo shuts Linux down via run-pistorm.sh (ST or USB keyboard; Undo = End/PgDn on USB) |
+| `PISTORM_IKBD_CLOCK=0` | Turn off the IKBD clock answer. By default, when TOS, EmuTOS or MiNT asks the IKBD for the time (`$1C`) it gets the Pi's local time, so a plain ST's GEM clock is right with no AUTO program (the old PISTORM.PRG / `rtc` is no longer needed - take it out of AUTO). A time set on the Atari side is kept as an offset until the emulator restarts. Machines with a battery clock (Mega ST/STE, TT, Falcon) read that instead |
 | `PISTORM_STBOX_DBG=1` | ST Box developer output: health lines every 5 s, plane and input details, full crash reports. Off, the box logs only start/stop, disks, errors and short crash lines |
 | `PISTORM_DUMP_ADDR=addr[,addr]` | dump guest memory at these addresses when the guest dies |
 

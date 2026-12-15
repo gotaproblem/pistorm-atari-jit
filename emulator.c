@@ -82,6 +82,7 @@ extern uae_sem_t cpu_wakeup_sema;
 #include "platforms/atari/fdd/platform_atari_fdd.h"
 #include "platforms/atari/network/platform_atari_network.h"
 #include "platforms/atari/kbd_usb.h"
+#include "platforms/atari/ikbd_clock.h"
 #include "platforms/atari/joy_usb.h"
 #include "gpio/bus_lock.h"
 #include "pistorm_hugepage.h"
@@ -4218,8 +4219,9 @@ extern "C"
       cpu_data_fc();
       /* hotkeys see only FRESH bytes - status (RDRF) sampled first, a
        * status read clears nothing; same as natmem's kbd_acia_data_read */
-      int fresh = kbd_hotkeys_on () && (ps_read_8 (0x00FFFC00) & 0x01);
-      uint8_t v = ps_read_8 (address);
+      int fresh = (kbd_hotkeys_on () || ikbd_clock_on ()) &&
+                  (ps_read_8 (0x00FFFC00) & 0x01);
+      uint8_t v = ikbd_clock_rx (ps_read_8 (address), fresh);
       if (kbd_hotkeys_on ())
         kbd_hotkey_ikbd_byte (v, fresh);
       return kbd_native_rx_filter (v);
@@ -4341,8 +4343,9 @@ extern "C"
     else if (address == 0x00FFFC02 &&
              (kbd_native_mouse_enabled () || kbd_ikbd_divert_active ())) {
       cpu_data_fc();
-      int fresh = kbd_hotkeys_on () && (ps_read_8 (0x00FFFC00) & 0x01);
-      uint8_t v = ps_read_8 (address);
+      int fresh = (kbd_hotkeys_on () || ikbd_clock_on ()) &&
+                  (ps_read_8 (0x00FFFC00) & 0x01);
+      uint8_t v = ikbd_clock_rx (ps_read_8 (address), fresh);
       if (kbd_hotkeys_on ())
         kbd_hotkey_ikbd_byte (v, fresh);
       return (uint16_t)((kbd_native_rx_filter (v) << 8) | 0xFF);
@@ -4574,7 +4577,7 @@ extern "C"
       else if (address == 0x00FFFC02)
         kbd_usb_tx_snoop ((uint8_t)value);
     }
-    else if (address == 0x00FFFC02 && kbd_native_mouse_enabled ())
+    else if (address == 0x00FFFC02 && kbd_native_tx_wanted ())
       kbd_native_tx_snoop ((uint8_t)value);
     if (JOY_USB_enabled && joy_usb_ste_addr(address))
       joy_usb_ste_write(address, 1, value);   /* STE joypad column select */
@@ -4715,6 +4718,8 @@ extern "C"
       else if (address == 0x00FFFC02)
         kbd_usb_tx_snoop ((uint8_t)(value >> 8));
     }
+    else if (address == 0x00FFFC02 && kbd_native_tx_wanted ())
+      kbd_native_tx_snoop ((uint8_t)(value >> 8));
     if (JOY_USB_enabled && joy_usb_ste_addr(address))
       joy_usb_ste_write(address, 2, value);   /* STE joypad column select */
     ps_write_16 (address, (uint16_t)value);

@@ -44,6 +44,7 @@
 #include <linux/input.h>
 
 #include "kbd_usb.h"
+#include "ikbd_clock.h"
 #include "joy_usb.h"
 #include "fdd/atari_fdd.h"                 /* fdd_toggle_disk (F11) */
 
@@ -457,6 +458,16 @@ static void ikbd_apply(uint8_t cmd)
             joy_usb_resend();
             break;
         case 0x15: ikbd.joy_event = 0;                       break;
+        case 0x1C:
+            /* time-of-day: the real IKBD's answer is rewritten on its way
+             * in (ikbd_clock.c); with none to rewrite, answer for it */
+            if (quarantined())
+            {
+                uint8_t r[7];
+                ikbd_clock_packet(r);
+                ring_push_packet(r, 7);
+            }
+            break;
         case 0x16:
             /* interrogation: the real IKBD answers when present; when it
              * is quarantined nobody would, so answer with our pads */
@@ -681,11 +692,18 @@ int kbd_native_mouse_enabled(void)
     return mouse_thresh > 0;
 }
 
+/* Native path: does anything need to see the guest's IKBD commands? */
+int kbd_native_tx_wanted(void)
+{
+    return kbd_native_mouse_enabled() || ikbd_clock_on();
+}
+
 /* Guest -> IKBD. Track command boundaries so our own byte is never
  * interleaved into one, and re-arm whenever the guest resets the
  * controller or sets a threshold of its own. */
 void kbd_native_tx_snoop(uint8_t v)
 {
+    ikbd_clock_tx(v);
     if (mouse_thresh <= 0)
         return;
 
@@ -789,6 +807,7 @@ void kbd_usb_tx_snoop(uint8_t v)
 {
     if (!KBD_USB_enabled)
         return;
+    ikbd_clock_tx(v);
 
     pthread_mutex_lock(&ikbd.lock);
 
@@ -1415,7 +1434,7 @@ void kbd_hotkey_ikbd_byte(uint8_t v, int fresh)
 int kbd_ikbd_divert_active(void)
 {
     return stbox_running() || psdos_view_open() || raw_main_pending >= 0 ||
-           kbd_hotkeys_on();
+           kbd_hotkeys_on() || ikbd_clock_on();
 }
 
 static void real_drain(uint8_t rs)
@@ -1485,7 +1504,7 @@ static uint8_t status_shim_inner(uint8_t real)
      * screen's threshold/scale tuning must not touch them. */
     if ((real & ACIA_RDRF) && stbox_divert_next())
     {
-        uint8_t v = ps_acia_kbd_read8(KBD_ACIA_DATA_ADDR);
+        uint8_t v = ikbd_clock_rx(ps_acia_kbd_read8(KBD_ACIA_DATA_ADDR), 1);
         real_byte_consumed(real);
         kbd_usb_note_real_rx();
         if (stbox_divert_real_byte(v))
@@ -1588,7 +1607,7 @@ static uint8_t data_shim_inner(int *fresh)
     /* fresh real status decides whose byte the guest gets */
     if (rs & ACIA_RDRF)
     {
-        uint8_t v = ps_acia_kbd_read8(KBD_ACIA_DATA_ADDR);
+        uint8_t v = ikbd_clock_rx(ps_acia_kbd_read8(KBD_ACIA_DATA_ADDR), 1);
         atomic_fetch_add(&real_rx_passed, 1);
         real_byte_consumed(rs);
         kbd_usb_note_real_rx();

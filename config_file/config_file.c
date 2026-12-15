@@ -1763,7 +1763,10 @@ struct emulator_config *load_config_file_section(char *filename,
           /* Retired: parsed into the config and never read by anything
            * (the last two were marked deprecated years ago). Ignored
            * quietly so an old .cfg still loads. */
-          printf ("[CFG] %s is retired and does nothing - ignored\n", cur_cmd);
+          if (!strcasecmp(cur_cmd, "rtc"))
+            printf ("[CFG] rtc is retired - the IKBD clock answers with the Pi's time by itself (PISTORM_IKBD_CLOCK=0 turns that off); PISTORM.PRG in AUTO is no longer needed\n");
+          else
+            printf ("[CFG] %s is retired and does nothing - ignored\n", cur_cmd);
           break;
         }
         {
