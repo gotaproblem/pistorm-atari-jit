@@ -443,9 +443,12 @@ chmod +x "$HERE/capmux.sh" 2>/dev/null || true
 # AUTO folder and are shipped here for copying across. SETMCH.PRG is not
 # listed: the cfg's `machine` key sets the _MCH cookie from the host, so
 # the emulator never needs it (atari-tools/setmch remains for real
-# hardware). DOSGEM.PRG is built from apj-os-tools/dosgem.
+# hardware). DOSGEM.PRG is built from apj-os-tools/dosgem. The PS* and
+# *GEM programs are copies of the .PRG/.ACC in gotaproblem/apj-os-tools:
+# refresh configs/gem-binaries from there when one changes. PSBULB and
+# PSMANDEL need a 68020+FPU and a 16/32-bit colour screen (APJ-OS).
 GEM_APPS="PSCTRL.ACC PSCTRL.PRG PSMON.ACC PSMON.PRG MP3GEM.PRG VIDGEM.PRG \
-          PDFGEM.PRG WEBGEM.PRG DOSGEM.PRG PSCLEAN.PRG \
+          PDFGEM.PRG WEBGEM.PRG DOSGEM.PRG PSCLEAN.PRG PSBULB.PRG PSMANDEL.PRG \
           FVDIMODE.PRG FVDIMODE.ACC FVDICON.PRG PSVIDEL.PRG"
 GEM_DEST="$ROOT/atari-share/apj-os/natfeats"
 if [ -d "$HERE/configs/gem-binaries" ]; then
@@ -880,8 +883,8 @@ fi
 # --------------------------------------------------------------------------
 if ask DOS "Install DOS games (psdos + DOSBox Pure, builds for ~30 minutes)?" n; then
   say "Building psdos"
-  # libslirp: the DOS PC's network card (Windows 9x) on the Pi's network
-  sudo apt-get install -y libslirp-dev || say "libslirp-dev not installed - psdos builds without networking"
+  # libslirp (the DOS PC's NE2000 for Windows 9x) is in the package list at
+  # the top; without it psdos still builds, with the network card unplugged
   make -C "$HERE/psdos" psdos || die "psdos did not build - see psdos/Makefile"
   if [ ! -e "$HERE/psdos/dosbox_pure_libretro.so" ]; then
     say "Building the DOSBox Pure core (about 30 minutes on two cores)"
