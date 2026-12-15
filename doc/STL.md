@@ -137,6 +137,11 @@ Inside a launched build, everything is as it was: Ctrl+Alt+Undo (Ctrl+Alt+End
 on a PC keyboard) ends it, and with STL that means **back to STL**, not to
 the setup page. So does the ST's reset button, APJ-OS's *Restart*, and a
 build that fails to start. Ctrl+Alt+Shift+Undo still shuts the Pi down.
+Plain Help is the build's own key there; Ctrl+Alt+Help (Ctrl+Alt+PgUp on a
+PC keyboard) takes the screen dump instead - the HDMI picture, to the same
+`screendumps/` folder, also inside a captured DOSGEM window. From a PC
+keyboard the key never reaches the build; from the ST's keyboard it does,
+and TOS may treat Alt+Help as a hardcopy request.
 
 ## Pi status and events
 

@@ -1332,6 +1332,11 @@ static int stbox_divert_real_byte(uint8_t v)
  *   Ctrl + Alt + Clr/Home      eject the disk in A:
  *   Ctrl + Alt + Insert        put the next disk of the set in A:
  *                              ("(Disk 1 of 2)" -> "(Disk 2 of 2)")
+ *   Ctrl + Alt + Help          HDMI screen dump to screendumps/screendumpN.png
+ *                              (as kill -USR1; Help is PgUp on a USB
+ *                              keyboard, and there the key never reaches
+ *                              the guest - on the ST keyboard it does, and
+ *                              TOS may take Alt+Help as hardcopy)
  *
  * Undo is End or PgDn on a USB keyboard. Undo, not Help: TOS acts on
  * Alt+Help itself (hardcopy) inside its keyboard handler, Undo it leaves
@@ -1343,29 +1348,46 @@ static int stbox_divert_real_byte(uint8_t v)
  * USB combination works whatever the guest is doing. PISTORM_HOTKEYS=0
  * turns both off. */
 extern void pistorm_request_exit(int mode);   /* emulator.c: 1 restart, 0 stop, 2 halt */
+extern void display_request_screendump(void); /* et4000.c: HDMI screen dump */
 
-struct hk_state { uint8_t ctrl, alt, lsh, rsh; };
+struct hk_state { uint8_t ctrl, alt, lsh, rsh, help_eaten; };
 
-static void hk_key(struct hk_state *h, uint8_t sc, int down, const char *src)
+/* returns 1 when the key was the hotkey's own and the USB path should
+ * keep it from the guest (only Help: the others always went through) */
+static int hk_key(struct hk_state *h, uint8_t sc, int down, const char *src)
 {
     switch (sc) {
-        case 0x1D: h->ctrl = (uint8_t)down; return;   /* Control     */
-        case 0x38: h->alt  = (uint8_t)down; return;   /* Alternate   */
-        case 0x2A: h->lsh  = (uint8_t)down; return;   /* Left Shift  */
-        case 0x36: h->rsh  = (uint8_t)down; return;   /* Right Shift */
+        case 0x1D: h->ctrl = (uint8_t)down; return 0; /* Control     */
+        case 0x38: h->alt  = (uint8_t)down; return 0; /* Alternate   */
+        case 0x2A: h->lsh  = (uint8_t)down; return 0; /* Left Shift  */
+        case 0x36: h->rsh  = (uint8_t)down; return 0; /* Right Shift */
         default:   break;
+    }
+    if (sc == 0x62) {                                 /* Help        */
+        if (down && h->ctrl && h->alt) {
+            printf("[KBD] Ctrl+Alt+Help on the %s keyboard - screen dump\n", src);
+            fflush(stdout);
+            display_request_screendump();
+            h->help_eaten = 1;
+            return 1;
+        }
+        if (!down && h->help_eaten) {                 /* its release too */
+            h->help_eaten = 0;
+            return 1;
+        }
+        return 0;
     }
     /* floppy A: inside any game: Clr/Home ejects, Insert puts in the
      * next disk of the set (atari_fdd.c) */
     if (sc == 0x47 && down && h->ctrl && h->alt) {  /* Clr/Home    */
         fdd_hotkey_eject(0);
         fflush(stdout);
-        return;
+        return 0;
     }
     if (sc == 0x52 && down && h->ctrl && h->alt) {  /* Insert      */
         fdd_hotkey_next(0);
         fflush(stdout);
-        return;
+        return 0;
     }
     if (sc == 0x61 && down && h->ctrl && h->alt) {  /* Undo        */
         int halt_it = h->lsh || h->rsh;
@@ -1375,6 +1397,7 @@ static void hk_key(struct hk_state *h, uint8_t sc, int down, const char *src)
         fflush(stdout);
         pistorm_request_exit(halt_it ? 2 : 1);
     }
+    return 0;
 }
 
 static int hk_trace;                     /* PISTORM_HOTKEYS=2: log every byte */
@@ -1389,8 +1412,8 @@ int kbd_hotkeys_on(void)
         if (on)
             printf("[KBD] hotkeys: Ctrl+Alt+Undo restarts, Ctrl+Alt+Shift+Undo "
                    "shuts Linux down, Ctrl+Alt+Clr/Home ejects A:, "
-                   "Ctrl+Alt+Insert inserts the next disk "
-                   "(PISTORM_HOTKEYS=0 turns them off%s)\n",
+                   "Ctrl+Alt+Insert inserts the next disk, Ctrl+Alt+Help "
+                   "takes a screen dump (PISTORM_HOTKEYS=0 turns them off%s)\n",
                    hk_trace ? "; =2 tracing" : "");
     }
     return on;
@@ -2222,8 +2245,8 @@ static void handle_event(const struct input_event *ev, int is_mouse)
                    sc, pressed ? "down" : "up");
             fflush(stdout);
         }
-        if (sc != ST_NONE)
-            hk_key(&usb_hk, sc, pressed, "USB");
+        if (sc != ST_NONE && hk_key(&usb_hk, sc, pressed, "USB"))
+            return;                     /* Ctrl+Alt+Help: not for the guest */
     }
 
     if (ev->code == BTN_LEFT)
