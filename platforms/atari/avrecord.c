@@ -49,6 +49,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -101,6 +102,27 @@ static atomic_int  g_running = 0;
 static atomic_int  g_ok = 1;
 static char        g_dir[512];
 static int         g_secs = 10;
+
+/* A recording runs until it is stopped, so the card is the real limit:
+ * check the capture filesystem every 5 s and end the recording, cleanly,
+ * with 512 MB still free. */
+#define REC_MIN_FREE_BYTES (512ull << 20)
+static int disk_full(const struct timespec *now)
+{
+    static time_t last;
+    if (now->tv_sec - last < 5)
+        return 0;
+    last = now->tv_sec;
+    struct statvfs v;
+    if (statvfs(g_dir, &v) != 0)
+        return 0;
+    unsigned long long freeb = (unsigned long long)v.f_bavail * v.f_frsize;
+    if (freeb >= REC_MIN_FREE_BYTES)
+        return 0;
+    fprintf(stderr, "[AVREC] only %llu MB left on the card - recording stopped\n",
+            freeb >> 20);
+    return 1;
+}
 
 static int         g_w, g_h, g_fps;
 
@@ -614,6 +636,8 @@ static void *writer_thread(void *arg)
             if (pnow.tv_sec - start.tv_sec >= g_secs &&
                 (pnow.tv_sec - start.tv_sec > g_secs || pnow.tv_nsec >= start.tv_nsec))
                 break;
+            if (disk_full(&pnow))
+                break;
             continue;
         }
 
@@ -659,6 +683,8 @@ static void *writer_thread(void *arg)
         if (now.tv_sec - start.tv_sec >= g_secs &&
             (now.tv_sec - start.tv_sec > g_secs || now.tv_nsec >= start.tv_nsec))
             break;                                    /* duration reached */
+        if (disk_full(&now))
+            break;
     }
 
     /* final reap so the tail of the stream lands in the file */
@@ -998,5 +1024,7 @@ void avrecord_stop(void)
             }
         }
     }
-    fprintf(stderr, "[AVREC] done -> %s (capture.h264 + capture.wav)\n", g_dir);
+    fprintf(stderr, "[AVREC] done -> %s (%s + capture.wav) - make a video with: capmux.sh --latest\n",
+            g_dir, rec_mode() == REC_MJPG ? "capture.mjpg" :
+                   rec_mode() == REC_PNG  ? "frame_NNNN.png" : "capture.h264");
 }
