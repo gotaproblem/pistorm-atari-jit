@@ -575,6 +575,7 @@ static int g_disk_irq_prev;
 static int g_racsi;                /* a command is on the real DMA port  */
 int      stbox_real_fdd;           /* METAL `fdd real`, see stbox.h      */
 void     (*stbox_psg_flush)(void);
+void     (*stbox_fdd_trace)(uint8_t cmd, uint8_t psg7, uint8_t psg14);
 static int g_rfdc_busy;            /* a real FDC command not yet done    */
 static int g_rfdc_irq;             /* its INTRQ, the box's own latch     */
 static int g_racsi_fdd;            /* the real DMA's command is the floppy's */
@@ -604,6 +605,10 @@ static void racsi_end(void)
 static void rfdc_poll(void)
 {
     if (!g_rfdc_busy || g_total_cyc < g_rfdc_next_poll) return;
+    /* a real ACSI command has the DMA chip: switching its mode to the
+     * FDC under it broke the hard disk's boot (16 Dec, 2nd log) - TOS has
+     * finished with the floppy by then anyway */
+    if (g_racsi && !g_racsi_fdd) { g_rfdc_busy = 0; return; }
     g_rfdc_next_poll = g_total_cyc + RFDC_POLL_CYC;
     if (stbox_racsi->fdc_status() & 0x01) return;   /* still busy    */
     g_rfdc_busy = 0;
@@ -2477,6 +2482,10 @@ static uint32_t hw_read(uint32_t a, int size)
             if (g_racsi) fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;
             if (!(v & 0x01)) g_rfdc_busy = 0;
             g_rfdc_irq = 0;
+            /* the read releases INTRQ: GPIP5 back high (as the emulated
+             * FDC does), unless a hard disk holds it */
+            g_disk_irq_prev = 0;
+            mfp.gpip |= 0x20;
             disk_irq_poll();
         }
         return v;
@@ -2734,6 +2743,15 @@ static void hw_write(uint32_t a, uint32_t v, int size)
                 g_rfdc_irq = (c & 0xF8) == 0xD8;
                 g_rfdc_busy = (c & 0xF0) != 0xD0;
                 g_rfdc_next_poll = g_total_cyc + RFDC_POLL_CYC;
+                /* a command load releases INTRQ: GPIP5 high, as the
+                 * emulated FDC does (fdc_command). TOS's MFP set-up
+                 * writes 0 to GPIP ($FFFA01), which left it low - every
+                 * command looked done at once (16 Dec, 2nd log: status
+                 * read in the same ms as each restore and seek) */
+                g_disk_irq_prev = 0;
+                mfp.gpip |= 0x20;
+                if (stbox_fdd_trace)
+                    stbox_fdd_trace(c, g_psg_reg[7], g_psg_reg[14]);
             }
             stbox_racsi->w(a, v, size);
             disk_irq_poll();

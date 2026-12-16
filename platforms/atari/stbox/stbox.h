@@ -470,6 +470,10 @@ extern int      (*stbox_disk_irq)(void);
  * writes now, so a select always lands before the command it is for. */
 extern int      stbox_real_fdd;
 extern void     (*stbox_psg_flush)(void);
+/* PISTORM_FDD_DEBUG: each real FDC command with the guest's PSG mixer
+ * (reg 7: bit 6 = port A output) and port A (reg 14: bit 0 side, bits
+ * 1/2 drive A/B select, active low), as the guest last wrote them */
+extern void     (*stbox_fdd_trace)(uint8_t cmd, uint8_t psg7, uint8_t psg14);
 /* the box's DMA chip, for acsi.c */
 uint32_t stbox_dma_addr(void);
 void     stbox_dma_advance(uint32_t n);

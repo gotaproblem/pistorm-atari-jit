@@ -248,6 +248,7 @@ static void m_hw(uint64_t abs, uint32_t a, uint32_t v, int size, unsigned line, 
  * more than ~130 us early - nothing a listener hears. Played entries are
  * left in the ring as tombstones (size 0) that the bus loop skips; the
  * video writes keep their beam times. */
+static unsigned g_psg_flushed;              /* YM writes m_psg_flush played */
 static void m_psg_flush(void)
 {
     for (unsigned j = mq_r; j != mq_w; j++) {
@@ -258,6 +259,7 @@ static void m_psg_flush(void)
         e->size = 0;
         e->a = 0;
         M.writes++;
+        g_psg_flushed++;
     }
 }
 
@@ -1652,6 +1654,16 @@ static uint8_t ra_fdc_status(void)
     return v;
 }
 static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq, ra_fdc_status };
+static void m_fdd_trace(uint8_t cmd, uint8_t psg7, uint8_t psg14)
+{
+    if (!fdd_dbg()) return;
+    static unsigned seen;
+    printf("[FDD %8.3f] cmd $%02X: PSG reg7 $%02X (port A %s), reg14 $%02X (drive %s, side %d), "
+           "%u YM write%s played early\n", ra_t(), cmd, psg7, (psg7 & 0x40) ? "out" : "IN",
+           psg14, !(psg14 & 2) ? "A" : !(psg14 & 4) ? "B" : "none", (~psg14) & 1,
+           g_psg_flushed - seen, g_psg_flushed - seen == 1 ? "" : "s");
+    seen = g_psg_flushed;
+}
 
 static const stbox_acsi_ops_t m_acsi_ops = {
     acsi_cmd_byte, acsi_status_read, acsi_owns_dma, acsi_residual_count,
@@ -2204,6 +2216,7 @@ int main(int argc, char **argv)
     M_INIT();
     stbox_metal_hw = m_hw;
     stbox_psg_flush = m_psg_flush;
+    stbox_fdd_trace = m_fdd_trace;
     stbox_metal_line = m_line;
     stbox_metal_ikbd = m_ikbd;
     stbox_metal_dirty = g_dirty;
@@ -2523,7 +2536,7 @@ int main(int argc, char **argv)
     pthread_join(padt, NULL);
     if (g_hdmi) pthread_join(hdmit, NULL);
     stbox_metal_hw = NULL; stbox_metal_line = NULL; stbox_metal_ikbd = NULL;
-    stbox_psg_flush = NULL;
+    stbox_psg_flush = NULL; stbox_fdd_trace = NULL;
     stbox_core_disarm();
     ym_silence();
     bt_plain_screen();
