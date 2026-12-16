@@ -573,22 +573,87 @@ const stbox_racsi_ops_t *stbox_racsi;
 int      (*stbox_disk_irq)(void);
 static int g_disk_irq_prev;
 static int g_racsi;                /* a command is on the real DMA port  */
+int      stbox_real_fdd;           /* METAL: no fdd images, see stbox.h */
+void     (*stbox_psg_flush)(void);
+void     (*stbox_fdd_trace)(uint8_t cmd, uint8_t psg7, uint8_t psg14);
+void     (*stbox_fdd_irq_trace)(const char *what, int src, uint8_t ierb, uint8_t imrb,
+                                uint8_t iprb, uint8_t isrb, uint32_t pc);
+static int g_rfdc_busy;            /* a real FDC command not yet done    */
+static int g_rfdc_irq;             /* its INTRQ, the box's own latch     */
+static int g_racsi_fdd;            /* the real DMA's command is the floppy's */
+static uint64_t g_rfdc_next_poll;  /* box cycle of the next busy check   */
+#define RFDC_POLL_CYC 1000         /* ~125 us                            */
+static int g_dma_addr_new;         /* the guest set the DMA address since
+                                      the real transfer began            */
+static int g_dma_floppy = 1;       /* the DMA chip's last user: the floppy
+                                      (not an emulated ACSI image)       */
+/* the real DMA chip's registers are the guest's: a real ACSI command, or
+ * the real floppy when it was the last to use the DMA */
+static inline int dma_is_real(void) { return g_racsi || (stbox_real_fdd && g_dma_floppy); }
 
 /* the real ACSI command is over: what its DMA read is in the box's RAM */
+/* the real transfer's end: what it read is copied into the box's RAM,
+ * and the box's DMA address follows the real one - unless the guest has
+ * set a new address since. Then the real counter is not the guest's: for
+ * a write the chip has already read ahead from the new address and moved
+ * on (16 Dec, 6th log: the HxC selector's command sector went to the
+ * Gotek from 32 bytes into its buffer, past the HxCFEDA header - the
+ * write was then begun at the moved-on address) */
+static void racsi_sync(void)
+{
+    const uint32_t r = stbox_racsi->sync() & 0xFFFFFE;
+    if (!g_dma_addr_new) fdc.dma_addr = r;
+}
 static void racsi_end(void)
 {
     if (!g_racsi) return;
-    fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;
+    racsi_sync();
     g_racsi = 0;
+    g_racsi_fdd = 0;
+}
+
+/* the real floppy: its command is over when the real INTRQ comes -
+ * the real GPIP5, read at the MFP. Not the WD1772's busy bit: reading the
+ * FDC status through the DMA chip while it moves a sector damaged the
+ * sector (16 Dec, 4th log: one 16-byte burst a sector lost its first
+ * word and ended in junk - with ~160 status reads a sector). The box's
+ * own GPIP5 is a latch: set on the real INTRQ, cleared when TOS reads
+ * the status or loads a command (each also sets GPIP5 high, below - TOS
+ * writes 0 to $FFFA01 at start, which left it low: every command looked
+ * done at once, 2nd log). Checked every ~125 us of box time while a
+ * command is in flight. */
+static void rfdc_poll(void)
+{
+    if (!g_rfdc_busy || g_total_cyc < g_rfdc_next_poll) return;
+    g_rfdc_next_poll = g_total_cyc + RFDC_POLL_CYC;
+    /* a real ACSI command has the GPIP5 line - TOS has finished with
+     * the floppy by then */
+    if (g_racsi && !g_racsi_fdd) { g_rfdc_busy = 0; return; }
+    if (!stbox_racsi->irq()) return;                  /* still busy    */
+    g_rfdc_busy = 0;
+    g_rfdc_irq = 1;
+    if (stbox_fdd_irq_trace)
+        stbox_fdd_irq_trace("FDC done: real GPIP5 low", 4, mfp.ierb, mfp.imrb, mfp.iprb,
+                            mfp.isrb, m68k_get_reg(NULL, M68K_REG_PPC));
 }
 
 /* GPIP5 is the FDC's and the hard disks' shared interrupt (active low):
  * follow the hard disks' level, an edge into the MFP when it rises */
 static void disk_irq_poll(void)
 {
-    if (!stbox_disk_irq && !g_racsi) return;
-    const int l = (stbox_disk_irq && stbox_disk_irq()) || (g_racsi && stbox_racsi->irq());
-    if (l && !g_disk_irq_prev) { mfp.gpip &= (uint8_t)~0x20; mfp_raise(MFP_CH_GPIP5); }
+    if (!stbox_disk_irq && !g_racsi && !g_rfdc_busy && !g_rfdc_irq) return;
+    rfdc_poll();
+    const int l1 = stbox_disk_irq && stbox_disk_irq();
+    const int l2 = g_racsi && !g_racsi_fdd && stbox_racsi->irq();
+    const int l = l1 || l2 || g_rfdc_irq;
+    if (l && !g_disk_irq_prev) {
+        mfp.gpip &= (uint8_t)~0x20;
+        mfp_raise(MFP_CH_GPIP5);
+        if (stbox_fdd_irq_trace)                   /* real floppy: who, MFP state */
+            stbox_fdd_irq_trace("GPIP5 edge", (l1 ? 1 : 0) | (l2 ? 2 : 0) | (g_rfdc_irq ? 4 : 0),
+                                mfp.ierb, mfp.imrb, mfp.iprb, mfp.isrb,
+                                m68k_get_reg(NULL, M68K_REG_PPC));
+    }
     else if (!l && g_disk_irq_prev) mfp.gpip |= 0x20;
     g_disk_irq_prev = l;
 }
@@ -972,6 +1037,9 @@ static int stbox_int_ack(int level)
                     uint8_t bit = 1u << ch;
                     mfp.iprb &= ~bit;
                     if (mfp.vr & 0x08) mfp.isrb |= bit;
+                    if (ch == MFP_CH_GPIP5 && stbox_fdd_irq_trace)
+                        stbox_fdd_irq_trace("GPIP5 interrupt taken", 0, mfp.ierb, mfp.imrb,
+                                            mfp.iprb, mfp.isrb, m68k_get_reg(NULL, M68K_REG_PC));
                 }
                 update_irq();
                 /* the MFP's vectored IACK: 12 cycles over the 68000's 44
@@ -2209,7 +2277,7 @@ static uint8_t mfp_read(uint32_t a)
 {
     switch (a & 0x3F) {
         case 0x01: {
-                   if (g_racsi) disk_irq_poll();  /* a real device's IRQ */
+                   if (g_racsi || g_rfdc_busy || g_rfdc_irq) disk_irq_poll();  /* a real device's IRQ */
                    uint8_t v = (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
                    /* STE: GPIP7 is the monitor detect XOR "DMA sound
                     * active". TOS and EmuTOS undo it with $FF8901's play
@@ -2266,6 +2334,9 @@ static void mfp_write(uint32_t a, uint8_t v)
                             mfp.ierb, v,
                             (unsigned)m68k_get_reg(NULL, M68K_REG_PPC));
             }
+            if (((mfp.ierb ^ v) & 0x80) && stbox_fdd_irq_trace)
+                stbox_fdd_irq_trace("IERB write", v, mfp.ierb, mfp.imrb, mfp.iprb, mfp.isrb,
+                                    m68k_get_reg(NULL, M68K_REG_PPC));
             mfp.ierb = v; mfp.iprb &= v;
             if ((on & (1u << MFP_CH_ACIA)) && (acia.sr & 0x01)) {
                 static int shown2;
@@ -2282,7 +2353,11 @@ static void mfp_write(uint32_t a, uint8_t v)
         case 0x0F: mfp.isra &= v; break;
         case 0x11: mfp.isrb &= v; break;
         case 0x13: mfp.imra = v; break;
-        case 0x15: mfp.imrb = v; break;
+        case 0x15:
+            if (((mfp.imrb ^ v) & 0x80) && stbox_fdd_irq_trace)
+                stbox_fdd_irq_trace("IMRB write", v, mfp.ierb, mfp.imrb, mfp.iprb, mfp.isrb,
+                                    m68k_get_reg(NULL, M68K_REG_PPC));
+            mfp.imrb = v; break;
         case 0x17: mfp.vr   = v; break;
         /* The data register reaches the main counter only while the timer
          * is STOPPED (control 0) - or at a timeout. Event count mode (8)
@@ -2437,10 +2512,28 @@ static uint32_t hw_read(uint32_t a, int size)
     }
 
     /* DMA/FDC */
+    if (a == 0xFF8604 && stbox_real_fdd && !(fdc.dma_mode & 0x18)) {
+        /* the real WD1772 (the sector count is write-only on the real
+         * chip: its reads stay the box's, below) */
+        const uint32_t v = stbox_racsi->r(a, 2);
+        if (((fdc.dma_mode >> 1) & 3) == 0) {
+            /* its status: a DMA read's data is in RAM, and the read
+             * releases INTRQ, the box's latch with it */
+            if (g_racsi) racsi_sync();
+            if (!(v & 0x01)) g_rfdc_busy = 0;
+            g_rfdc_irq = 0;
+            /* the read releases INTRQ: GPIP5 back high (as the emulated
+             * FDC does), unless a hard disk holds it */
+            g_disk_irq_prev = 0;
+            mfp.gpip |= 0x20;
+            disk_irq_poll();
+        }
+        return v;
+    }
     if (a == 0xFF8604 && g_racsi && (fdc.dma_mode & 0x18)) {
         const uint32_t v = stbox_racsi->r(a, 2);   /* a real device's    */
         if (!(fdc.dma_mode & 0x10))                /* status: its data   */
-            fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;  /* is in RAM */
+            racsi_sync();                          /* is in RAM          */
         disk_irq_poll();
         return v;
     }
@@ -2473,7 +2566,7 @@ static uint32_t hw_read(uint32_t a, int size)
             default: return fdc.data;
         }
     }
-    if (g_racsi && (a == 0xFF8606 || a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D))
+    if (dma_is_real() && (a == 0xFF8606 || a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D))
         return stbox_racsi->r(a, a == 0xFF8606 ? 2 : 1);
     if (a == 0xFF8606)                             /* DMA status */
         return 0x01 | (fdc.sector_count ? 0x02 : 0x00);
@@ -2649,7 +2742,15 @@ static void hw_write(uint32_t a, uint32_t v, int size)
     if (a == 0xFF8604) {
         if (fdc.dma_mode & 0x10) {
             fdc.sector_count = (uint16_t)v;
-            if (g_racsi) stbox_racsi->w(a, v, size);
+            if (g_racsi || stbox_real_fdd) {
+                /* a write: the data must be in the real RAM before the
+                 * count starts the real DMA chip reading ahead (16 Dec:
+                 * the HxC selector's command sector reached the Gotek
+                 * without its command - put there only at the command) */
+                if ((fdc.dma_mode & 0x100) && (v & 0xFF))
+                    stbox_racsi->prep(fdc.dma_mode, fdc.dma_addr, (uint16_t)(v & 0xFF));
+                stbox_racsi->w(a, v, size);
+            }
             return;
         }
         if (fdc.dma_mode & 0x08) {                 /* ACSI command byte   */
@@ -2660,13 +2761,50 @@ static void hw_write(uint32_t a, uint32_t v, int size)
                 ours = stbox_acsi->cmd((uint8_t)v, first);
                 disk_irq_poll();
             }
-            if (first && ours) racsi_end();        /* an image's command  */
+            if (first && ours) { racsi_end(); g_dma_floppy = 0; }   /* an image's */
             else if (first && stbox_racsi) {       /* no image at this ID: */
                 racsi_end();                       /* the real bus's       */
                 g_racsi = 1;
                 stbox_racsi->begin(fdc.dma_mode, fdc.dma_addr, fdc.sector_count);
+                g_dma_addr_new = 0;
             }
             if (g_racsi && !ours) { stbox_racsi->w(a, v, size); disk_irq_poll(); }
+            return;
+        }
+        if (stbox_real_fdd) {                      /* the real WD1772     */
+            if (stbox_acsi) stbox_acsi->release();
+            g_dma_floppy = 1;
+            /* the drive/side select the guest just made is in the metal
+             * write queue: on the real YM before the FDC sees anything */
+            if (stbox_psg_flush) stbox_psg_flush();
+            if (((fdc.dma_mode >> 1) & 3) == 0) {  /* a command          */
+                const uint8_t c = (uint8_t)v;
+                racsi_end();                       /* the last one's data */
+                if (c >= 0x80 && (c & 0xF0) != 0xD0) {
+                    /* read/write sector, read address, read/write track:
+                     * the DMA moves data - sync RAM around it */
+                    g_racsi = 1;
+                    g_racsi_fdd = 1;
+                    stbox_racsi->begin(fdc.dma_mode, fdc.dma_addr, fdc.sector_count);
+                    g_dma_addr_new = 0;
+                }
+                /* a command load releases INTRQ; force interrupt ($Dx)
+                 * ends the command at once, $D8 interrupting there */
+                g_rfdc_irq = (c & 0xF8) == 0xD8;
+                g_rfdc_busy = (c & 0xF0) != 0xD0;
+                g_rfdc_next_poll = g_total_cyc + RFDC_POLL_CYC;
+                /* a command load releases INTRQ: GPIP5 high, as the
+                 * emulated FDC does (fdc_command). TOS's MFP set-up
+                 * writes 0 to GPIP ($FFFA01), which left it low - every
+                 * command looked done at once (16 Dec, 2nd log: status
+                 * read in the same ms as each restore and seek) */
+                g_disk_irq_prev = 0;
+                mfp.gpip |= 0x20;
+                if (stbox_fdd_trace)
+                    stbox_fdd_trace(c, g_psg_reg[7], g_psg_reg[14]);
+            }
+            stbox_racsi->w(a, v, size);
+            disk_irq_poll();
             return;
         }
         racsi_end();                               /* the floppy's again  */
@@ -2683,13 +2821,14 @@ static void hw_write(uint32_t a, uint32_t v, int size)
         if (stbox_acsi && ((fdc.dma_mode ^ v) & 0x100))
             stbox_acsi->fifo_reset();              /* direction toggle    */
         fdc.dma_mode = (uint16_t)v;
-        if (g_racsi) stbox_racsi->w(a, v, size);
+        if (g_racsi || stbox_real_fdd) stbox_racsi->w(a, v, size);
         return;
     }
     if (a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D) {
         const int sh = a == 0xFF8609 ? 16 : a == 0xFF860B ? 8 : 0;
         fdc.dma_addr = (fdc.dma_addr & ~(0xFFu << sh)) | ((v & 0xFF) << sh);
-        if (g_racsi) stbox_racsi->w(a, v & 0xFF, 1);
+        g_dma_addr_new = 1;
+        if (g_racsi || stbox_real_fdd) stbox_racsi->w(a, v & 0xFF, 1);
         return;
     }
 

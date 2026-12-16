@@ -241,6 +241,28 @@ static void m_hw(uint64_t abs, uint32_t a, uint32_t v, int size, unsigned line, 
     if (mq_w - mq_r > M.q_max) M.q_max = mq_w - mq_r;
 }
 
+/* the real floppy: play every queued YM write now, in order, so the guest's
+ * drive/side select (PSG port A) is on the real YM before the real FDC
+ * gets the command it is for (stbox.c calls this before each FDC access).
+ * The box runs at most g_ahead cycles in front, so a YM write is never
+ * more than ~130 us early - nothing a listener hears. Played entries are
+ * left in the ring as tombstones (size 0) that the bus loop skips; the
+ * video writes keep their beam times. */
+static unsigned g_psg_flushed;              /* YM writes m_psg_flush played */
+static void m_psg_flush(void)
+{
+    for (unsigned j = mq_r; j != mq_w; j++) {
+        mev_t *e = &mq[j & (MQ - 1)];
+        if (!e->size || (e->a & 0xFFFF00) != 0xFF8800) continue;
+        if (e->size == 1) ps_write_8(e->a, e->v);
+        else              ps_write_16(e->a, e->v);
+        e->size = 0;
+        e->a = 0;
+        M.writes++;
+        g_psg_flushed++;
+    }
+}
+
 /* ---- lock tracking: one real counter read a frame ---------------------- */
 typedef struct { uint64_t abs_line; unsigned line; int fstart; unsigned bytes; uint32_t vcnt; } mline_t;
 static struct {
@@ -1491,6 +1513,35 @@ static int      ra_read;                     /* the device -> RAM         */
 static uint16_t ra_mode;                     /* the real DMA mode         */
 static uint32_t ra_end;                      /* where the transfer stops  */
 
+/* PISTORM_FDD_DEBUG=1: the real floppy's commands and status (no fdd images) */
+static int fdd_dbg(void)
+{
+    static int d = -1;
+    if (d < 0) { const char *e = getenv("PISTORM_FDD_DEBUG"); d = e && *e && *e != '0'; }
+    return d;
+}
+/* the box's RAM for a transfer into the real RAM, whole longs (an address
+ * that is 2 mod 4 left the last word out - 16 Dec, the HxC selector's
+ * write at $03354A): all of it for a write; for a read only what the box
+ * changed, so no later copy of the box's RAM lands on what the read puts
+ * there before it is synced */
+static void ra_copy(int read, uint32_t addr, uint16_t count)
+{
+    const uint8_t *ram = stbox_shared.ram;
+    uint32_t lo = addr & ~3u, end = (addr + (uint32_t)count * 512u + 3u) & ~3u;
+    if (end > g_ram_bytes) end = g_ram_bytes;
+    for (uint32_t o = lo; o < end && o + 3 < g_ram_bytes; o += 4) {
+        const uint64_t bit = 1ull << ((o >> 2) & 63);
+        if (!read || (g_dirty[o >> 8] & bit))
+            ps_write_32(o, ((uint32_t)ram[o] << 24) | ((uint32_t)ram[o + 1] << 16) |
+                           ((uint32_t)ram[o + 2] << 8) | ram[o + 3]);
+        g_dirty[o >> 8] &= ~bit;
+    }
+}
+static void ra_prep(uint16_t mode, uint32_t addr, uint16_t count)
+{
+    if (mode & 0x100) ra_copy(0, addr & 0xFFFFFE, count);
+}
 static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
 {
     const uint8_t *ram = stbox_shared.ram;
@@ -1499,17 +1550,19 @@ static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
     ra_end = addr + (uint32_t)count * 512u;
     ra_read = !(mode & 0x100);
     if (count) {
-        /* the transfer's RAM, real = box, with nothing left to copy: a
-         * write's data where the chip reads it, and no later copy of the
-         * box's RAM over what a read puts there before it is synced */
-        uint32_t lo = addr & ~3u, end = addr + (uint32_t)count * 512u;
-        if (end > g_ram_bytes) end = g_ram_bytes;
-        for (uint32_t o = lo; o < end && o + 3 < g_ram_bytes; o += 4) {
-            const uint64_t bit = 1ull << ((o >> 2) & 63);
-            if (!ra_read || (g_dirty[o >> 8] & bit))
-                ps_write_32(o, ((uint32_t)ram[o] << 24) | ((uint32_t)ram[o + 1] << 16) |
-                               ((uint32_t)ram[o + 2] << 8) | ram[o + 3]);
-            g_dirty[o >> 8] &= ~bit;
+        ra_copy(ra_read, addr, count);
+        if (fdd_dbg() && !(mode & 0x08) && !ra_read) {
+            /* a floppy write: what goes to the drive, and whether the
+             * real RAM holds it */
+            const uint32_t n = (uint32_t)count * 512u;
+            unsigned bad = 0;
+            for (uint32_t o = addr; o + 1 < addr + n && o + 1 < g_ram_bytes; o += 2) {
+                const uint16_t w = ps_read_16(o);
+                if (w != (uint16_t)((ram[o] << 8) | ram[o + 1])) bad++;
+            }
+            printf("[FDD %8.3f] write data $%06X:", ra_t(), addr);
+            for (unsigned i = 0; i < 32 && addr + i < g_ram_bytes; i++) printf(" %02X", ram[addr + i]);
+            printf(" | real RAM copy: %s (%u words differ)\n", bad ? "WRONG" : "ok", bad);
         }
     }
     /* the DMA chip as the box has it: address (low byte last read by the
@@ -1524,12 +1577,19 @@ static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
     ps_write_16(0xFF8604, count);
     ps_write_16(0xFF8606, mode);
     ra_mode = mode;
-    if (pst_dbg_acsi)
-        printf("[ACSI %8.3f] real bus: %s %u sectors at $%06X (mode $%04X)\n", ra_t(),
+    if (pst_dbg_acsi || (fdd_dbg() && !(mode & 0x08)))
+        printf("[%s %8.3f] real bus: %s %u sectors at $%06X (mode $%04X)\n",
+               (mode & 0x08) ? "ACSI" : "FDD", ra_t(),
                ra_read ? "read" : "write", count, addr, mode);
 }
 static void ra_w(uint32_t a, uint32_t v, int size)
 {
+    if (fdd_dbg() && a == 0xFF8604 && !(ra_mode & 0x18)) {
+        static const char *const rn[4] = { "command", "track", "sector", "data" };
+        printf("[FDD %8.3f] %s <- $%02X (mode $%04X, real GPIP5 %s)\n", ra_t(),
+               rn[(ra_mode >> 1) & 3], v & 0xFF, ra_mode,
+               (ps_read_8(0xFFFA01) & 0x20) ? "high" : "LOW");
+    }
     if (size == 1) ps_write_8(a, v & 0xFF); else ps_write_16(a, v & 0xFFFF);
     /* the driver setting up its next transfer: copying back starts from
      * the address it gives, up to the count it gives (3 Dec: the address
@@ -1575,6 +1635,20 @@ static uint32_t ra_r(uint32_t a, int size)
     const uint32_t v = size == 1 ? ps_read_8(a) : ps_read_16(a);
     if (pst_dbg_acsi && a == 0xFF8604 && (ra_mode & 0x18) == 0x08)
         printf("[ACSI %8.3f] real bus: status $%02X\n", ra_t(), v & 0xFF);
+    if (fdd_dbg() && a == 0xFF8606 && !(ra_mode & 0x08)) {
+        static uint32_t lastd = 0x10000;
+        if ((v & 0xFFFF) != lastd)
+            printf("[FDD %8.3f] DMA status $%04X\n", ra_t(), v & 0xFFFF);
+        lastd = v & 0xFFFF;
+    }
+    if (fdd_dbg() && a == 0xFF8604 && !(ra_mode & 0x18) && !((ra_mode >> 1) & 3)) {
+        static uint32_t last = 0x100, reps;            /* polls: once each */
+        if ((v & 0xFF) != last) {
+            if (reps) printf("[FDD %8.3f]   (x%u)\n", ra_t(), reps + 1);
+            printf("[FDD %8.3f] status $%02X\n", ra_t(), v & 0xFF);
+            last = v & 0xFF; reps = 0;
+        } else reps++;
+    }
     return v;
 }
 static uint32_t ra_sync(void)
@@ -1589,14 +1663,37 @@ static uint32_t ra_sync(void)
             const uint16_t w = ps_read_16(o);
             ram[o] = (uint8_t)(w >> 8); ram[o + 1] = (uint8_t)w;
         }
-        if (pst_dbg_acsi)
-            printf("[ACSI %8.3f] real bus: %u bytes read into $%06X\n", ra_t(), top - ra_addr, ra_addr);
+        if (pst_dbg_acsi || fdd_dbg()) {
+            printf("[DMA %8.3f] real bus: %u bytes read into $%06X", ra_t(), top - ra_addr, ra_addr);
+            if (fdd_dbg() && !(ra_mode & 0x08)) {
+                printf(":");
+                for (uint32_t i = 0; i < 32 && ra_addr + i < top; i++) printf(" %02X", ram[ra_addr + i]);
+            }
+            printf("\n");
+        }
     }
     ra_addr = now;
     return now;
 }
 static int ra_irq(void) { return !(ps_read_8(0xFFFA01) & 0x20); }
-static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq };
+static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq, ra_prep };
+static void m_fdd_irq_trace(const char *what, int src, uint8_t ierb, uint8_t imrb,
+                            uint8_t iprb, uint8_t isrb, uint32_t pc)
+{
+    if (!fdd_dbg()) return;
+    printf("[FDD %8.3f] %s ($%02X): ch7 IER %d IMR %d IPR %d ISR %d, pc $%06X\n", ra_t(), what, src,
+           (ierb >> 7) & 1, (imrb >> 7) & 1, (iprb >> 7) & 1, (isrb >> 7) & 1, pc);
+}
+static void m_fdd_trace(uint8_t cmd, uint8_t psg7, uint8_t psg14)
+{
+    if (!fdd_dbg()) return;
+    static unsigned seen;
+    printf("[FDD %8.3f] cmd $%02X: PSG reg7 $%02X (port A %s), reg14 $%02X (drive %s, side %d), "
+           "%u YM write%s played early\n", ra_t(), cmd, psg7, (psg7 & 0x40) ? "out" : "IN",
+           psg14, !(psg14 & 2) ? "A" : !(psg14 & 4) ? "B" : "none", (~psg14) & 1,
+           g_psg_flushed - seen, g_psg_flushed - seen == 1 ? "" : "s");
+    seen = g_psg_flushed;
+}
 
 static const stbox_acsi_ops_t m_acsi_ops = {
     acsi_cmd_byte, acsi_status_read, acsi_owns_dma, acsi_residual_count,
@@ -1859,20 +1956,24 @@ static int m_load_cfg(const char *path, const char *build, const char **tos)
     if ((v = sc_get(&g_cfg, sec, "stram_size")))
         printf("  stram_size ignored: the box has the real ST's RAM\n");
 
-    /* floppies: every fdd line is a disk for Ctrl+Alt+F1..; drive A's first */
+    /* floppies: every fdd line is a disk for Ctrl+Alt+F1..; drive A's first.
+     * No disk images at all: the real ST's floppy drives */
     {
         const int nf = sc_count(&g_cfg, sec, "fdd");
         int a_first = -1;
         for (int i = 0; i < nf && g_ndisks < 10; i++) {
             int drv;
             const char *img = m_slot(sc_get_n(&g_cfg, sec, "fdd", i), &drv, 1);
-            if (!*img) continue;
+            if (!*img || m_word_is(img, k_true) || m_word_is(img, k_false)) continue;
             m_resolve(g_fdd_path, img, g_disk_buf[g_ndisks], sizeof g_disk_buf[0]);
             if (drv == 0 && a_first < 0) a_first = g_ndisks;
             g_disks[g_ndisks] = g_disk_buf[g_ndisks];
             g_ndisks++;
         }
         if (a_first > 0) { char *t = g_disks[0]; g_disks[0] = g_disks[a_first]; g_disks[a_first] = t; }
+        stbox_real_fdd = g_ndisks == 0;
+        printf("  FDD: %s\n", stbox_real_fdd ? "the real drives (no fdd images)"
+                                              : "disk images - the real drives are not used");
     }
 
     /* IDE: `ide` switches it on, `hdd [N:]image` fills slots, `hdd_order` */
@@ -2139,6 +2240,9 @@ int main(int argc, char **argv)
     /* hand the machine to the box */
     M_INIT();
     stbox_metal_hw = m_hw;
+    stbox_psg_flush = m_psg_flush;
+    stbox_fdd_trace = m_fdd_trace;
+    stbox_fdd_irq_trace = m_fdd_irq_trace;
     stbox_metal_line = m_line;
     stbox_metal_ikbd = m_ikbd;
     stbox_metal_dirty = g_dirty;
@@ -2293,6 +2397,8 @@ int main(int argc, char **argv)
             }
         }
         /* the next timed thing: a queued write or the lock read */
+        while (mq_r != mq_w && !mq[mq_r & (MQ - 1)].size)
+            mq_r++;                                /* played by m_psg_flush */
         double tn = 1e30; int is_probe = 0;
         if (mq_r != mq_w) {
             const mev_t *e = &mq[mq_r & (MQ - 1)];
@@ -2456,6 +2562,7 @@ int main(int argc, char **argv)
     pthread_join(padt, NULL);
     if (g_hdmi) pthread_join(hdmit, NULL);
     stbox_metal_hw = NULL; stbox_metal_line = NULL; stbox_metal_ikbd = NULL;
+    stbox_psg_flush = NULL; stbox_fdd_trace = NULL; stbox_fdd_irq_trace = NULL;
     stbox_core_disarm();
     ym_silence();
     bt_plain_screen();
