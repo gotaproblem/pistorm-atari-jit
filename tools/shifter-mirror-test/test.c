@@ -603,6 +603,49 @@ int main(void)
         expect("a counter write before the reload is overwritten", (uint32_t)wrong[2], 0);
     }
 
+    /* STE COUNTER LOW BYTES ONLY, IN THE VBLANK (BTOS's own pattern, 16 Dec
+     * 2026): at line 10 of a frame the program writes $FF8207 = $FF8209 =
+     * 0 and never $FF8205. The counter's high byte is its own - the base's,
+     * $07 - so THIS frame is fetched from $070000 (colour 0). Frames with no
+     * write are BASE. Before the fix the mirror took $FF8205 as last written
+     * (here $05 from an earlier write: stripes) and fetched from the wrong
+     * bank. */
+    if (ste) {
+        at(frame_k, 0, 0);
+        memcpy(mem + 0x050000u, mem + BASE, 32000); /* stripes in another bank */
+        io8(0xFF8205, 0x05);                   /* a stale high byte in the register */
+        io8(0xFF820F, 0);
+        io8(0xFF8201, (uint8_t)(BASE >> 16));
+        io8(0xFF8203, (uint8_t)(BASE >> 8));
+        int wrong[2] = { 0, 0 }, n[2] = { 0, 0 };
+        for (int i = 0; i < 80; i++, frame_k++) {
+            const int k = frame_k;
+            const int lowonly = i & 1;
+            real_base = lowonly ? 0x070000u : BASE;
+            at(k, 0, VBL_OFS_CYC + 200);
+            shm_cpu_vbl_taken();
+            if (lowonly) {
+                at(k, 10, 100);
+                io8(0xFF8207, 0x00); io8(0xFF8209, 0x00);
+            }
+            at(k, 140, 200);
+            shm_cal_poll();
+            fake_t = (uint64_t)(origin(k + 1) + VBL_OFS_CYC * NS_PER_CYC + 5000.0);
+            shm_vbl_sighting();
+            fake_t += 300000u;
+            if (shm_render(out, 1024, &w, &h, &sw, &sh) != 1 || i < 6)
+                continue;
+            const int bright = (dpx(0, 5) & 0x808080u) != 0;
+            n[lowonly]++;
+            if (bright == lowonly)              /* dark wanted when lowonly */
+                wrong[lowonly]++;
+        }
+        printf("STE counter low bytes written in the vblank: wrong in %d of %d frames "
+               "with the write, %d of %d without\n", wrong[1], n[1], wrong[0], n[0]);
+        expect("$FF8207/09 alone keep the counter's own high byte", (uint32_t)wrong[1], 0);
+        expect("no write shows the base", (uint32_t)wrong[0], 0);
+    }
+
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

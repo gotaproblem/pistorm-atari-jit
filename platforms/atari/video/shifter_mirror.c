@@ -795,7 +795,8 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
         l->ev0 = j;
         const int f0 = vs_freq(g);
         const int r0 = g->reg[0x60] & 3;
-        int n = 0, cnt_w = 0;
+        int n = 0, cnt_w = 0;            /* bit 0/1/2: $FF8205/07/09 written */
+        uint8_t cnt_v[3] = { 0, 0, 0 };
 
         /* events up to cycle 56 decide the line length */
         for (int pass = 0; pass < 2; pass++) {
@@ -816,8 +817,11 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
                         ch[n].f = (uint8_t)vs_freq(g);
                         ch[n].rez = g->reg[0x60] & 3;
                         n++;
-                    } else if (g_ste && (r == 0x05 || r == 0x07 || r == 0x09))
-                        cnt_w = 1;
+                    } else if (g_ste && (r == 0x05 || r == 0x07 || r == 0x09)) {
+                        const int b = (int)(r - 0x05u) >> 1;
+                        cnt_w |= 1 << b;
+                        cnt_v[b] = (uint8_t)e->n;
+                    }
                 }
                 j++;
             }
@@ -898,8 +902,16 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
                 if (flags & (1 << b))
                     st.lf[b]++;
         l->flags = (uint8_t)flags;
-        if (cnt_w)
-            cnt = ((uint32_t)g->reg[0x05] << 16) | ((uint32_t)g->reg[0x07] << 8) | g->reg[0x09];
+        /* an STE counter write replaces the bytes written - the others are
+         * the counter's own. Rebuilt from all three registers as last
+         * written, a program writing only $FF8207/09 (BTOS, 16 Dec: its VBL
+         * handler and its line-198 reflection) had every line fetched from
+         * whatever bank $FF8205 last held. */
+        if (cnt_w) {
+            if (cnt_w & 1) cnt = (cnt & 0x00FFFFu) | ((uint32_t)cnt_v[0] << 16);
+            if (cnt_w & 2) cnt = (cnt & 0xFF00FFu) | ((uint32_t)cnt_v[1] << 8);
+            if (cnt_w & 4) cnt = (cnt & 0xFFFF00u) | (uint32_t)(cnt_v[2] & 0xFEu);
+        }
 
         /* ---- vertical: decided at cycle 502 of the line before ---- */
         const int fv = f_at(ch, n, f0, l->len >= 503 ? 502.0 : (double)l->len - 1);
