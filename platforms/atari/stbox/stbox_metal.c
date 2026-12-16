@@ -1520,6 +1520,28 @@ static int fdd_dbg(void)
     if (d < 0) { const char *e = getenv("PISTORM_FDD_DEBUG"); d = e && *e && *e != '0'; }
     return d;
 }
+/* the box's RAM for a transfer into the real RAM, whole longs (an address
+ * that is 2 mod 4 left the last word out - 16 Dec, the HxC selector's
+ * write at $03354A): all of it for a write; for a read only what the box
+ * changed, so no later copy of the box's RAM lands on what the read puts
+ * there before it is synced */
+static void ra_copy(int read, uint32_t addr, uint16_t count)
+{
+    const uint8_t *ram = stbox_shared.ram;
+    uint32_t lo = addr & ~3u, end = (addr + (uint32_t)count * 512u + 3u) & ~3u;
+    if (end > g_ram_bytes) end = g_ram_bytes;
+    for (uint32_t o = lo; o < end && o + 3 < g_ram_bytes; o += 4) {
+        const uint64_t bit = 1ull << ((o >> 2) & 63);
+        if (!read || (g_dirty[o >> 8] & bit))
+            ps_write_32(o, ((uint32_t)ram[o] << 24) | ((uint32_t)ram[o + 1] << 16) |
+                           ((uint32_t)ram[o + 2] << 8) | ram[o + 3]);
+        g_dirty[o >> 8] &= ~bit;
+    }
+}
+static void ra_prep(uint16_t mode, uint32_t addr, uint16_t count)
+{
+    if (mode & 0x100) ra_copy(0, addr & 0xFFFFFE, count);
+}
 static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
 {
     const uint8_t *ram = stbox_shared.ram;
@@ -1528,17 +1550,19 @@ static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
     ra_end = addr + (uint32_t)count * 512u;
     ra_read = !(mode & 0x100);
     if (count) {
-        /* the transfer's RAM, real = box, with nothing left to copy: a
-         * write's data where the chip reads it, and no later copy of the
-         * box's RAM over what a read puts there before it is synced */
-        uint32_t lo = addr & ~3u, end = addr + (uint32_t)count * 512u;
-        if (end > g_ram_bytes) end = g_ram_bytes;
-        for (uint32_t o = lo; o < end && o + 3 < g_ram_bytes; o += 4) {
-            const uint64_t bit = 1ull << ((o >> 2) & 63);
-            if (!ra_read || (g_dirty[o >> 8] & bit))
-                ps_write_32(o, ((uint32_t)ram[o] << 24) | ((uint32_t)ram[o + 1] << 16) |
-                               ((uint32_t)ram[o + 2] << 8) | ram[o + 3]);
-            g_dirty[o >> 8] &= ~bit;
+        ra_copy(ra_read, addr, count);
+        if (fdd_dbg() && !(mode & 0x08) && !ra_read) {
+            /* a floppy write: what goes to the drive, and whether the
+             * real RAM holds it */
+            const uint32_t n = (uint32_t)count * 512u;
+            unsigned bad = 0;
+            for (uint32_t o = addr; o + 1 < addr + n && o + 1 < g_ram_bytes; o += 2) {
+                const uint16_t w = ps_read_16(o);
+                if (w != (uint16_t)((ram[o] << 8) | ram[o + 1])) bad++;
+            }
+            printf("[FDD %8.3f] write data $%06X:", ra_t(), addr);
+            for (unsigned i = 0; i < 32 && addr + i < g_ram_bytes; i++) printf(" %02X", ram[addr + i]);
+            printf(" | real RAM copy: %s (%u words differ)\n", bad ? "WRONG" : "ok", bad);
         }
     }
     /* the DMA chip as the box has it: address (low byte last read by the
@@ -1611,6 +1635,12 @@ static uint32_t ra_r(uint32_t a, int size)
     const uint32_t v = size == 1 ? ps_read_8(a) : ps_read_16(a);
     if (pst_dbg_acsi && a == 0xFF8604 && (ra_mode & 0x18) == 0x08)
         printf("[ACSI %8.3f] real bus: status $%02X\n", ra_t(), v & 0xFF);
+    if (fdd_dbg() && a == 0xFF8606 && !(ra_mode & 0x08)) {
+        static uint32_t lastd = 0x10000;
+        if ((v & 0xFFFF) != lastd)
+            printf("[FDD %8.3f] DMA status $%04X\n", ra_t(), v & 0xFFFF);
+        lastd = v & 0xFFFF;
+    }
     if (fdd_dbg() && a == 0xFF8604 && !(ra_mode & 0x18) && !((ra_mode >> 1) & 3)) {
         static uint32_t last = 0x100, reps;            /* polls: once each */
         if ((v & 0xFF) != last) {
@@ -1633,14 +1663,20 @@ static uint32_t ra_sync(void)
             const uint16_t w = ps_read_16(o);
             ram[o] = (uint8_t)(w >> 8); ram[o + 1] = (uint8_t)w;
         }
-        if (pst_dbg_acsi || fdd_dbg())
-            printf("[DMA %8.3f] real bus: %u bytes read into $%06X\n", ra_t(), top - ra_addr, ra_addr);
+        if (pst_dbg_acsi || fdd_dbg()) {
+            printf("[DMA %8.3f] real bus: %u bytes read into $%06X", ra_t(), top - ra_addr, ra_addr);
+            if (fdd_dbg() && !(ra_mode & 0x08)) {
+                printf(":");
+                for (uint32_t i = 0; i < 32 && ra_addr + i < top; i++) printf(" %02X", ram[ra_addr + i]);
+            }
+            printf("\n");
+        }
     }
     ra_addr = now;
     return now;
 }
 static int ra_irq(void) { return !(ps_read_8(0xFFFA01) & 0x20); }
-static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq };
+static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq, ra_prep };
 static void m_fdd_irq_trace(const char *what, int src, uint8_t ierb, uint8_t imrb,
                             uint8_t iprb, uint8_t isrb, uint32_t pc)
 {

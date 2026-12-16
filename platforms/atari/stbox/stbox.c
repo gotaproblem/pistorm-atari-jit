@@ -2728,7 +2728,15 @@ static void hw_write(uint32_t a, uint32_t v, int size)
     if (a == 0xFF8604) {
         if (fdc.dma_mode & 0x10) {
             fdc.sector_count = (uint16_t)v;
-            if (g_racsi || stbox_real_fdd) stbox_racsi->w(a, v, size);
+            if (g_racsi || stbox_real_fdd) {
+                /* a write: the data must be in the real RAM before the
+                 * count starts the real DMA chip reading ahead (16 Dec:
+                 * the HxC selector's command sector reached the Gotek
+                 * without its command - put there only at the command) */
+                if ((fdc.dma_mode & 0x100) && (v & 0xFF))
+                    stbox_racsi->prep(fdc.dma_mode, fdc.dma_addr, (uint16_t)(v & 0xFF));
+                stbox_racsi->w(a, v, size);
+            }
             return;
         }
         if (fdc.dma_mode & 0x08) {                 /* ACSI command byte   */

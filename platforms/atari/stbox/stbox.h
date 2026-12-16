@@ -450,6 +450,10 @@ typedef struct {
     uint32_t (*r)(uint32_t a, int size);
     uint32_t (*sync)(void);
     int      (*irq)(void);
+    /* a write's data into the real RAM, before the guest's sector count
+     * reaches the real DMA chip - the count is what starts its FIFO
+     * reading ahead (mode: the box's DMA mode, write direction) */
+    void     (*prep)(uint16_t mode, uint32_t addr, uint16_t count);
 } stbox_racsi_ops_t;
 extern uint32_t (*stbox_ide_read)(uint32_t a, int size);
 extern void     (*stbox_ide_write)(uint32_t a, uint32_t v, int size);
