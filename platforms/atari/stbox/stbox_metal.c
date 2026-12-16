@@ -1654,6 +1654,13 @@ static uint8_t ra_fdc_status(void)
     return v;
 }
 static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq, ra_fdc_status };
+static void m_fdd_irq_trace(const char *what, int src, uint8_t ierb, uint8_t imrb,
+                            uint8_t iprb, uint8_t isrb, uint32_t pc)
+{
+    if (!fdd_dbg()) return;
+    printf("[FDD %8.3f] %s ($%02X): ch7 IER %d IMR %d IPR %d ISR %d, pc $%06X\n", ra_t(), what, src,
+           (ierb >> 7) & 1, (imrb >> 7) & 1, (iprb >> 7) & 1, (isrb >> 7) & 1, pc);
+}
 static void m_fdd_trace(uint8_t cmd, uint8_t psg7, uint8_t psg14)
 {
     if (!fdd_dbg()) return;
@@ -2217,6 +2224,7 @@ int main(int argc, char **argv)
     stbox_metal_hw = m_hw;
     stbox_psg_flush = m_psg_flush;
     stbox_fdd_trace = m_fdd_trace;
+    stbox_fdd_irq_trace = m_fdd_irq_trace;
     stbox_metal_line = m_line;
     stbox_metal_ikbd = m_ikbd;
     stbox_metal_dirty = g_dirty;
@@ -2536,7 +2544,7 @@ int main(int argc, char **argv)
     pthread_join(padt, NULL);
     if (g_hdmi) pthread_join(hdmit, NULL);
     stbox_metal_hw = NULL; stbox_metal_line = NULL; stbox_metal_ikbd = NULL;
-    stbox_psg_flush = NULL; stbox_fdd_trace = NULL;
+    stbox_psg_flush = NULL; stbox_fdd_trace = NULL; stbox_fdd_irq_trace = NULL;
     stbox_core_disarm();
     ym_silence();
     bt_plain_screen();

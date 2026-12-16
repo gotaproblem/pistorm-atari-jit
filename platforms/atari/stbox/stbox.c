@@ -576,6 +576,8 @@ static int g_racsi;                /* a command is on the real DMA port  */
 int      stbox_real_fdd;           /* METAL `fdd real`, see stbox.h      */
 void     (*stbox_psg_flush)(void);
 void     (*stbox_fdd_trace)(uint8_t cmd, uint8_t psg7, uint8_t psg14);
+void     (*stbox_fdd_irq_trace)(const char *what, int src, uint8_t ierb, uint8_t imrb,
+                                uint8_t iprb, uint8_t isrb, uint32_t pc);
 static int g_rfdc_busy;            /* a real FDC command not yet done    */
 static int g_rfdc_irq;             /* its INTRQ, the box's own latch     */
 static int g_racsi_fdd;            /* the real DMA's command is the floppy's */
@@ -621,9 +623,17 @@ static void disk_irq_poll(void)
 {
     if (!stbox_disk_irq && !g_racsi && !g_rfdc_busy && !g_rfdc_irq) return;
     rfdc_poll();
-    const int l = (stbox_disk_irq && stbox_disk_irq()) ||
-                  (g_racsi && !g_racsi_fdd && stbox_racsi->irq()) || g_rfdc_irq;
-    if (l && !g_disk_irq_prev) { mfp.gpip &= (uint8_t)~0x20; mfp_raise(MFP_CH_GPIP5); }
+    const int l1 = stbox_disk_irq && stbox_disk_irq();
+    const int l2 = g_racsi && !g_racsi_fdd && stbox_racsi->irq();
+    const int l = l1 || l2 || g_rfdc_irq;
+    if (l && !g_disk_irq_prev) {
+        mfp.gpip &= (uint8_t)~0x20;
+        mfp_raise(MFP_CH_GPIP5);
+        if (stbox_fdd_irq_trace)                   /* fdd real: who, MFP state */
+            stbox_fdd_irq_trace("GPIP5 edge", (l1 ? 1 : 0) | (l2 ? 2 : 0) | (g_rfdc_irq ? 4 : 0),
+                                mfp.ierb, mfp.imrb, mfp.iprb, mfp.isrb,
+                                m68k_get_reg(NULL, M68K_REG_PPC));
+    }
     else if (!l && g_disk_irq_prev) mfp.gpip |= 0x20;
     g_disk_irq_prev = l;
 }
@@ -1007,6 +1017,9 @@ static int stbox_int_ack(int level)
                     uint8_t bit = 1u << ch;
                     mfp.iprb &= ~bit;
                     if (mfp.vr & 0x08) mfp.isrb |= bit;
+                    if (ch == MFP_CH_GPIP5 && stbox_fdd_irq_trace)
+                        stbox_fdd_irq_trace("GPIP5 interrupt taken", 0, mfp.ierb, mfp.imrb,
+                                            mfp.iprb, mfp.isrb, m68k_get_reg(NULL, M68K_REG_PC));
                 }
                 update_irq();
                 /* the MFP's vectored IACK: 12 cycles over the 68000's 44
@@ -2301,6 +2314,9 @@ static void mfp_write(uint32_t a, uint8_t v)
                             mfp.ierb, v,
                             (unsigned)m68k_get_reg(NULL, M68K_REG_PPC));
             }
+            if (((mfp.ierb ^ v) & 0x80) && stbox_fdd_irq_trace)
+                stbox_fdd_irq_trace("IERB write", v, mfp.ierb, mfp.imrb, mfp.iprb, mfp.isrb,
+                                    m68k_get_reg(NULL, M68K_REG_PPC));
             mfp.ierb = v; mfp.iprb &= v;
             if ((on & (1u << MFP_CH_ACIA)) && (acia.sr & 0x01)) {
                 static int shown2;
@@ -2317,7 +2333,11 @@ static void mfp_write(uint32_t a, uint8_t v)
         case 0x0F: mfp.isra &= v; break;
         case 0x11: mfp.isrb &= v; break;
         case 0x13: mfp.imra = v; break;
-        case 0x15: mfp.imrb = v; break;
+        case 0x15:
+            if (((mfp.imrb ^ v) & 0x80) && stbox_fdd_irq_trace)
+                stbox_fdd_irq_trace("IMRB write", v, mfp.ierb, mfp.imrb, mfp.iprb, mfp.isrb,
+                                    m68k_get_reg(NULL, M68K_REG_PPC));
+            mfp.imrb = v; break;
         case 0x17: mfp.vr   = v; break;
         /* The data register reaches the main counter only while the timer
          * is STOPPED (control 0) - or at a timeout. Event count mode (8)

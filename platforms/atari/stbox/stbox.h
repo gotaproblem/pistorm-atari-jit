@@ -474,6 +474,12 @@ extern void     (*stbox_psg_flush)(void);
  * (reg 7: bit 6 = port A output) and port A (reg 14: bit 0 side, bits
  * 1/2 drive A/B select, active low), as the guest last wrote them */
 extern void     (*stbox_fdd_trace)(uint8_t cmd, uint8_t psg7, uint8_t psg14);
+/* PISTORM_FDD_DEBUG: every GPIP5 interrupt the box raises (src: 1 a hard
+ * disk image, 2 a real ACSI device, 4 the real FDC's latch; or the value
+ * written for an IERB/IMRB write that switches channel 7), and each time
+ * the CPU takes it, with the MFP's channel-7 state */
+extern void     (*stbox_fdd_irq_trace)(const char *what, int src, uint8_t ierb, uint8_t imrb,
+                                       uint8_t iprb, uint8_t isrb, uint32_t pc);
 /* the box's DMA chip, for acsi.c */
 uint32_t stbox_dma_addr(void);
 void     stbox_dma_advance(uint32_t n);
