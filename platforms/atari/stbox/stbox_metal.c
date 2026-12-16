@@ -1640,20 +1640,7 @@ static uint32_t ra_sync(void)
     return now;
 }
 static int ra_irq(void) { return !(ps_read_8(0xFFFA01) & 0x20); }
-/* `fdd real`: the WD1772's status, the real DMA mode put back after (same
- * direction bit, so the FIFO is untouched) */
-static uint8_t ra_fdc_status(void)
-{
-    const uint16_t m = (uint16_t)((ra_mode & 0x100) | 0x80);
-    if (m != ra_mode) ps_write_16(0xFF8606, m);
-    const uint8_t v = (uint8_t)ps_read_16(0xFF8604);
-    if (m != ra_mode) ps_write_16(0xFF8606, ra_mode);
-    if (fdd_dbg() && !(v & 0x01))
-        printf("[FDD %8.3f] done: status $%02X (real GPIP5 %s)\n", ra_t(), v,
-               (ps_read_8(0xFFFA01) & 0x20) ? "high" : "LOW");
-    return v;
-}
-static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq, ra_fdc_status };
+static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq };
 static void m_fdd_irq_trace(const char *what, int src, uint8_t ierb, uint8_t imrb,
                             uint8_t iprb, uint8_t isrb, uint32_t pc)
 {

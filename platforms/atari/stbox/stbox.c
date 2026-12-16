@@ -598,23 +598,29 @@ static void racsi_end(void)
     g_racsi_fdd = 0;
 }
 
-/* `fdd real`: the floppy's command is over when the real WD1772 says it
- * is not busy - not when GPIP5 goes low, which the real ACSI bus shares
- * (16 Dec: TOS read the status in the same ms as a restore, busy still
- * set, and with the head off track 0 took drive A for absent). Checked
- * every ~125 us of box time while a command is in flight; the box's own
- * INTRQ latch stands until TOS reads the status or loads a command. */
+/* `fdd real`: the floppy's command is over when the real INTRQ comes -
+ * the real GPIP5, read at the MFP. Not the WD1772's busy bit: reading the
+ * FDC status through the DMA chip while it moves a sector damaged the
+ * sector (16 Dec, 4th log: one 16-byte burst a sector lost its first
+ * word and ended in junk - with ~160 status reads a sector). The box's
+ * own GPIP5 is a latch: set on the real INTRQ, cleared when TOS reads
+ * the status or loads a command (each also sets GPIP5 high, below - TOS
+ * writes 0 to $FFFA01 at start, which left it low: every command looked
+ * done at once, 2nd log). Checked every ~125 us of box time while a
+ * command is in flight. */
 static void rfdc_poll(void)
 {
     if (!g_rfdc_busy || g_total_cyc < g_rfdc_next_poll) return;
-    /* a real ACSI command has the DMA chip: switching its mode to the
-     * FDC under it broke the hard disk's boot (16 Dec, 2nd log) - TOS has
-     * finished with the floppy by then anyway */
-    if (g_racsi && !g_racsi_fdd) { g_rfdc_busy = 0; return; }
     g_rfdc_next_poll = g_total_cyc + RFDC_POLL_CYC;
-    if (stbox_racsi->fdc_status() & 0x01) return;   /* still busy    */
+    /* a real ACSI command has the GPIP5 line - TOS has finished with
+     * the floppy by then */
+    if (g_racsi && !g_racsi_fdd) { g_rfdc_busy = 0; return; }
+    if (!stbox_racsi->irq()) return;                  /* still busy    */
     g_rfdc_busy = 0;
     g_rfdc_irq = 1;
+    if (stbox_fdd_irq_trace)
+        stbox_fdd_irq_trace("FDC done: real GPIP5 low", 4, mfp.ierb, mfp.imrb, mfp.iprb,
+                            mfp.isrb, m68k_get_reg(NULL, M68K_REG_PPC));
 }
 
 /* GPIP5 is the FDC's and the hard disks' shared interrupt (active low):

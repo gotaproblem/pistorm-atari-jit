@@ -450,10 +450,6 @@ typedef struct {
     uint32_t (*r)(uint32_t a, int size);
     uint32_t (*sync)(void);
     int      (*irq)(void);
-    /* `fdd real`: the real WD1772's status register, read with the DMA
-     * mode set to it and put back (clears the real INTRQ - the box keeps
-     * its own); no trace line */
-    uint8_t  (*fdc_status)(void);
 } stbox_racsi_ops_t;
 extern uint32_t (*stbox_ide_read)(uint32_t a, int size);
 extern void     (*stbox_ide_write)(uint32_t a, uint32_t v, int size);
