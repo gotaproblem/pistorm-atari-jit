@@ -241,6 +241,26 @@ static void m_hw(uint64_t abs, uint32_t a, uint32_t v, int size, unsigned line, 
     if (mq_w - mq_r > M.q_max) M.q_max = mq_w - mq_r;
 }
 
+/* `fdd real`: play every queued YM write now, in order, so the guest's
+ * drive/side select (PSG port A) is on the real YM before the real FDC
+ * gets the command it is for (stbox.c calls this before each FDC access).
+ * The box runs at most g_ahead cycles in front, so a YM write is never
+ * more than ~130 us early - nothing a listener hears. Played entries are
+ * left in the ring as tombstones (size 0) that the bus loop skips; the
+ * video writes keep their beam times. */
+static void m_psg_flush(void)
+{
+    for (unsigned j = mq_r; j != mq_w; j++) {
+        mev_t *e = &mq[j & (MQ - 1)];
+        if (!e->size || (e->a & 0xFFFF00) != 0xFF8800) continue;
+        if (e->size == 1) ps_write_8(e->a, e->v);
+        else              ps_write_16(e->a, e->v);
+        e->size = 0;
+        e->a = 0;
+        M.writes++;
+    }
+}
+
 /* ---- lock tracking: one real counter read a frame ---------------------- */
 typedef struct { uint64_t abs_line; unsigned line; int fstart; unsigned bytes; uint32_t vcnt; } mline_t;
 static struct {
@@ -1491,6 +1511,13 @@ static int      ra_read;                     /* the device -> RAM         */
 static uint16_t ra_mode;                     /* the real DMA mode         */
 static uint32_t ra_end;                      /* where the transfer stops  */
 
+/* PISTORM_FDD_DEBUG=1: the real floppy's commands and status (fdd real) */
+static int fdd_dbg(void)
+{
+    static int d = -1;
+    if (d < 0) { const char *e = getenv("PISTORM_FDD_DEBUG"); d = e && *e && *e != '0'; }
+    return d;
+}
 static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
 {
     const uint8_t *ram = stbox_shared.ram;
@@ -1524,12 +1551,18 @@ static void ra_begin(uint16_t mode, uint32_t addr, uint16_t count)
     ps_write_16(0xFF8604, count);
     ps_write_16(0xFF8606, mode);
     ra_mode = mode;
-    if (pst_dbg_acsi)
-        printf("[ACSI %8.3f] real bus: %s %u sectors at $%06X (mode $%04X)\n", ra_t(),
+    if (pst_dbg_acsi || (fdd_dbg() && !(mode & 0x08)))
+        printf("[%s %8.3f] real bus: %s %u sectors at $%06X (mode $%04X)\n",
+               (mode & 0x08) ? "ACSI" : "FDD", ra_t(),
                ra_read ? "read" : "write", count, addr, mode);
 }
 static void ra_w(uint32_t a, uint32_t v, int size)
 {
+    if (fdd_dbg() && a == 0xFF8604 && !(ra_mode & 0x18)) {
+        static const char *const rn[4] = { "command", "track", "sector", "data" };
+        printf("[FDD %8.3f] %s <- $%02X (mode $%04X)\n", ra_t(),
+               rn[(ra_mode >> 1) & 3], v & 0xFF, ra_mode);
+    }
     if (size == 1) ps_write_8(a, v & 0xFF); else ps_write_16(a, v & 0xFFFF);
     /* the driver setting up its next transfer: copying back starts from
      * the address it gives, up to the count it gives (3 Dec: the address
@@ -1575,6 +1608,14 @@ static uint32_t ra_r(uint32_t a, int size)
     const uint32_t v = size == 1 ? ps_read_8(a) : ps_read_16(a);
     if (pst_dbg_acsi && a == 0xFF8604 && (ra_mode & 0x18) == 0x08)
         printf("[ACSI %8.3f] real bus: status $%02X\n", ra_t(), v & 0xFF);
+    if (fdd_dbg() && a == 0xFF8604 && !(ra_mode & 0x18) && !((ra_mode >> 1) & 3)) {
+        static uint32_t last = 0x100, reps;            /* polls: once each */
+        if ((v & 0xFF) != last) {
+            if (reps) printf("[FDD %8.3f]   (x%u)\n", ra_t(), reps + 1);
+            printf("[FDD %8.3f] status $%02X\n", ra_t(), v & 0xFF);
+            last = v & 0xFF; reps = 0;
+        } else reps++;
+    }
     return v;
 }
 static uint32_t ra_sync(void)
@@ -1589,8 +1630,8 @@ static uint32_t ra_sync(void)
             const uint16_t w = ps_read_16(o);
             ram[o] = (uint8_t)(w >> 8); ram[o + 1] = (uint8_t)w;
         }
-        if (pst_dbg_acsi)
-            printf("[ACSI %8.3f] real bus: %u bytes read into $%06X\n", ra_t(), top - ra_addr, ra_addr);
+        if (pst_dbg_acsi || fdd_dbg())
+            printf("[DMA %8.3f] real bus: %u bytes read into $%06X\n", ra_t(), top - ra_addr, ra_addr);
     }
     ra_addr = now;
     return now;
@@ -1859,11 +1900,20 @@ static int m_load_cfg(const char *path, const char *build, const char **tos)
     if ((v = sc_get(&g_cfg, sec, "stram_size")))
         printf("  stram_size ignored: the box has the real ST's RAM\n");
 
-    /* floppies: every fdd line is a disk for Ctrl+Alt+F1..; drive A's first */
+    /* floppies: every fdd line is a disk for Ctrl+Alt+F1..; drive A's first.
+     * `fdd real`: the real ST's floppy drives instead, and no images */
     {
         const int nf = sc_count(&g_cfg, sec, "fdd");
+        for (int i = 0; i < nf; i++) {
+            const char *f = sc_get_n(&g_cfg, sec, "fdd", i);
+            while (*f == ' ' || *f == '\t') f++;
+            if (!strncasecmp(f, "real", 4) && (!f[4] || f[4] == ' ' || f[4] == '\t'))
+                stbox_real_fdd = 1;
+        }
+        if (stbox_real_fdd)
+            printf("  FDD: the real drives (fdd real) - fdd images ignored\n");
         int a_first = -1;
-        for (int i = 0; i < nf && g_ndisks < 10; i++) {
+        for (int i = 0; i < nf && g_ndisks < 10 && !stbox_real_fdd; i++) {
             int drv;
             const char *img = m_slot(sc_get_n(&g_cfg, sec, "fdd", i), &drv, 1);
             if (!*img) continue;
@@ -2139,6 +2189,7 @@ int main(int argc, char **argv)
     /* hand the machine to the box */
     M_INIT();
     stbox_metal_hw = m_hw;
+    stbox_psg_flush = m_psg_flush;
     stbox_metal_line = m_line;
     stbox_metal_ikbd = m_ikbd;
     stbox_metal_dirty = g_dirty;
@@ -2293,6 +2344,8 @@ int main(int argc, char **argv)
             }
         }
         /* the next timed thing: a queued write or the lock read */
+        while (mq_r != mq_w && !mq[mq_r & (MQ - 1)].size)
+            mq_r++;                                /* played by m_psg_flush */
         double tn = 1e30; int is_probe = 0;
         if (mq_r != mq_w) {
             const mev_t *e = &mq[mq_r & (MQ - 1)];
@@ -2456,6 +2509,7 @@ int main(int argc, char **argv)
     pthread_join(padt, NULL);
     if (g_hdmi) pthread_join(hdmit, NULL);
     stbox_metal_hw = NULL; stbox_metal_line = NULL; stbox_metal_ikbd = NULL;
+    stbox_psg_flush = NULL;
     stbox_core_disarm();
     ym_silence();
     bt_plain_screen();

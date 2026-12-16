@@ -573,6 +573,14 @@ const stbox_racsi_ops_t *stbox_racsi;
 int      (*stbox_disk_irq)(void);
 static int g_disk_irq_prev;
 static int g_racsi;                /* a command is on the real DMA port  */
+int      stbox_real_fdd;           /* METAL `fdd real`, see stbox.h      */
+void     (*stbox_psg_flush)(void);
+static int g_rfdc_busy;            /* a real FDC command not yet done    */
+static int g_dma_floppy = 1;       /* the DMA chip's last user: the floppy
+                                      (not an emulated ACSI image)       */
+/* the real DMA chip's registers are the guest's: a real ACSI command, or
+ * the real floppy when it was the last to use the DMA */
+static inline int dma_is_real(void) { return g_racsi || (stbox_real_fdd && g_dma_floppy); }
 
 /* the real ACSI command is over: what its DMA read is in the box's RAM */
 static void racsi_end(void)
@@ -586,8 +594,9 @@ static void racsi_end(void)
  * follow the hard disks' level, an edge into the MFP when it rises */
 static void disk_irq_poll(void)
 {
-    if (!stbox_disk_irq && !g_racsi) return;
-    const int l = (stbox_disk_irq && stbox_disk_irq()) || (g_racsi && stbox_racsi->irq());
+    if (!stbox_disk_irq && !g_racsi && !g_rfdc_busy) return;
+    const int l = (stbox_disk_irq && stbox_disk_irq()) ||
+                  ((g_racsi || g_rfdc_busy) && stbox_racsi->irq());
     if (l && !g_disk_irq_prev) { mfp.gpip &= (uint8_t)~0x20; mfp_raise(MFP_CH_GPIP5); }
     else if (!l && g_disk_irq_prev) mfp.gpip |= 0x20;
     g_disk_irq_prev = l;
@@ -2209,7 +2218,7 @@ static uint8_t mfp_read(uint32_t a)
 {
     switch (a & 0x3F) {
         case 0x01: {
-                   if (g_racsi) disk_irq_poll();  /* a real device's IRQ */
+                   if (g_racsi || g_rfdc_busy) disk_irq_poll();  /* a real device's IRQ */
                    uint8_t v = (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
                    /* STE: GPIP7 is the monitor detect XOR "DMA sound
                     * active". TOS and EmuTOS undo it with $FF8901's play
@@ -2437,6 +2446,20 @@ static uint32_t hw_read(uint32_t a, int size)
     }
 
     /* DMA/FDC */
+    if (a == 0xFF8604 && stbox_real_fdd && !(fdc.dma_mode & 0x18)) {
+        /* the real WD1772 (the sector count is write-only on the real
+         * chip: its reads stay the box's, below) */
+        const uint32_t v = stbox_racsi->r(a, 2);
+        if (((fdc.dma_mode >> 1) & 3) == 0) {
+            /* its status: a DMA read's data is in RAM, and the read
+             * releases INTRQ - follow the line, then stop watching it
+             * once the command is over */
+            if (g_racsi) fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;
+            disk_irq_poll();
+            if (!(v & 0x01)) g_rfdc_busy = 0;
+        }
+        return v;
+    }
     if (a == 0xFF8604 && g_racsi && (fdc.dma_mode & 0x18)) {
         const uint32_t v = stbox_racsi->r(a, 2);   /* a real device's    */
         if (!(fdc.dma_mode & 0x10))                /* status: its data   */
@@ -2473,7 +2496,7 @@ static uint32_t hw_read(uint32_t a, int size)
             default: return fdc.data;
         }
     }
-    if (g_racsi && (a == 0xFF8606 || a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D))
+    if (dma_is_real() && (a == 0xFF8606 || a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D))
         return stbox_racsi->r(a, a == 0xFF8606 ? 2 : 1);
     if (a == 0xFF8606)                             /* DMA status */
         return 0x01 | (fdc.sector_count ? 0x02 : 0x00);
@@ -2649,7 +2672,7 @@ static void hw_write(uint32_t a, uint32_t v, int size)
     if (a == 0xFF8604) {
         if (fdc.dma_mode & 0x10) {
             fdc.sector_count = (uint16_t)v;
-            if (g_racsi) stbox_racsi->w(a, v, size);
+            if (g_racsi || stbox_real_fdd) stbox_racsi->w(a, v, size);
             return;
         }
         if (fdc.dma_mode & 0x08) {                 /* ACSI command byte   */
@@ -2660,13 +2683,34 @@ static void hw_write(uint32_t a, uint32_t v, int size)
                 ours = stbox_acsi->cmd((uint8_t)v, first);
                 disk_irq_poll();
             }
-            if (first && ours) racsi_end();        /* an image's command  */
+            if (first && ours) { racsi_end(); g_dma_floppy = 0; }   /* an image's */
             else if (first && stbox_racsi) {       /* no image at this ID: */
                 racsi_end();                       /* the real bus's       */
                 g_racsi = 1;
                 stbox_racsi->begin(fdc.dma_mode, fdc.dma_addr, fdc.sector_count);
             }
             if (g_racsi && !ours) { stbox_racsi->w(a, v, size); disk_irq_poll(); }
+            return;
+        }
+        if (stbox_real_fdd) {                      /* the real WD1772     */
+            if (stbox_acsi) stbox_acsi->release();
+            g_dma_floppy = 1;
+            /* the drive/side select the guest just made is in the metal
+             * write queue: on the real YM before the FDC sees anything */
+            if (stbox_psg_flush) stbox_psg_flush();
+            if (((fdc.dma_mode >> 1) & 3) == 0) {  /* a command          */
+                const uint8_t c = (uint8_t)v;
+                racsi_end();                       /* the last one's data */
+                if (c >= 0x80 && (c & 0xF0) != 0xD0) {
+                    /* read/write sector, read address, read/write track:
+                     * the DMA moves data - sync RAM around it */
+                    g_racsi = 1;
+                    stbox_racsi->begin(fdc.dma_mode, fdc.dma_addr, fdc.sector_count);
+                }
+                g_rfdc_busy = 1;
+            }
+            stbox_racsi->w(a, v, size);
+            disk_irq_poll();
             return;
         }
         racsi_end();                               /* the floppy's again  */
@@ -2683,13 +2727,13 @@ static void hw_write(uint32_t a, uint32_t v, int size)
         if (stbox_acsi && ((fdc.dma_mode ^ v) & 0x100))
             stbox_acsi->fifo_reset();              /* direction toggle    */
         fdc.dma_mode = (uint16_t)v;
-        if (g_racsi) stbox_racsi->w(a, v, size);
+        if (g_racsi || stbox_real_fdd) stbox_racsi->w(a, v, size);
         return;
     }
     if (a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D) {
         const int sh = a == 0xFF8609 ? 16 : a == 0xFF860B ? 8 : 0;
         fdc.dma_addr = (fdc.dma_addr & ~(0xFFu << sh)) | ((v & 0xFF) << sh);
-        if (g_racsi) stbox_racsi->w(a, v & 0xFF, 1);
+        if (g_racsi || stbox_real_fdd) stbox_racsi->w(a, v & 0xFF, 1);
         return;
     }
 

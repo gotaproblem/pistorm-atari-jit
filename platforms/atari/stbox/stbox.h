@@ -456,6 +456,16 @@ extern void     (*stbox_ide_write)(uint32_t a, uint32_t v, int size);
 extern const stbox_acsi_ops_t *stbox_acsi;
 extern const stbox_racsi_ops_t *stbox_racsi;
 extern int      (*stbox_disk_irq)(void);
+/* METAL `fdd real`: the floppy is the real ST's WD1772 and drives. Every
+ * FDC register access, the sector count and the DMA registers go to the
+ * real chips through stbox_racsi; a DMA command (read/write sector,
+ * read address, read/write track) is begin()'d like a real ACSI command,
+ * so RAM is synced around it; GPIP5 follows the real INTRQ. Drive and
+ * side select are the guest's own PSG port A writes, which reach the real
+ * YM through the metal write queue: stbox_psg_flush() plays the queued YM
+ * writes now, so a select always lands before the command it is for. */
+extern int      stbox_real_fdd;
+extern void     (*stbox_psg_flush)(void);
 /* the box's DMA chip, for acsi.c */
 uint32_t stbox_dma_addr(void);
 void     stbox_dma_advance(uint32_t n);
