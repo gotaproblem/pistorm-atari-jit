@@ -797,6 +797,9 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
         const int r0 = g->reg[0x60] & 3;
         int n = 0, cnt_w = 0;            /* bit 0/1/2: $FF8205/07/09 written */
         uint8_t cnt_v[3] = { 0, 0, 0 };
+        int cnt_we = 0;                  /* the same, written before this line's fetch began */
+        uint8_t cnt_ve[3] = { 0, 0, 0 };
+        double cnt_c[3] = { 0, 0, 0 };   /* cycle of the last early write to each */
 
         /* events up to cycle 56 decide the line length */
         for (int pass = 0; pass < 2; pass++) {
@@ -819,8 +822,14 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
                         n++;
                     } else if (g_ste && (r == 0x05 || r == 0x07 || r == 0x09)) {
                         const int b = (int)(r - 0x05u) >> 1;
-                        cnt_w |= 1 << b;
-                        cnt_v[b] = (uint8_t)e->n;
+                        if (c < 56.0) {        /* sorted below, once the line's start is known */
+                            cnt_we |= 1 << b;
+                            cnt_ve[b] = (uint8_t)e->n;
+                            cnt_c[b] = c;
+                        } else {
+                            cnt_w |= 1 << b;
+                            cnt_v[b] = (uint8_t)e->n;
+                        }
                     }
                 }
                 j++;
@@ -883,6 +892,29 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
             no_de = 1, flags |= LF_NODE;     /* hi-res fetch in a colour frame */
         l->de     = (uint8_t)(vde && !no_de);
         l->bytes  = (uint16_t)(l->de ? bytes : 0);
+        /* an STE counter write made before the line's fetch starts (the
+         * line's start, 16 cycles earlier with a fine-scroll prefetch:
+         * Hatari's Video_GetMMUStartCycle) sets this line's address; one
+         * made later - right border - is the next line's (below). BTOS
+         * writes $FF8207 at the end of line 262 and $FF8209 at the start
+         * of 263 when its handler runs late: taking both as the next
+         * line's fetched 263 from the stale counter and every reflection
+         * line 128 bytes early (16 Dec: the reflection 64 px to the left). */
+        if (cnt_we) {
+            const double mmu = (double)start - ((g_ste && (g->reg[0x65] & 15u)) ? 16.0 : 0.0);
+            for (int b = 0; b < 3; b++) {
+                if (!(cnt_we & (1 << b)))
+                    continue;
+                if (cnt_c[b] <= mmu) {
+                    const int sh = 16 - 8 * b;
+                    const uint32_t v = b == 2 ? (cnt_ve[b] & 0xFEu) : cnt_ve[b];
+                    cnt = (cnt & ~(0xFFu << sh)) | (v << sh);
+                } else if (!(cnt_w & (1 << b))) {
+                    cnt_w |= 1 << b;         /* written after the fetch began: next line */
+                    cnt_v[b] = cnt_ve[b];
+                }
+            }
+        }
         if (l->de) {
             if (g_ste) {
                 l->hs = g->reg[0x65] & 15u;

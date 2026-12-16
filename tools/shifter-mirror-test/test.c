@@ -646,6 +646,57 @@ int main(void)
         expect("no write shows the base", (uint32_t)wrong[0], 0);
     }
 
+    /* STE COUNTER SPLIT ACROSS A LINE START (BTOS's reflection when its
+     * Timer B handler runs late, 16 Dec 2026): $FF8207 in the right
+     * border of line 199, $FF8209 at cycle 10 of line 200 - before line
+     * 200's fetch starts (56). Both bytes are line 200's address: here
+     * $070000 (its first line colour 0). The mirror took the $FF8209 write as line 201's,
+     * fetched line 200 from the counter with only $FF8207 replaced - a
+     * line early - and every line after it 128 bytes out. A write at
+     * cycle 100, once line 200's fetch has begun, is line 201's. */
+    if (ste) {
+        at(frame_k, 0, 0);
+        memset(mem + 0x070000u, 0, 32000);            /* colour 1 everywhere ... */
+        for (uint32_t a = 0x070000u + 160u; a < 0x070000u + 32000u; a += 8)
+            mem[a] = mem[a + 1] = 0xFF;                /* ... but its first line, colour 0 */
+        io8(0xFF820F, 0);
+        io8(0xFF8201, (uint8_t)(BASE >> 16));
+        io8(0xFF8203, (uint8_t)(BASE >> 8));
+        int wrong[2] = { 0, 0 }, n = 0;
+        for (int i = 0; i < 60; i++, frame_k++) {
+            const int k = frame_k;
+            const int late = i & 1;             /* 0: at cycle 10, 1: at cycle 100 */
+            real_base = BASE;
+            at(k, 0, VBL_OFS_CYC + 200);
+            shm_cpu_vbl_taken();
+            at(k, 140, 200);
+            shm_cal_poll();
+            at(k, 199, 450);
+            io8(0xFF8207, 0x00);
+            at(k, 200, late ? 100 : 10);
+            io8(0xFF8209, 0x00);
+            fake_t = (uint64_t)(origin(k + 1) + VBL_OFS_CYC * NS_PER_CYC + 5000.0);
+            shm_vbl_sighting();
+            fake_t += 300000u;
+            if (shm_render(out, 1024, &w, &h, &sw, &sh) != 1 || i < 6)
+                continue;
+            /* line 200 is display row 137 */
+            const int dark199 = (dpx(136, 5) & 0x808080u) == 0;
+            const int dark200 = (dpx(137, 5) & 0x808080u) == 0;
+            const int dark201 = (dpx(138, 5) & 0x808080u) == 0;
+            n++;
+            /* before the fetch: 200 from $070000 (dark), 201 from $0700A0;
+             * during it: the counter was $0700A0 when 200's fetch began */
+            (void)dark199;                      /* BASE's stripes */
+            if (dark200 == late || dark201)
+                wrong[late]++;
+        }
+        printf("STE counter split across a line start: wrong in %d of %d frames "
+               "(second byte before the fetch), %d (after)\n", wrong[0], n / 2, wrong[1]);
+        expect("counter bytes written before the fetch are this line's", (uint32_t)wrong[0], 0);
+        expect("a counter byte written during the fetch is the next line's", (uint32_t)wrong[1], 0);
+    }
+
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
