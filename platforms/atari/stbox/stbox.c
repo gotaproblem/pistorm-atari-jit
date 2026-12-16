@@ -583,6 +583,8 @@ static int g_rfdc_irq;             /* its INTRQ, the box's own latch     */
 static int g_racsi_fdd;            /* the real DMA's command is the floppy's */
 static uint64_t g_rfdc_next_poll;  /* box cycle of the next busy check   */
 #define RFDC_POLL_CYC 1000         /* ~125 us                            */
+static int g_dma_addr_new;         /* the guest set the DMA address since
+                                      the real transfer began            */
 static int g_dma_floppy = 1;       /* the DMA chip's last user: the floppy
                                       (not an emulated ACSI image)       */
 /* the real DMA chip's registers are the guest's: a real ACSI command, or
@@ -590,10 +592,22 @@ static int g_dma_floppy = 1;       /* the DMA chip's last user: the floppy
 static inline int dma_is_real(void) { return g_racsi || (stbox_real_fdd && g_dma_floppy); }
 
 /* the real ACSI command is over: what its DMA read is in the box's RAM */
+/* the real transfer's end: what it read is copied into the box's RAM,
+ * and the box's DMA address follows the real one - unless the guest has
+ * set a new address since. Then the real counter is not the guest's: for
+ * a write the chip has already read ahead from the new address and moved
+ * on (16 Dec, 6th log: the HxC selector's command sector went to the
+ * Gotek from 32 bytes into its buffer, past the HxCFEDA header - the
+ * write was then begun at the moved-on address) */
+static void racsi_sync(void)
+{
+    const uint32_t r = stbox_racsi->sync() & 0xFFFFFE;
+    if (!g_dma_addr_new) fdc.dma_addr = r;
+}
 static void racsi_end(void)
 {
     if (!g_racsi) return;
-    fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;
+    racsi_sync();
     g_racsi = 0;
     g_racsi_fdd = 0;
 }
@@ -2505,7 +2519,7 @@ static uint32_t hw_read(uint32_t a, int size)
         if (((fdc.dma_mode >> 1) & 3) == 0) {
             /* its status: a DMA read's data is in RAM, and the read
              * releases INTRQ, the box's latch with it */
-            if (g_racsi) fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;
+            if (g_racsi) racsi_sync();
             if (!(v & 0x01)) g_rfdc_busy = 0;
             g_rfdc_irq = 0;
             /* the read releases INTRQ: GPIP5 back high (as the emulated
@@ -2519,7 +2533,7 @@ static uint32_t hw_read(uint32_t a, int size)
     if (a == 0xFF8604 && g_racsi && (fdc.dma_mode & 0x18)) {
         const uint32_t v = stbox_racsi->r(a, 2);   /* a real device's    */
         if (!(fdc.dma_mode & 0x10))                /* status: its data   */
-            fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;  /* is in RAM */
+            racsi_sync();                          /* is in RAM          */
         disk_irq_poll();
         return v;
     }
@@ -2752,6 +2766,7 @@ static void hw_write(uint32_t a, uint32_t v, int size)
                 racsi_end();                       /* the real bus's       */
                 g_racsi = 1;
                 stbox_racsi->begin(fdc.dma_mode, fdc.dma_addr, fdc.sector_count);
+                g_dma_addr_new = 0;
             }
             if (g_racsi && !ours) { stbox_racsi->w(a, v, size); disk_irq_poll(); }
             return;
@@ -2771,6 +2786,7 @@ static void hw_write(uint32_t a, uint32_t v, int size)
                     g_racsi = 1;
                     g_racsi_fdd = 1;
                     stbox_racsi->begin(fdc.dma_mode, fdc.dma_addr, fdc.sector_count);
+                    g_dma_addr_new = 0;
                 }
                 /* a command load releases INTRQ; force interrupt ($Dx)
                  * ends the command at once, $D8 interrupting there */
@@ -2811,6 +2827,7 @@ static void hw_write(uint32_t a, uint32_t v, int size)
     if (a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D) {
         const int sh = a == 0xFF8609 ? 16 : a == 0xFF860B ? 8 : 0;
         fdc.dma_addr = (fdc.dma_addr & ~(0xFFu << sh)) | ((v & 0xFF) << sh);
+        g_dma_addr_new = 1;
         if (g_racsi || stbox_real_fdd) stbox_racsi->w(a, v & 0xFF, 1);
         return;
     }
