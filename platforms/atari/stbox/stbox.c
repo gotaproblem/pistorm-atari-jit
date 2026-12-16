@@ -576,6 +576,10 @@ static int g_racsi;                /* a command is on the real DMA port  */
 int      stbox_real_fdd;           /* METAL `fdd real`, see stbox.h      */
 void     (*stbox_psg_flush)(void);
 static int g_rfdc_busy;            /* a real FDC command not yet done    */
+static int g_rfdc_irq;             /* its INTRQ, the box's own latch     */
+static int g_racsi_fdd;            /* the real DMA's command is the floppy's */
+static uint64_t g_rfdc_next_poll;  /* box cycle of the next busy check   */
+#define RFDC_POLL_CYC 1000         /* ~125 us                            */
 static int g_dma_floppy = 1;       /* the DMA chip's last user: the floppy
                                       (not an emulated ACSI image)       */
 /* the real DMA chip's registers are the guest's: a real ACSI command, or
@@ -588,15 +592,32 @@ static void racsi_end(void)
     if (!g_racsi) return;
     fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;
     g_racsi = 0;
+    g_racsi_fdd = 0;
+}
+
+/* `fdd real`: the floppy's command is over when the real WD1772 says it
+ * is not busy - not when GPIP5 goes low, which the real ACSI bus shares
+ * (16 Dec: TOS read the status in the same ms as a restore, busy still
+ * set, and with the head off track 0 took drive A for absent). Checked
+ * every ~125 us of box time while a command is in flight; the box's own
+ * INTRQ latch stands until TOS reads the status or loads a command. */
+static void rfdc_poll(void)
+{
+    if (!g_rfdc_busy || g_total_cyc < g_rfdc_next_poll) return;
+    g_rfdc_next_poll = g_total_cyc + RFDC_POLL_CYC;
+    if (stbox_racsi->fdc_status() & 0x01) return;   /* still busy    */
+    g_rfdc_busy = 0;
+    g_rfdc_irq = 1;
 }
 
 /* GPIP5 is the FDC's and the hard disks' shared interrupt (active low):
  * follow the hard disks' level, an edge into the MFP when it rises */
 static void disk_irq_poll(void)
 {
-    if (!stbox_disk_irq && !g_racsi && !g_rfdc_busy) return;
+    if (!stbox_disk_irq && !g_racsi && !g_rfdc_busy && !g_rfdc_irq) return;
+    rfdc_poll();
     const int l = (stbox_disk_irq && stbox_disk_irq()) ||
-                  ((g_racsi || g_rfdc_busy) && stbox_racsi->irq());
+                  (g_racsi && !g_racsi_fdd && stbox_racsi->irq()) || g_rfdc_irq;
     if (l && !g_disk_irq_prev) { mfp.gpip &= (uint8_t)~0x20; mfp_raise(MFP_CH_GPIP5); }
     else if (!l && g_disk_irq_prev) mfp.gpip |= 0x20;
     g_disk_irq_prev = l;
@@ -2218,7 +2239,7 @@ static uint8_t mfp_read(uint32_t a)
 {
     switch (a & 0x3F) {
         case 0x01: {
-                   if (g_racsi || g_rfdc_busy) disk_irq_poll();  /* a real device's IRQ */
+                   if (g_racsi || g_rfdc_busy || g_rfdc_irq) disk_irq_poll();  /* a real device's IRQ */
                    uint8_t v = (uint8_t)((mfp.gpip & ~mfp.ddr) | 0x80); /* GPIP7=1: color */
                    /* STE: GPIP7 is the monitor detect XOR "DMA sound
                     * active". TOS and EmuTOS undo it with $FF8901's play
@@ -2452,11 +2473,11 @@ static uint32_t hw_read(uint32_t a, int size)
         const uint32_t v = stbox_racsi->r(a, 2);
         if (((fdc.dma_mode >> 1) & 3) == 0) {
             /* its status: a DMA read's data is in RAM, and the read
-             * releases INTRQ - follow the line, then stop watching it
-             * once the command is over */
+             * releases INTRQ, the box's latch with it */
             if (g_racsi) fdc.dma_addr = stbox_racsi->sync() & 0xFFFFFE;
-            disk_irq_poll();
             if (!(v & 0x01)) g_rfdc_busy = 0;
+            g_rfdc_irq = 0;
+            disk_irq_poll();
         }
         return v;
     }
@@ -2705,9 +2726,14 @@ static void hw_write(uint32_t a, uint32_t v, int size)
                     /* read/write sector, read address, read/write track:
                      * the DMA moves data - sync RAM around it */
                     g_racsi = 1;
+                    g_racsi_fdd = 1;
                     stbox_racsi->begin(fdc.dma_mode, fdc.dma_addr, fdc.sector_count);
                 }
-                g_rfdc_busy = 1;
+                /* a command load releases INTRQ; force interrupt ($Dx)
+                 * ends the command at once, $D8 interrupting there */
+                g_rfdc_irq = (c & 0xF8) == 0xD8;
+                g_rfdc_busy = (c & 0xF0) != 0xD0;
+                g_rfdc_next_poll = g_total_cyc + RFDC_POLL_CYC;
             }
             stbox_racsi->w(a, v, size);
             disk_irq_poll();

@@ -1560,8 +1560,9 @@ static void ra_w(uint32_t a, uint32_t v, int size)
 {
     if (fdd_dbg() && a == 0xFF8604 && !(ra_mode & 0x18)) {
         static const char *const rn[4] = { "command", "track", "sector", "data" };
-        printf("[FDD %8.3f] %s <- $%02X (mode $%04X)\n", ra_t(),
-               rn[(ra_mode >> 1) & 3], v & 0xFF, ra_mode);
+        printf("[FDD %8.3f] %s <- $%02X (mode $%04X, real GPIP5 %s)\n", ra_t(),
+               rn[(ra_mode >> 1) & 3], v & 0xFF, ra_mode,
+               (ps_read_8(0xFFFA01) & 0x20) ? "high" : "LOW");
     }
     if (size == 1) ps_write_8(a, v & 0xFF); else ps_write_16(a, v & 0xFFFF);
     /* the driver setting up its next transfer: copying back starts from
@@ -1637,7 +1638,20 @@ static uint32_t ra_sync(void)
     return now;
 }
 static int ra_irq(void) { return !(ps_read_8(0xFFFA01) & 0x20); }
-static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq };
+/* `fdd real`: the WD1772's status, the real DMA mode put back after (same
+ * direction bit, so the FIFO is untouched) */
+static uint8_t ra_fdc_status(void)
+{
+    const uint16_t m = (uint16_t)((ra_mode & 0x100) | 0x80);
+    if (m != ra_mode) ps_write_16(0xFF8606, m);
+    const uint8_t v = (uint8_t)ps_read_16(0xFF8604);
+    if (m != ra_mode) ps_write_16(0xFF8606, ra_mode);
+    if (fdd_dbg() && !(v & 0x01))
+        printf("[FDD %8.3f] done: status $%02X (real GPIP5 %s)\n", ra_t(), v,
+               (ps_read_8(0xFFFA01) & 0x20) ? "high" : "LOW");
+    return v;
+}
+static const stbox_racsi_ops_t m_racsi_ops = { ra_begin, ra_w, ra_r, ra_sync, ra_irq, ra_fdc_status };
 
 static const stbox_acsi_ops_t m_acsi_ops = {
     acsi_cmd_byte, acsi_status_read, acsi_owns_dma, acsi_residual_count,
