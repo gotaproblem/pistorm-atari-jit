@@ -124,6 +124,8 @@ bool tt_ram_available;
 #define TT_RAM_SIZE ((128u * 1024 * 1024) + 0x01000000u) // 128MB + 16MB
 
 /* FDD setup */
+extern "C" int64_t pistorm_gov_write_lag_ns(void);   /* cpu/events.cpp */
+extern "C" void shm_set_write_lag(int64_t (*fn)(void));   /* shifter_mirror.c */
 extern "C" void *fdd_vbl_thread(void *arg);
 extern "C" void fdd_vbl(void);
 
@@ -3144,11 +3146,21 @@ int main (int argc, char *argv[])
       fprintf(stderr, "[CFG] shifter ste: native_hdmi switched on - the HDMI mirror "
              "is the display that shows STE video right\n");
     }
-    if (np_board_ste() == 0)
+    if (np_board_ste() == 0) {
       fprintf(stderr, "[STE] WARNING: shifter ste on an ST board - the ST's Shifter has "
              "no $FF820D/$FF820F/$FF8265, so STE screens (fine screen address, "
              "line width, fine scroll) can be wrong on the ST monitor. HDMI "
              "shows them right.\n");
+      /* ... so the HDMI mirror takes video writes at the guest's own time,
+       * as an STE would get them, not when they reached the ST's bus
+       * (shm_set_write_lag). PISTORM_SHM_GUEST_TIME=0: the bus's time. */
+      const char *gt = getenv("PISTORM_SHM_GUEST_TIME");
+      if (!(gt && *gt == '0')) {
+        shm_set_write_lag(pistorm_gov_write_lag_ns);
+        fprintf(stderr, "[STE] HDMI mirror: video writes at the 68000's time "
+               "(PISTORM_SHM_GUEST_TIME=0: as they reach the ST's bus)\n");
+      }
+    }
   }
   /* Order matters: the .cfg has already set whatever tunables it named
    * (load_config_file hands unknown keys to psctrl_settings_config_key),

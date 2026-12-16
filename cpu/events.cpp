@@ -668,6 +668,27 @@ extern "C" long long pistorm_gov_ahead_now(long long *parked)
 	return gov_cyc_ns(get_cycles() - *gov_cyc0_p, unit, gov_hz_now) - (now - *gov_ns0_p);
 }
 
+/* THE GUEST'S TIME FOR THE HDMI MIRROR (STE screen on an ST board).
+ * Each beam-timed write the CPU thread reaches late is written off at its
+ * sync: the guest's clock is moved to real time, so the lateness of every
+ * write carries into the next. The real chips get the writes when they
+ * get them; the mirror, drawing an STE the ST board cannot be, wants them
+ * at the guest's own time. gov_mirror_lag is what was written off at
+ * writes since the guest last met the beam for real (a beam-timed read,
+ * an interrupt's entry); pistorm_gov_write_lag_ns() is how much later
+ * than its guest time a write is happening now. BTOS (16 Dec 2026, raster
+ * trace): 84 guest cycles from its 60 Hz to its 50 Hz write, 119 on the
+ * bus - ~7 bus accesses at ~1 us each - and the late 50 Hz write took
+ * line 263 2 bytes early (left+2): the reflection in the wrong colours. */
+static int64_t gov_mirror_lag;
+extern "C" int64_t pistorm_gov_write_lag_ns(void)
+{
+	if (currprefs.m68k_speed != 0 || currprefs.cachesize || !gov_cyc0_p)
+		return 0;
+	const int64_t lag = gov_mirror_lag - (int64_t)pistorm_gov_ahead_now(NULL);
+	return lag < -100000 ? -100000 : lag > 100000 ? 100000 : lag;
+}
+
 static void pistorm_governor(int sync)
 {
 	const int irq_entry = (sync == 2);
@@ -679,6 +700,8 @@ static void pistorm_governor(int sync)
 	if (currprefs.m68k_speed != 0 || currprefs.cachesize)
 		return;                                 /* JIT / max speed: not ours */
 	pistorm_gov_running = 1;
+	if (sync_read || irq_entry)
+		gov_mirror_lag = 0;                     /* the guest meets the beam here */
 
 	static int     gov_on;
 	static int     gov_report;
@@ -1001,6 +1024,9 @@ static void pistorm_governor(int sync)
 			 * instructions: both are still answered at the guest's time. */
 			if (sync_read && beam_live())
 				pistorm_gov_beam_polls++;
+			/* a write: the mirror keeps its guest time (pistorm_gov_write_lag_ns) */
+			if (!sync_read && (gov_mirror_lag -= ahead_ns) > 100000)
+				gov_mirror_lag = 0;
 			gov_ns0 = now - virt_ns;
 			if (beam_live() && gov_beam_late) {
 				/* the debt written off includes the delay the beam's clock

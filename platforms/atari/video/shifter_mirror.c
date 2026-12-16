@@ -233,9 +233,11 @@ static void vs_check(uint32_t b, int at_base)
 /* ======================================================================
  * CPU thread
  * ====================================================================== */
+static uint64_t ev_last_t;                  /* the newest stamp logged */
 static inline void ev_push(uint64_t t, uint32_t a, uint16_t o, uint16_t n)
 {
     uint32_t w = ring_w;
+    ev_last_t = t;
     shm_ev_t *e = &ring[w & SHM_MASK];
     e->t = t;
     e->a = a;
@@ -317,6 +319,22 @@ static void io_w16(uint64_t t, uint32_t a, uint16_t v)
     }
 }
 
+/* THE GUEST'S TIME (an STE screen on an ST board, set by emulator.c):
+ * a video register write is logged at the time the guest's own clock gave
+ * it, not when the CPU thread got it onto the bus - the cpu/events.cpp
+ * governor says how much later that was (pistorm_gov_write_lag_ns). The
+ * ST board's chips cannot show an STE screen anyway; the mirror can, if
+ * it sees the writes when an STE would have. BTOS's bottom-border switch
+ * reached the bus 30-60 cycles late: on line 263 an STE takes that as
+ * left+2 and the reflection came out in the wrong colours. Never before
+ * an event already logged: the log stays in time order. */
+static int64_t (*g_write_lag)(void);
+static struct { uint64_t n; int64_t sum, max; } g_lag_st;   /* for the [SHM] line */
+void shm_set_write_lag(int64_t (*fn)(void))
+{
+    g_write_lag = fn;
+}
+
 void shm_io_write(uint32_t a, uint32_t v, int size)
 {
     if (!shm_on)
@@ -325,6 +343,21 @@ void shm_io_write(uint32_t a, uint32_t v, int size)
     if (a < 0x00FF8200u || a >= 0x00FF8266u)
         return;
     uint64_t t = shm_ticks();
+    if (g_write_lag) {
+        static uint64_t hz;
+        if (!hz)
+            hz = tick_hz();
+        const int64_t lag = g_write_lag();
+        const int64_t d = (int64_t)((__int128)lag * (int64_t)hz / 1000000000);
+        uint64_t tg = (uint64_t)((int64_t)t - d);
+        if (tg < ev_last_t)
+            tg = ev_last_t;
+        t = tg;
+        g_lag_st.n++;
+        g_lag_st.sum += lag;
+        if (lag > g_lag_st.max)
+            g_lag_st.max = lag;
+    }
     if (size == 4) {
         io_w16(t, a, (uint16_t)(v >> 16));
         io_w16(t, a + 2u, (uint16_t)v);
@@ -1109,6 +1142,12 @@ static void stats_print(void)
                 "%u frames drawn from a copy, %u torn\n",
                 vs_st.taken, vs_st.at_base, vs_st.used, vs_st.torn);
     memset(&vs_st, 0, sizeof vs_st);
+    if (g_lag_st.n) {                     /* see shm_set_write_lag */
+        fprintf(stderr, "[SHM] video writes at the guest's time: %llu, on the bus %.0f ns "
+                "late on average (most %lld ns)\n", (unsigned long long)g_lag_st.n,
+                (double)g_lag_st.sum / (double)g_lag_st.n, (long long)g_lag_st.max);
+        memset(&g_lag_st, 0, sizeof g_lag_st);
+    }
     (void)c2us;
     memset(&st, 0, sizeof st);
     st.t0 = now;
