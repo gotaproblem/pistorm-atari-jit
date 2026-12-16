@@ -8367,6 +8367,8 @@ extern "C" uae_u32 pistorm_grd_slow_b(uae_u32);
 MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_l,(W4 d, RR4 adr))
 {
 	clobber_flags();
+	if (pistorm_jit_guard_mode() == 3)
+		ns_evict_fp_scratch();
 	if (d != adr) {
 		COMPCALL(forget_about)(d);
 	}
@@ -8392,6 +8394,8 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_l,(W4 d, RR4 adr))
 
 	// SLOW: register-preserving trampoline (x0=adr -> x0=result)
 	write_jmp_target(b_slow, (uintptr)get_target());
+	if (pistorm_jit_guard_mode() == 3)
+		ns_writeback_dirty();            // WORK3 (adr) survives: only WORK1 used
 	MOV_ww(REG_PAR1, REG_WORK3);             // x0 = adr
 	compemu_raw_call((uintptr)&pistorm_grd_slow_l);
 
@@ -8410,6 +8414,8 @@ MENDFUNC(2,jnf_MEM_READ_GUARDED_NS_l,(W4 d, RR4 adr))
 MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_w,(W4 d, RR4 adr))
 {
 	clobber_flags();
+	if (pistorm_jit_guard_mode() == 3)
+		ns_evict_fp_scratch();
 	if (d != adr) {
 		COMPCALL(forget_about)(d);
 	}
@@ -8433,6 +8439,8 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_w,(W4 d, RR4 adr))
 	B_i(0);
 
 	write_jmp_target(b_slow, (uintptr)get_target());
+	if (pistorm_jit_guard_mode() == 3)
+		ns_writeback_dirty();            // WORK3 (adr) survives: only WORK1 used
 	MOV_ww(REG_PAR1, REG_WORK3);
 	compemu_raw_call((uintptr)&pistorm_grd_slow_w);
 
@@ -8451,6 +8459,8 @@ MENDFUNC(2,jnf_MEM_READ_GUARDED_NS_w,(W4 d, RR4 adr))
 MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_b,(W4 d, RR4 adr))
 {
 	clobber_flags();
+	if (pistorm_jit_guard_mode() == 3)
+		ns_evict_fp_scratch();
 	if (d != adr) {
 		COMPCALL(forget_about)(d);
 	}
@@ -8473,6 +8483,8 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_b,(W4 d, RR4 adr))
 	B_i(0);
 
 	write_jmp_target(b_slow, (uintptr)get_target());
+	if (pistorm_jit_guard_mode() == 3)
+		ns_writeback_dirty();            // WORK3 (adr) survives: only WORK1 used
 	MOV_ww(REG_PAR1, REG_WORK3);
 	compemu_raw_call((uintptr)&pistorm_grd_slow_b);
 
@@ -8873,6 +8885,144 @@ MIDFUNC(3,jnf_MEM_GETADR_GUARDED,(W4 dest, RR4 adr, IM8 offset))
 	set_status(dest, DIRTY);
 }
 MENDFUNC(3,jnf_MEM_GETADR_GUARDED,(W4 dest, RR4 adr, IM8 offset))
+
+/*************************************************************************
+ * PiStorm addition: Emu68-mode (PISTORM_JIT_GUARD=3) no-spill WRITES and
+ * address translation.
+ *
+ * Same runtime bank test as jnf_MEM_WRITE_GUARDED_* (jit_write_flag == 0
+ * = inline-store-safe RAM, i.e. TT-RAM with mprotect SMC), but without
+ * prepare_for_call: every guest register stays in its host register on
+ * both paths. The slow path stores the dirty guest registers to regs
+ * (state unchanged - see ns_writeback_dirty) and calls a trampoline that
+ * preserves x0-x18 and x30 around the bank put(), so on return x0 (adr)
+ * and x1 (source) and every other allocated register are as they were.
+ *************************************************************************/
+extern "C" void pistorm_grd_wslow_l(uae_u32 adr, uae_u32 v);
+extern "C" void pistorm_grd_wslow_w(uae_u32 adr, uae_u32 v);
+extern "C" void pistorm_grd_wslow_b(uae_u32 adr, uae_u32 v);
+extern "C" uae_u8 *pistorm_grd_slow_x(uae_u32 adr);
+
+#define NS_BANK_FLAG_OFS(f) ((uae_u32)offsetof(addrbank, f))
+
+static void ns_write_common(RR4 adr, RR4 source, int size)
+{
+	clobber_flags();
+	ns_evict_fp_scratch();
+
+	adr = readreg_specific(adr, REG_PAR1);
+	source = readreg_specific(source, REG_PAR2);
+
+	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
+	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+	LSR_wwi(REG_WORK1, adr, 16);
+	LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);   // WORK3 = mem_banks[page]
+	LDR_wXi(REG_WORK1, REG_WORK3, NS_BANK_FLAG_OFS(jit_write_flag));
+	CMP_wi(REG_WORK1, 0);
+	uae_u32 *b_slow = (uae_u32 *)get_target();
+	BNE_i(0);                                          // nonzero => handler
+
+	// FAST: big-endian store straight into natmem
+	switch (size) {
+	case 1:
+		STRB_wXx(source, adr, R_MEMSTART);
+		break;
+	case 2:
+		REV16_ww(REG_WORK1, source);
+		STRH_wXx(REG_WORK1, adr, R_MEMSTART);
+		break;
+	default:
+		REV_ww(REG_WORK1, source);
+		STR_wXx(REG_WORK1, adr, R_MEMSTART);
+		break;
+	}
+	uae_u32 *b_done = (uae_u32 *)get_target();
+	B_i(0);
+
+	// SLOW: dirty regs to memory (state kept), then the preserving trampoline
+	write_jmp_target(b_slow, (uintptr)get_target());
+	ns_writeback_dirty();
+	if (adr != REG_PAR1)
+		MOV_ww(REG_PAR1, adr);
+	if (source != REG_PAR2)
+		MOV_ww(REG_PAR2, source);
+	switch (size) {
+	case 1:  compemu_raw_call((uintptr)&pistorm_grd_wslow_b); break;
+	case 2:  compemu_raw_call((uintptr)&pistorm_grd_wslow_w); break;
+	default: compemu_raw_call((uintptr)&pistorm_grd_wslow_l); break;
+	}
+
+	write_jmp_target(b_done, (uintptr)get_target());
+
+	unlock2(source);
+	unlock2(adr);
+}
+
+MIDFUNC(2,jnf_MEM_WRITE_GUARDED_NS_b,(RR4 adr, RR4 source))
+{
+	ns_write_common(adr, source, 1);
+}
+MENDFUNC(2,jnf_MEM_WRITE_GUARDED_NS_b,(RR4 adr, RR4 source))
+
+MIDFUNC(2,jnf_MEM_WRITE_GUARDED_NS_w,(RR4 adr, RR4 source))
+{
+	ns_write_common(adr, source, 2);
+}
+MENDFUNC(2,jnf_MEM_WRITE_GUARDED_NS_w,(RR4 adr, RR4 source))
+
+MIDFUNC(2,jnf_MEM_WRITE_GUARDED_NS_l,(RR4 adr, RR4 source))
+{
+	ns_write_common(adr, source, 4);
+}
+MENDFUNC(2,jnf_MEM_WRITE_GUARDED_NS_l,(RR4 adr, RR4 source))
+
+/* get_n_addr without the spill: same shape as jnf_MEM_READ_GUARDED_NS_l
+ * (result bound to x0, adr copied to WORK3, only x0 evicted), fast path =
+ * natmem pointer for jit_write_flag == 0 banks, slow path = xlate through
+ * the x0-only trampoline. The result is a 64-bit host pointer. */
+MIDFUNC(2,jnf_MEM_GETADR_GUARDED_NS,(W4 d, RR4 adr))
+{
+	clobber_flags();
+	ns_evict_fp_scratch();
+	if (d != adr) {
+		COMPCALL(forget_about)(d);
+	}
+	adr = readreg_specific(adr, REG_PAR1);   // adr -> x0
+	MOV_ww(REG_WORK3, REG_PAR1);             // WORK3 = adr value
+	unlock2(adr);
+	free_nreg(REG_RESULT);                   // x0 free for the result
+
+	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
+	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+	LSR_wwi(REG_WORK1, REG_WORK3, 16);
+	LDR_xXxLSLi(REG_WORK2, REG_WORK2, REG_WORK1, 1);   // WORK2 = bank
+	LDR_wXi(REG_WORK1, REG_WORK2, NS_BANK_FLAG_OFS(jit_write_flag));
+	CMP_wi(REG_WORK1, 0);
+	uae_u32 *b_slow = (uae_u32 *)get_target();
+	BNE_i(0);
+
+	// FAST: x0 = natmem + (zero-extended) adr
+	ADD_xxwEX(REG_RESULT, R_MEMSTART, REG_WORK3, EX_UXTW);
+	uae_u32 *b_done = (uae_u32 *)get_target();
+	B_i(0);
+
+	// SLOW: x0 = bank->xlateaddr(adr), x1-x18 preserved
+	write_jmp_target(b_slow, (uintptr)get_target());
+	ns_writeback_dirty();
+	MOV_ww(REG_PAR1, REG_WORK3);
+	compemu_raw_call((uintptr)&pistorm_grd_slow_x);
+
+	write_jmp_target(b_done, (uintptr)get_target());
+
+	live.nat[REG_RESULT].holds[0] = d;
+	live.nat[REG_RESULT].nholds = 1;
+	live.nat[REG_RESULT].touched = touchcnt++;
+	live.state[d].realreg = REG_RESULT;
+	live.state[d].realind = 0;
+	live.state[d].val = 0;
+	set_status(d, DIRTY);
+}
+MENDFUNC(2,jnf_MEM_GETADR_GUARDED_NS,(W4 d, RR4 adr))
 
 /*************************************************************************
  * PiStorm addition: BFEXTU, register (Dn) source, immediate offset/width.

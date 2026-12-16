@@ -1,0 +1,80 @@
+# EMU68-METHODS - what Emu68 does that this JIT does not, and the order to take it
+
+Branch `jit-emu68`. Emu68 source read: michalsc/Emu68 @ 61a61f7 (10 Nov 2026).
+
+Emu68 and this tree both turn 68k code into AArch64, but they were built on
+opposite assumptions. Emu68 owns the machine (bare metal, big-endian EL1, MMU
+traps for chip bus) and treats the 68k register file as *always* living in
+host registers. Our JIT is UAE's compemu: it treats the register file as
+living in `regs`, caches what it can in caller-saved host registers, and
+gives them all back at every call and every block end.
+
+## The methods, side by side
+
+| # | Emu68 method | Emu68 source | This tree today | Portable to Linux? |
+|---|---|---|---|---|
+| 1 | A 68k load/store is one host load/store; the register file is never spilled around it | `M68k_EA.c`, `RegisterAllocator64.c` | Mode 1 (default): every guarded access runs `prepare_for_call` - all dirty guest regs stored AND every guest reg dropped from its host reg, fast path included | **Yes - done here as `PISTORM_JIT_GUARD=3`** |
+| 2 | All 16 68k regs pinned in host regs for the life of the JIT (D0-D7 = x19-x26, A0-A4 = x13-x17, A5-A7 = x27-x29), SR in v19 | `include/M68k.h` 496-516 | Allocator uses x0-x17 only (`N_REGS 18`, x2-x5 work); x19-x26 are unused; everything flushed at each block end (`flush(1)`) and reloaded lazily in the next | Partly: x19-x26 are free and callee-saved; x29/x30 are not usable under Linux |
+| 3 | Loops stay inside one translation unit: inner loops are unrolled up to `EMU68_MAX_LOOP_COUNT`, conditional branches become local exits, so a loop back-edge costs no register traffic | `M68k_Translator.c` ~480-545 | A block ends at every Bcc; back-edge = `flush(1)` + countdown + jump + reload | Yes - compile_block only |
+| 4 | Flag liveness computed by scanning ahead (`M68K_GetSRMask`) | `M68k_LINE*.c` | Same idea (`liveflags[]`, `prop[op]`); inter-block part is `#if 0` on ARM64 | Already equivalent inside a block |
+| 5 | Return stack: JSR pushes the predicted return, RTS jumps straight to it | `M68k_Translator.c` 179-219 | RTS = `endblock_pc_inreg` -> `cache_tags[(pc>>1)&0xffff]` -> jump. Already one indexed load | Little to gain |
+| 6 | No byte swap: CPU runs big-endian | build flags | `REV`/`REV16` per access (1 cycle) | No (Linux EL0 is little-endian) - and not worth it |
+| 7 | Chip bus by MMU fault (data abort handler does the bus cycle) | `src/pistorm` | Runtime bank test (`jit_read_flag`/`jit_write_flag`) per access | No: a Linux SIGSEGV round trip is 2-5 us per I/O access, Emu68's abort is ~0.1 us |
+| 8 | SMC by CACR/CINV/CPUSH, CRC32 only when caches are off | `ExecutionLoop.c` 685 | ST-RAM: software page bitmap in every `sr_?put`; TT-RAM: mprotect | Not for 68000 software (no cache flushes) |
+
+Methods 6-8 are what bare metal buys; they stay out. 4 and 5 are already
+covered. **1, 2 and 3 are the real gap, and they are one problem seen three
+ways: our guest registers do not survive a call, a block end or a loop.**
+
+## Step 1 (this commit) - registers survive memory accesses
+
+`PISTORM_JIT_GUARD=3`. Changes only `jit/compemu_support.o` and
+`pistorm_natmem.o` - no `make clean`, compemu_arm.cpp is not rebuilt.
+
+* Reads: the mode-2 no-spill reads (already in the tree, never default).
+* Writes: new `jnf_MEM_WRITE_GUARDED_NS_{b,w,l}`. Same bank test as mode 1;
+  TT-RAM stores inline with no spill. Handler banks (ST-RAM, I/O) call a new
+  trampoline (`pistorm_grd_wslow_*`) that preserves x0-x18/x30, so the
+  guest registers are still in their host registers afterwards.
+* `get_n_addr` (MOVEM, MOVE16): new `jnf_MEM_GETADR_GUARDED_NS`.
+* Slow path only: dirty guest registers are *stored* to `regs` before the
+  handler runs (allocator state unchanged), so a bus error that longjmps out
+  of a handler sees the same register file it sees in mode 1. Fast path: no
+  stores at all.
+* The FP scratch registers (FP_RESULT, FS1) are evicted first, as mode 1's
+  `flush_all` does - the C handler may clobber the caller-saved NEON regs.
+
+Modes 0, 1, 2 are byte-for-byte unchanged. Default stays 1.
+
+What it costs on the slow path: 10 stp + 10 ldp in the trampoline instead of
+mode 1's register drop and the reloads after it. ST-RAM writes all take the
+slow path (software SMC + bus write-through), so 68000-mode gains come from
+the reads and from not reloading after each store; 68040/TT-RAM code gets
+both reads and writes inline.
+
+## Step 2 - give the allocator x19-x26 (method 2, half of it)
+
+x19-x26 are callee-saved and unused by the JIT. Making them allocatable
+(`N_REGS` / `always_used` in codegen_arm64.cpp; `call_saved[]` already
+marks them and the pushall stub already saves and restores them -
+codegen_arm64.cpp 83-100, 195-215) means interpreter fall-backs
+(`cputbl[opcode]` calls) and mode-1/2 calls no longer cost those
+registers. 14 -> 22 allocatable registers. Needs the fall-back call path to
+spill only the caller-saved ones, which `flush_all` already does via
+`call_saved[]`.
+
+## Step 3 - keep registers across a loop back-edge (method 3)
+
+For a block whose taken target is its own start (the case compile_block
+already detects for flags at `taken_pc_p == current_block_pc_p`): load the
+block's guest registers once at a loop head placed after the countdown,
+compile the body, and at the back-edge move registers back into the head's
+assignment, decrement the countdown and branch to the loop head without
+`flush(1)`. Only the exit edges (fall-through, countdown expiry) flush.
+This is what Emu68's in-unit loops buy, without its unrolling.
+
+## How to judge each step
+
+CoreMark in both modes the PERF-TUNING baseline uses (68000 + ST-RAM,
+68040 + TT-RAM), same cfg, same clock, mode 1 vs the new mode. The
+`[JIT] memory-guard mode = N` line at start-up confirms which one ran.

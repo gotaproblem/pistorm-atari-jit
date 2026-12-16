@@ -6200,6 +6200,78 @@ extern "C" uae_u32 pistorm_grd_dispatch_l(uae_u32 adr) { return mem_banks[bankin
 extern "C" uae_u32 pistorm_grd_dispatch_w(uae_u32 adr) { return mem_banks[bankindex(adr)]->wget(adr); }
 extern "C" uae_u32 pistorm_grd_dispatch_b(uae_u32 adr) { return mem_banks[bankindex(adr)]->bget(adr); }
 
+/* PISTORM_JIT_GUARD=3 (Emu68 mode): the same idea for writes and for
+ * get_n_addr. Write trampolines preserve x0-x18 and x30 (x0 = adr and
+ * x1 = value are still allocated guest registers in the JIT's view, so
+ * they must come back intact too). The xlate trampoline is x0-in/x0-out
+ * like the read ones. x19-x28 are callee-saved by the C helpers. */
+extern "C" void pistorm_grd_wdispatch_l(uae_u32 adr, uae_u32 v) { mem_banks[bankindex(adr)]->lput(adr, v); }
+extern "C" void pistorm_grd_wdispatch_w(uae_u32 adr, uae_u32 v) { mem_banks[bankindex(adr)]->wput(adr, v); }
+extern "C" void pistorm_grd_wdispatch_b(uae_u32 adr, uae_u32 v) { mem_banks[bankindex(adr)]->bput(adr, v); }
+extern "C" uae_u8 *pistorm_grd_dispatch_x(uae_u32 adr) { return mem_banks[bankindex(adr)]->xlateaddr(adr); }
+
+#define PISTORM_GRD_WTRAMP(name, target)        \
+    ".global " name "\n"                        \
+    name ":\n"                                  \
+    "  sub  sp, sp, #160\n"                     \
+    "  stp  x0,  x1,  [sp, #0]\n"               \
+    "  stp  x2,  x3,  [sp, #16]\n"              \
+    "  stp  x4,  x5,  [sp, #32]\n"              \
+    "  stp  x6,  x7,  [sp, #48]\n"              \
+    "  stp  x8,  x9,  [sp, #64]\n"              \
+    "  stp  x10, x11, [sp, #80]\n"              \
+    "  stp  x12, x13, [sp, #96]\n"              \
+    "  stp  x14, x15, [sp, #112]\n"             \
+    "  stp  x16, x17, [sp, #128]\n"             \
+    "  stp  x18, x30, [sp, #144]\n"             \
+    "  bl   " target "\n"                       \
+    "  ldp  x0,  x1,  [sp, #0]\n"               \
+    "  ldp  x2,  x3,  [sp, #16]\n"              \
+    "  ldp  x4,  x5,  [sp, #32]\n"              \
+    "  ldp  x6,  x7,  [sp, #48]\n"              \
+    "  ldp  x8,  x9,  [sp, #64]\n"              \
+    "  ldp  x10, x11, [sp, #80]\n"              \
+    "  ldp  x12, x13, [sp, #96]\n"              \
+    "  ldp  x14, x15, [sp, #112]\n"             \
+    "  ldp  x16, x17, [sp, #128]\n"             \
+    "  ldp  x18, x30, [sp, #144]\n"             \
+    "  add  sp, sp, #160\n"                     \
+    "  ret\n"
+
+__asm__(
+".text\n"
+".p2align 2\n"
+PISTORM_GRD_WTRAMP("pistorm_grd_wslow_l", "pistorm_grd_wdispatch_l")
+PISTORM_GRD_WTRAMP("pistorm_grd_wslow_w", "pistorm_grd_wdispatch_w")
+PISTORM_GRD_WTRAMP("pistorm_grd_wslow_b", "pistorm_grd_wdispatch_b")
+".global pistorm_grd_slow_x\n"
+"pistorm_grd_slow_x:\n"
+"  sub  sp, sp, #160\n"
+"  stp  x1,  x2,  [sp, #0]\n"
+"  stp  x3,  x4,  [sp, #16]\n"
+"  stp  x5,  x6,  [sp, #32]\n"
+"  stp  x7,  x8,  [sp, #48]\n"
+"  stp  x9,  x10, [sp, #64]\n"
+"  stp  x11, x12, [sp, #80]\n"
+"  stp  x13, x14, [sp, #96]\n"
+"  stp  x15, x16, [sp, #112]\n"
+"  stp  x17, x18, [sp, #128]\n"
+"  str  x30,      [sp, #144]\n"
+"  bl   pistorm_grd_dispatch_x\n"
+"  ldp  x1,  x2,  [sp, #0]\n"
+"  ldp  x3,  x4,  [sp, #16]\n"
+"  ldp  x5,  x6,  [sp, #32]\n"
+"  ldp  x7,  x8,  [sp, #48]\n"
+"  ldp  x9,  x10, [sp, #64]\n"
+"  ldp  x11, x12, [sp, #80]\n"
+"  ldp  x13, x14, [sp, #96]\n"
+"  ldp  x15, x16, [sp, #112]\n"
+"  ldp  x17, x18, [sp, #128]\n"
+"  ldr  x30,      [sp, #144]\n"
+"  add  sp, sp, #160\n"
+"  ret\n"
+);
+
 __asm__(
 ".text\n"
 ".p2align 2\n"

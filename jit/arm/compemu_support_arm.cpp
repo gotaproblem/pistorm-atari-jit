@@ -2133,6 +2133,43 @@ static void prepare_for_call_2(void)
 }
 #endif
 
+/* ------------------------------------------------------------------------
+ * PISTORM_JIT_GUARD=3 ("Emu68 mode"): guest registers stay in host registers
+ * across EVERY memory access, as in Emu68, where a 68k load/store is a single
+ * host load/store and the register file is never spilled around it.
+ *
+ * Fast path (inline RAM): nothing is spilled, nothing is reloaded.
+ * Slow path (I/O, ST-RAM writes, anything with a bank handler): the dirty
+ * guest registers are STORED to regs (so a bus error that longjmps out of
+ * the handler sees the same register file mode 1 gives it) but the allocator
+ * state is NOT changed - the host registers still hold the values, because
+ * the slow-path trampolines in pistorm_natmem.cpp preserve x0-x18 and x30.
+ * After the access both paths join with an identical register state, so the
+ * instructions that follow use the guest registers without reloading them.
+ * ---------------------------------------------------------------------- */
+static int pistorm_jit_guard_mode(void);
+
+/* Emit stores of every DIRTY guest register; allocator state untouched.
+ * Same store tomem() emits, so PC_P (64-bit) is handled the same way. Only
+ * REG_WORK1 may be used (far addresses), never REG_PAR1/PAR2/WORK3. */
+static void ns_writeback_dirty(void)
+{
+    for (int i = 0; i < VREGS; i++)
+        if (live.state[i].status == DIRTY)
+            compemu_raw_mov_l_mr((uintptr)live.state[i].mem, live.state[i].realreg);
+}
+
+/* The two FP scratch registers live in caller-saved NEON registers, which
+ * the C handler behind a slow path may clobber; mode 1 evicts them in
+ * flush_all(), so do the same (emit-time, on both paths). */
+static void ns_evict_fp_scratch(void)
+{
+    if (f_isinreg(FP_RESULT))
+        f_evict(FP_RESULT);
+    if (f_isinreg(FS1))
+        f_evict(FS1);
+}
+
 #if defined(CPU_AARCH64) 
 #include "compemu_midfunc_arm64.cpp"
 #include "compemu_midfunc_arm64_2.cpp"
@@ -2508,6 +2545,10 @@ extern void jnf_MEM_WRITE_GUARDED_b(RR4 adr, RR4 source, IM8 offset);
 extern void jnf_MEM_WRITE_GUARDED_w(RR4 adr, RR4 source, IM8 offset);
 extern void jnf_MEM_WRITE_GUARDED_l(RR4 adr, RR4 source, IM8 offset);
 extern void jnf_MEM_GETADR_GUARDED(W4 dest, RR4 adr, IM8 offset);
+extern void jnf_MEM_WRITE_GUARDED_NS_b(RR4 adr, RR4 source);
+extern void jnf_MEM_WRITE_GUARDED_NS_w(RR4 adr, RR4 source);
+extern void jnf_MEM_WRITE_GUARDED_NS_l(RR4 adr, RR4 source);
+extern void jnf_MEM_GETADR_GUARDED_NS(W4 dest, RR4 adr);
 
 /* This version assumes that it is writing *real* memory, and *will* fail
  *  if that assumption is wrong! No branches, no second chances, just
@@ -2539,6 +2580,8 @@ void writebyte(int address, int source)
 {
     if ((special_mem & S_WRITE) || distrust_byte())
         writemem_special(address, source, SIZEOF_VOID_P * 5);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
+        jnf_MEM_WRITE_GUARDED_NS_b(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
         jnf_MEM_WRITE_GUARDED_b(address, source, SIZEOF_VOID_P * 5);
     else if (jit_n_addr_unsafe)
@@ -2551,6 +2594,8 @@ void writeword(int address, int source)
 {
     if ((special_mem & S_WRITE) || distrust_word())
         writemem_special(address, source, SIZEOF_VOID_P * 4);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
+        jnf_MEM_WRITE_GUARDED_NS_w(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
         jnf_MEM_WRITE_GUARDED_w(address, source, SIZEOF_VOID_P * 4);
     else if (jit_n_addr_unsafe)
@@ -2563,6 +2608,8 @@ void writelong(int address, int source)
 {
     if ((special_mem & S_WRITE) || distrust_long())
         writemem_special(address, source, SIZEOF_VOID_P * 3);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
+        jnf_MEM_WRITE_GUARDED_NS_l(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
         jnf_MEM_WRITE_GUARDED_l(address, source, SIZEOF_VOID_P * 3);
     else if (jit_n_addr_unsafe)
@@ -2576,6 +2623,8 @@ void writeword_clobber(int address, int source)
 {
     if ((special_mem & S_WRITE) || distrust_word())
         writemem_special(address, source, SIZEOF_VOID_P * 4);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
+        jnf_MEM_WRITE_GUARDED_NS_w(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
         jnf_MEM_WRITE_GUARDED_w(address, source, SIZEOF_VOID_P * 4);
     else if (jit_n_addr_unsafe)
@@ -2589,6 +2638,8 @@ void writelong_clobber(int address, int source)
 {
     if ((special_mem & S_WRITE) || distrust_long())
         writemem_special(address, source, SIZEOF_VOID_P * 3);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
+        jnf_MEM_WRITE_GUARDED_NS_l(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
         jnf_MEM_WRITE_GUARDED_l(address, source, SIZEOF_VOID_P * 3);
     else if (jit_n_addr_unsafe)
@@ -2631,7 +2682,9 @@ static inline void readmem_special(int address, int dest, int offset)
  * Evaluated once at codegen time. Modes:
  *   0 = off (old always-getter path)
  *   1 = guarded, keeps prepare_for_call spill (proven, ~11% CoreMark) [default]
- *   2 = guarded, no spill (register-preserving trampoline on the I/O path) */
+ *   2 = guarded, no spill on reads (register-preserving trampoline on the I/O path)
+ *   3 = guarded, no spill on reads, writes AND get_n_addr (Emu68 mode); the
+ *       slow path stores dirty registers but keeps them live */
 static int pistorm_jit_guard_mode(void)
 {
     static int v = -1;
@@ -2640,9 +2693,11 @@ static int pistorm_jit_guard_mode(void)
         if (!e)              v = 1;   // default: proven spill variant
         else if (e[0] == '0') v = 0;
         else if (e[0] == '2') v = 2;
+        else if (e[0] == '3') v = 3;
         else                 v = 1;
         write_info("[JIT] memory-guard mode = %d (env PISTORM_JIT_GUARD=%s)"
-                        "  [0=always-getter 1=spill 2=no-spill]\n",
+                        "  [0=always-getter 1=spill 2=no-spill reads"
+                        " 3=no-spill reads+writes+xlate (Emu68)]\n",
                 v, e ? e : "(unset)");
     }
     return v;
@@ -2654,7 +2709,7 @@ void readbyte(int address, int dest)
         readmem_special(address, dest, SIZEOF_VOID_P * 2);
     else if (jit_n_addr_unsafe) {
         int m = pistorm_jit_guard_mode();
-        if (m == 2)
+        if (m >= 2)
             jnf_MEM_READ_GUARDED_NS_b(dest, address);
         else if (m == 1)
             jnf_MEM_READ_GUARDED_b(dest, address, SIZEOF_VOID_P * 2);
@@ -2670,7 +2725,7 @@ void readword(int address, int dest)
         readmem_special(address, dest, SIZEOF_VOID_P * 1);
     else if (jit_n_addr_unsafe) {
         int m = pistorm_jit_guard_mode();
-        if (m == 2)
+        if (m >= 2)
             jnf_MEM_READ_GUARDED_NS_w(dest, address);
         else if (m == 1)
             jnf_MEM_READ_GUARDED_w(dest, address, SIZEOF_VOID_P * 1);
@@ -2686,7 +2741,7 @@ void readlong(int address, int dest)
         readmem_special(address, dest, SIZEOF_VOID_P * 0);
     else if (jit_n_addr_unsafe) {
         int m = pistorm_jit_guard_mode();
-        if (m == 2)
+        if (m >= 2)
             jnf_MEM_READ_GUARDED_NS_l(dest, address);
         else if (m == 1)
             jnf_MEM_READ_GUARDED_l(dest, address, SIZEOF_VOID_P * 0);
@@ -2714,6 +2769,8 @@ void get_n_addr(int address, int dest)
 {
     if (special_mem || distrust_addr())
         get_n_addr_old(address, dest);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
+        jnf_MEM_GETADR_GUARDED_NS(dest, address);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
         jnf_MEM_GETADR_GUARDED(dest, address, SIZEOF_VOID_P * 6);
     else if (jit_n_addr_unsafe)
