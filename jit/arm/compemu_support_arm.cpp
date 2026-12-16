@@ -2695,7 +2695,8 @@ static int pistorm_jit_guard_mode(void)
         else if (e[0] == '2') v = 2;
         else if (e[0] == '3') v = 3;
         else                 v = 1;
-        write_info("[JIT] memory-guard mode = %d (env PISTORM_JIT_GUARD=%s)"
+        /* write_log, not write_info: always shown, PISTORM_VERBOSE or not */
+        write_log("[JIT] memory-guard mode = %d (env PISTORM_JIT_GUARD=%s)"
                         "  [0=always-getter 1=spill 2=no-spill reads"
                         " 3=no-spill reads+writes+xlate (Emu68)]\n",
                 v, e ? e : "(unset)");
