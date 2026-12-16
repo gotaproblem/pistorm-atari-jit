@@ -69,7 +69,10 @@ mirror, which copied the screen once per VBL, is still available as
   into it during its own frame shows a frame late, and a program drawing
   faster than the VBL into the screen on show does not tear on HDMI.
 - The STE is modelled as an STF plus line width, fine scroll and counter
-  writes. The GST MCU's preload differences (left border +20 on the STE)
+  writes. A counter write after the frame's reload (line 310 at 50 Hz, 260 at
+  60 Hz) and before the frame starts - in a VBL handler - sets where the
+  next frame is fetched from, as on an STE (BTOS clears `$FF8207`/`09`
+  there); one before the reload is overwritten by it. The GST MCU's preload differences (left border +20 on the STE)
   are not modelled.
 - 71 Hz mono is drawn as 640x400 with no beam model.
 

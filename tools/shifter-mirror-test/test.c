@@ -552,6 +552,57 @@ int main(void)
         expect("wrong buffer once settled (frames 200-399)", (uint32_t)wrong_late, 0);
     }
 
+    /* STE COUNTER WRITTEN IN THE VBL (BTOS, 16 Dec 2026). The base stays
+     * BASE ($078000, stripes); after the reload at line 310 the program
+     * writes the counter itself - $FF8205 = $07, $FF8207 = $FF8209 = 0 -
+     * so the Shifter fetches the next frame from $070000 (colour 0). On
+     * other frames it does not, and the next frame is BASE. A counter write
+     * BEFORE the reload is overwritten by it: the next frame is BASE too. */
+    if (ste) {
+        memset(mem + 0x070000u, 0, 32000);
+        at(frame_k, 0, 0);
+        io8(0xFF820F, 0);
+        io8(0xFF8201, (uint8_t)(BASE >> 16));
+        io8(0xFF8203, (uint8_t)(BASE >> 8));
+        int wrong[3] = { 0, 0, 0 }, n[3] = { 0, 0, 0 };
+        int prev_kind = 1;                     /* what decided the frame being drawn */
+        for (int i = 0; i < 120; i++, frame_k++) {
+            const int k = frame_k;
+            real_base = prev_kind == 0 ? 0x070000u : BASE;
+            at(k, 0, VBL_OFS_CYC + 200);
+            shm_cpu_vbl_taken();
+            at(k, 140, 200);                   /* the counter read mid-display, as above */
+            shm_cal_poll();
+            const int kind = i % 3;            /* 0 after the reload, 1 none, 2 before it */
+            if (kind == 0) {
+                at(k, 312, 100);
+                io8(0xFF8205, 0x07); io8(0xFF8207, 0x00); io8(0xFF8209, 0x00);
+            } else if (kind == 2) {
+                at(k, 300, 100);
+                io8(0xFF8205, 0x07); io8(0xFF8207, 0x00); io8(0xFF8209, 0x00);
+            }
+            fake_t = (uint64_t)(origin(k + 1) + VBL_OFS_CYC * NS_PER_CYC + 5000.0);
+            shm_vbl_sighting();
+            fake_t += 300000u;
+            const int decided_by = prev_kind;
+            prev_kind = kind;
+            if (shm_render(out, 1024, &w, &h, &sw, &sh) != 1 || i < 6)
+                continue;
+            const int bright = (dpx(0, 5) & 0x808080u) != 0;
+            /* the frame rendered is the one the previous frame's writes decided */
+            const int want_dark = decided_by == 0;
+            n[decided_by]++;
+            if (bright == want_dark)
+                wrong[decided_by]++;
+        }
+        printf("STE counter written in the VBL: wrong in %d of %d frames after one, "
+               "%d of %d after none, %d of %d after one before the reload\n",
+               wrong[0], n[0], wrong[1], n[1], wrong[2], n[2]);
+        expect("STE counter write after the reload shows its address", (uint32_t)wrong[0], 0);
+        expect("no counter write shows the base", (uint32_t)wrong[1], 0);
+        expect("a counter write before the reload is overwritten", (uint32_t)wrong[2], 0);
+    }
+
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

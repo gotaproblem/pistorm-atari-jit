@@ -738,7 +738,7 @@ static uint8_t  snapbuf[BUFMAX + 16];   /* +16: a partial last group reads on */
 /* stats for PISTORM_SHM_DEBUG */
 static struct {
     uint64_t frames, cal_frames, lapped, ev, ev_ram, undone, render_ticks;
-    uint64_t lf[8], top_off, bottom_off;
+    uint64_t lf[8], top_off, bottom_off, cnt_vbl;
     double   cal_err_min, cal_err_max, cal_err_sum;
     uint64_t cal_n, cal_rej;
     uint64_t t0;
@@ -1046,7 +1046,7 @@ static void stats_print(void)
     fprintf(stderr,
             "[SHM] %dHz P=%.1fus frames=%llu cal=%llu/%u err=%.1f..%.1f avg %.2f cyc rej=%llu "
             "alt=%llu vblofs=%.0fcyc(%s) ev/f=%.0f ram/f=%.0f undone/f=%.1f lapped=%llu render=%.0fus | "
-            "lines/f left=%.1f +2=%.1f right=%.1f -2=%.1f mid=%.1f full=%.1f node=%.1f top_off=%llu bot_off=%llu\n",
+            "lines/f left=%.1f +2=%.1f right=%.1f -2=%.1f mid=%.1f full=%.1f node=%.1f top_off=%llu bot_off=%llu ste_cnt_vbl=%llu\n",
             L_cls, L_P * 1e6 / hz, (unsigned long long)st.frames,
             (unsigned long long)st.cal_n, (unsigned)cal_tries,
             st.cal_n ? st.cal_err_min : 0.0, st.cal_n ? st.cal_err_max : 0.0,
@@ -1058,7 +1058,8 @@ static void stats_print(void)
             (unsigned long long)st.lapped, (double)st.render_ticks / fr * 1e6 / hz,
             st.lf[0] / fr, st.lf[1] / fr, st.lf[2] / fr, st.lf[3] / fr, st.lf[4] / fr,
             st.lf[6] / fr, st.lf[5] / fr,
-            (unsigned long long)st.top_off, (unsigned long long)st.bottom_off);
+            (unsigned long long)st.top_off, (unsigned long long)st.bottom_off,
+            (unsigned long long)st.cnt_vbl);
     if (vs_st.taken)                      /* a screen in the stram_direct window */
         fprintf(stderr, "[SHM] unlogged screen: %u copies (%u at a base write, the rest at the VBL), "
                 "%u frames drawn from a copy, %u torn\n",
@@ -1430,6 +1431,15 @@ int shm_render(uint32_t *dst, uint32_t pitch, uint32_t *w, uint32_t *h,
      * drawn from the base as it stood at the reload; rs keeps the true
      * register state. */
     uint8_t rl_reg[3] = { rs.reg[0x01], rs.reg[0x03], rs.reg[0x0D] };
+    /* STE: the counter itself is writable ($FF8205/07/09). A write after
+     * the reload and before the frame starts moves where the frame is
+     * fetched from - the reload put the base there, the write replaces
+     * those bytes. BTOS (16 Dec) clears $FF8207/09 in its VBL handler to
+     * show a 64 KB-aligned screen whatever the base says; drawn from the
+     * base, the mirror showed other memory. Before the reload a counter
+     * write is overwritten by it. */
+    uint8_t cw_reg[3] = { 0, 0, 0 };
+    int cw = 0;
     double R = O;
     if (L_cls == 50 || L_cls == 60) {
         const double tcr = P / frame_cycles(L_cls);
@@ -1443,6 +1453,20 @@ int shm_render(uint32_t *dst, uint32_t pitch, uint32_t *w, uint32_t *h,
             if (r == 0x01) rl_reg[0] = (uint8_t)EV(rs_i)->n;
             else if (r == 0x03) rl_reg[1] = (uint8_t)EV(rs_i)->n;
             else if (r == 0x0D) rl_reg[2] = (uint8_t)EV(rs_i)->n;
+        } else if (g_ste && SHM_KIND(EV(rs_i)->a) == SHM_K_REG) {
+            const uint32_t r = EV(rs_i)->a & 0x7Fu;
+            if (r == 0x05 || r == 0x07 || r == 0x09) {
+                if (!cw) {                       /* the reload's value */
+                    cw_reg[0] = rl_reg[0];
+                    cw_reg[1] = rl_reg[1];
+                    cw_reg[2] = (uint8_t)(rl_reg[2] & 0xFEu);
+                    cw = 1;
+                }
+                const uint8_t n = (uint8_t)EV(rs_i)->n;
+                if (r == 0x05)      cw_reg[0] = n;
+                else if (r == 0x07) cw_reg[1] = n;
+                else                cw_reg[2] = (uint8_t)(n & 0xFEu);
+            }
         }
         if (cfg_dbg >= 3 && dbg3_armed && dbg3_left > 0 &&
             SHM_KIND(EV(rs_i)->a) == SHM_K_REG) {
@@ -1483,6 +1507,12 @@ int shm_render(uint32_t *dst, uint32_t pitch, uint32_t *w, uint32_t *h,
     g.reg[0x01] = rl_reg[0];             /* the base as the counter reload took it */
     g.reg[0x03] = rl_reg[1];
     g.reg[0x0D] = rl_reg[2];
+    if (cw) {                            /* ...or as an STE counter write put it */
+        g.reg[0x01] = cw_reg[0];
+        g.reg[0x03] = cw_reg[1];
+        g.reg[0x0D] = cw_reg[2];
+        st.cnt_vbl++;
+    }
     uint32_t lo, hi;
     glue_frame(&g, i0, ie, O, tc, L_cls, &lo, &hi);
     ndl = 0;
