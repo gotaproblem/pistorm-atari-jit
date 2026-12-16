@@ -668,11 +668,6 @@ extern "C" long long pistorm_gov_ahead_now(long long *parked)
 	return gov_cyc_ns(get_cycles() - *gov_cyc0_p, unit, gov_hz_now) - (now - *gov_ns0_p);
 }
 
-/* A WRITE LANDS AT THE END OF ITS BUS CYCLE (see the sync wait) */
-static int64_t gov_bus_w_ns = 800;          /* beam-timed write's bus time, ns */
-static int64_t gov_sync_t0;                 /* when the synced write was let go */
-static int     gov_land_on = -1;            /* PISTORM_GOV_LAND=0: off */
-
 static void pistorm_governor(int sync)
 {
 	const int irq_entry = (sync == 2);
@@ -968,7 +963,6 @@ static void pistorm_governor(int sync)
 	}
 
 	if (sync) {
-		gov_sync_t0 = sync_read ? 0 : now;
 		/* a beam-timed register access: the guest and the real beam must
 		 * agree NOW. Ahead: wait out all of it (still capped). Behind:
 		 * write the debt off here instead of repaying it at up to
@@ -977,31 +971,11 @@ static void pistorm_governor(int sync)
 		 * This comes BEFORE the handler test below: Turrican II's
 		 * lower-border sync is done from inside its Timer B handler, so a
 		 * handler must still line up with the beam when it asks to. */
-		/* A WRITE LANDS AT THE END OF ITS BUS CYCLE: the wait is cut by
-		 * the time a beam-timed write takes on the bus (measured, see
-		 * pistorm_gov_sync_done), so it reaches the chip at the guest's
-		 * time, not that long after it. Uncut, each write left the guest
-		 * that far behind and the next sync wrote it off: BTOS's Timer B
-		 * handler (16 Dec 2026, raster trace) - five synced writes, 84
-		 * guest cycles from its 60 Hz to its 50 Hz write, 119 on the
-		 * beam; the 50 Hz write landed at cycle 48-112 of line 263 (a
-		 * real STE: 0-24), so the STE's left+2 took that line 2 bytes
-		 * early and the reflection came out in the wrong colours. */
-		if (gov_land_on < 0) {
-			const char *e = getenv("PISTORM_GOV_LAND");
-			gov_land_on = !(e && *e == '0');
-		}
-		const int64_t land_ns = (sync_read || !gov_land_on) ? 0 : gov_bus_w_ns;
-		if (ahead_ns > land_ns) {
+		if (ahead_ns > 0) {
 			const int64_t w0 = now;
-			const int64_t wait_ns = ahead_ns - land_ns;
-			now = gov_wait_until(now, now + (wait_ns < GOV_WAIT_MAX ? wait_ns : GOV_WAIT_MAX));
+			now = gov_wait_until(now, now + (ahead_ns < GOV_WAIT_MAX ? ahead_ns : GOV_WAIT_MAX));
 			if (now - w0 > 2000)
 				rt_gap(1, now - w0, pistorm_cur_pc());
-			if (!sync_read)
-				gov_sync_t0 = now;
-		} else if (ahead_ns > 0) {
-			gov_sync_t0 = now;              /* a write within its bus time: at once, no debt */
 		} else if (sync_read && beam_live() && pistorm_cur_pc() != gov_beam_read_pc) {
 			/* BEAM-TIMED HANDLER, a read reached late: keep the beam's
 			 * clock, the read is answered as at the guest's time */
@@ -1027,8 +1001,7 @@ static void pistorm_governor(int sync)
 			 * instructions: both are still answered at the guest's time. */
 			if (sync_read && beam_live())
 				pistorm_gov_beam_polls++;
-			/* a write: the guest's clock resumes where the write lands */
-			gov_ns0 = now + land_ns - virt_ns;
+			gov_ns0 = now - virt_ns;
 			if (beam_live() && gov_beam_late) {
 				/* the debt written off includes the delay the beam's clock
 				 * put on: it is not owed again when the park is put back */
@@ -1082,20 +1055,6 @@ static void pistorm_governor(int sync)
  * $FF8205/07/09, the sync register $FF820A and the resolution register
  * $FF8260 - rare outside such routines - so each lands at its guest time
  * on the real clock. JIT / max speed: not ours, nothing happens. */
-/* pistorm_natmem.cpp, straight after the bus write a pistorm_gov_sync()
- * preceded: how long beam-timed writes take on the bus, averaged (1/8);
- * measure 0 (a long write: two bus cycles) only closes it */
-extern "C" void pistorm_gov_sync_done(int measure)
-{
-	if (!gov_sync_t0)
-		return;
-	const int64_t d = measure ? gov_now_ns() - gov_sync_t0 : 0;
-	gov_sync_t0 = 0;
-	if (d < 100 || d > 5000)
-		return;                                 /* preempted, or not timed */
-	gov_bus_w_ns += (d - gov_bus_w_ns) / 8;
-}
-
 extern "C" void pistorm_gov_sync(void)
 {
 	pistorm_governor(1);
