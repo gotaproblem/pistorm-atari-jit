@@ -460,7 +460,7 @@ extern void     (*stbox_ide_write)(uint32_t a, uint32_t v, int size);
 extern const stbox_acsi_ops_t *stbox_acsi;
 extern const stbox_racsi_ops_t *stbox_racsi;
 extern int      (*stbox_disk_irq)(void);
-/* METAL `fdd real`: the floppy is the real ST's WD1772 and drives. Every
+/* METAL real floppy (a build with no `fdd` images): the real ST's WD1772 and drives. Every
  * FDC register access, the sector count and the DMA registers go to the
  * real chips through stbox_racsi; a DMA command (read/write sector,
  * read address, read/write track) is begin()'d like a real ACSI command,

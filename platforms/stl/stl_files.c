@@ -1473,9 +1473,8 @@ static void slot_name(const struct slot *s, char *b, size_t n)
 
 static int is_switch(const char *v)
 {
-    /* "real": a metal build's `fdd real` (the real drives) - not a disk */
     static const char *const w[] = { "enabled", "disabled", "on", "off", "yes", "no",
-                                     "true", "false", "1", "0", "real" };
+                                     "true", "false", "1", "0" };
     for (unsigned i = 0; i < sizeof w / sizeof w[0]; i++)
         if (!strcasecmp(v, w[i]))
             return 1;

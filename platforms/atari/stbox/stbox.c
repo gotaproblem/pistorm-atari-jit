@@ -573,7 +573,7 @@ const stbox_racsi_ops_t *stbox_racsi;
 int      (*stbox_disk_irq)(void);
 static int g_disk_irq_prev;
 static int g_racsi;                /* a command is on the real DMA port  */
-int      stbox_real_fdd;           /* METAL `fdd real`, see stbox.h      */
+int      stbox_real_fdd;           /* METAL: no fdd images, see stbox.h */
 void     (*stbox_psg_flush)(void);
 void     (*stbox_fdd_trace)(uint8_t cmd, uint8_t psg7, uint8_t psg14);
 void     (*stbox_fdd_irq_trace)(const char *what, int src, uint8_t ierb, uint8_t imrb,
@@ -612,7 +612,7 @@ static void racsi_end(void)
     g_racsi_fdd = 0;
 }
 
-/* `fdd real`: the floppy's command is over when the real INTRQ comes -
+/* the real floppy: its command is over when the real INTRQ comes -
  * the real GPIP5, read at the MFP. Not the WD1772's busy bit: reading the
  * FDC status through the DMA chip while it moves a sector damaged the
  * sector (16 Dec, 4th log: one 16-byte burst a sector lost its first
@@ -649,7 +649,7 @@ static void disk_irq_poll(void)
     if (l && !g_disk_irq_prev) {
         mfp.gpip &= (uint8_t)~0x20;
         mfp_raise(MFP_CH_GPIP5);
-        if (stbox_fdd_irq_trace)                   /* fdd real: who, MFP state */
+        if (stbox_fdd_irq_trace)                   /* real floppy: who, MFP state */
             stbox_fdd_irq_trace("GPIP5 edge", (l1 ? 1 : 0) | (l2 ? 2 : 0) | (g_rfdc_irq ? 4 : 0),
                                 mfp.ierb, mfp.imrb, mfp.iprb, mfp.isrb,
                                 m68k_get_reg(NULL, M68K_REG_PPC));

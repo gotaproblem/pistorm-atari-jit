@@ -241,7 +241,7 @@ static void m_hw(uint64_t abs, uint32_t a, uint32_t v, int size, unsigned line, 
     if (mq_w - mq_r > M.q_max) M.q_max = mq_w - mq_r;
 }
 
-/* `fdd real`: play every queued YM write now, in order, so the guest's
+/* the real floppy: play every queued YM write now, in order, so the guest's
  * drive/side select (PSG port A) is on the real YM before the real FDC
  * gets the command it is for (stbox.c calls this before each FDC access).
  * The box runs at most g_ahead cycles in front, so a YM write is never
@@ -1513,7 +1513,7 @@ static int      ra_read;                     /* the device -> RAM         */
 static uint16_t ra_mode;                     /* the real DMA mode         */
 static uint32_t ra_end;                      /* where the transfer stops  */
 
-/* PISTORM_FDD_DEBUG=1: the real floppy's commands and status (fdd real) */
+/* PISTORM_FDD_DEBUG=1: the real floppy's commands and status (no fdd images) */
 static int fdd_dbg(void)
 {
     static int d = -1;
@@ -1957,28 +1957,23 @@ static int m_load_cfg(const char *path, const char *build, const char **tos)
         printf("  stram_size ignored: the box has the real ST's RAM\n");
 
     /* floppies: every fdd line is a disk for Ctrl+Alt+F1..; drive A's first.
-     * `fdd real`: the real ST's floppy drives instead, and no images */
+     * No disk images at all: the real ST's floppy drives */
     {
         const int nf = sc_count(&g_cfg, sec, "fdd");
-        for (int i = 0; i < nf; i++) {
-            const char *f = sc_get_n(&g_cfg, sec, "fdd", i);
-            while (*f == ' ' || *f == '\t') f++;
-            if (!strncasecmp(f, "real", 4) && (!f[4] || f[4] == ' ' || f[4] == '\t'))
-                stbox_real_fdd = 1;
-        }
-        if (stbox_real_fdd)
-            printf("  FDD: the real drives (fdd real) - fdd images ignored\n");
         int a_first = -1;
-        for (int i = 0; i < nf && g_ndisks < 10 && !stbox_real_fdd; i++) {
+        for (int i = 0; i < nf && g_ndisks < 10; i++) {
             int drv;
             const char *img = m_slot(sc_get_n(&g_cfg, sec, "fdd", i), &drv, 1);
-            if (!*img) continue;
+            if (!*img || m_word_is(img, k_true) || m_word_is(img, k_false)) continue;
             m_resolve(g_fdd_path, img, g_disk_buf[g_ndisks], sizeof g_disk_buf[0]);
             if (drv == 0 && a_first < 0) a_first = g_ndisks;
             g_disks[g_ndisks] = g_disk_buf[g_ndisks];
             g_ndisks++;
         }
         if (a_first > 0) { char *t = g_disks[0]; g_disks[0] = g_disks[a_first]; g_disks[a_first] = t; }
+        stbox_real_fdd = g_ndisks == 0;
+        printf("  FDD: %s\n", stbox_real_fdd ? "the real drives (no fdd images)"
+                                              : "disk images - the real drives are not used");
     }
 
     /* IDE: `ide` switches it on, `hdd [N:]image` fills slots, `hdd_order` */

@@ -123,8 +123,8 @@ during each read. `PISTORM_HOSTFS_DEBUG=1` logs every call.
   branch (`6C F6` -> `6C FA`); use 6.061 or another driver. The JIT
   emulator runs the loop fast enough to hide it.
 
-- The real floppy drives, with `fdd real` in the build (images are then
-  ignored): every FDC register access, the DMA registers and the sector
+- The real floppy drives, when the build has no `fdd` images: every FDC
+  register access, the DMA registers and the sector
   count go to the real WD1772 and DMA chip; a command that moves data
   (read/write sector, read address, read/write track) is set up on the
   real DMA chip like a real ACSI command, so a write's data is put in the
@@ -136,8 +136,8 @@ during each read. `PISTORM_HOSTFS_DEBUG=1` logs every call.
   Drive B works too. A Gotek works like a drive. `PISTORM_FDD_DEBUG=1`
   logs each command, status change and DMA read (`[FDD] ...`).
 
-Never: the MMU, MFP or ACIA - the box emulates them (the FDC too, unless
-`fdd real`) and the DMA chip, except for a real ACSI device's
+Never: the MMU, MFP or ACIA - the box emulates them (the FDC too, when the
+build has `fdd` images) and the DMA chip, except for a real ACSI device's
 commands and the real floppy's. The real IKBD is read and its
 bytes fed to the box's IKBD model.
 
@@ -218,5 +218,5 @@ registers, a loop histogram, MFP, ACIA and exceptions, and saves
 
 ## Not yet
 
-- The real floppy drive and disk images in the same build: `fdd real` is
-  one or the other.
+- The real floppy drives and disk images in the same build: a build with
+  `fdd` images uses only those.

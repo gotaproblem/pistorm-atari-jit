@@ -346,8 +346,7 @@ int env_play(const char *cfg_path, const char *sec, const char *image, const cha
     int nk = 0;
     for (int i = 0; i < n; i++) {
         const char *v = sc_get_n(&c, STL_PLAY_SECTION, "fdd", i);
-        /* `fdd real` (metal: the real drives) would win over the image */
-        if (v && !is_drive_a(v) && strcasecmp(v, "real") && nk < 10)
+        if (v && !is_drive_a(v) && nk < 10)
             snprintf(keep[nk++], sizeof keep[0], "%s", v);
     }
     while (sc_count(&c, STL_PLAY_SECTION, "fdd"))
