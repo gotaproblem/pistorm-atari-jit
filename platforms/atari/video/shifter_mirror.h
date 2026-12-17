@@ -94,6 +94,9 @@ void shm_vbl_sighting(void);
 /* natmem: host copy of ST-RAM; ste: shifter ste semantics.
  * Returns 0 once the log is allocated (shm_on), -1 on failure. */
 int  shm_init(const uint8_t *natmem, int ste);
+/* log video register writes at the guest's time: fn = how many ns later
+ * than that the write is happening (an STE screen on an ST board) */
+void shm_set_write_lag(int64_t (*fn)(void));
 
 /* Rebuild the newest complete frame into dst (XRGB8888, pitch in pixels).
  *   1   drawn: *w x *h pixels, to be displayed with the shape *sw x *sh

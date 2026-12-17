@@ -3259,6 +3259,7 @@ static inline uae_u32 hw_bus_wget(uaecptr a)
  * shortened the routine's delay. Without a model, or across a counter
  * reload, the read is left as it came. */
 extern "C" int64_t pistorm_gov_read_behind_ns, pistorm_gov_read_behind_at;   /* events.cpp */
+extern "C" void pistorm_gov_sync_read(void);                                 /* events.cpp */
 /* the last 32 reads of the counter's low byte: what the bus gave, what
  * the guest got and why (B = back-dated in a beam-timed handler, P =
  * back-dated in a poll, - = as read). Printed by the CPU_DIAG crash
@@ -3870,6 +3871,10 @@ static inline uae_u32 hw_mfp_wget(uaecptr a)
         pistorm_buserr(a, 0, true, sz_word);
         return v;
     }
+    if ((a | 1u) == 0x00FFFA21u && (mfp_hub_tbcr() & 0x0Fu) == 8u) {
+        pistorm_gov_sync_read();           /* see hw_mfp_bget */
+        pistorm_gov_read_behind_ns = 0;
+    }
     {
         uae_u16 v = mfp_read16_retry(a);
         pistorm_buserr(a, 0, true, sz_word);
@@ -3895,6 +3900,17 @@ static inline uae_u32 hw_mfp_bget(uaecptr a)
         uae_u8 v = mfp_gpip_shim(mfp_gpip_read(a));
         pistorm_buserr(a, 0, true, sz_byte);
         return v;
+    }
+    /* Timer B's count in event-count mode is the beam's line count: a
+     * handler polling it for a line (BTOS's Timer B: cmpi.b #$C5,$FA21 /
+     * bge, then the 60 Hz bottom-border switch) must meet the real beam
+     * at each read, as a $FF8209 poll does. Unpaced, the loop ran ~3x
+     * fast inside the handler, the guest got ~140 us ahead, and the
+     * 60 Hz write after it waited that lead out and landed on line 265,
+     * three lines past the GLUE's line-262 decision: no lower border. */
+    if (a == 0x00FFFA21u && (mfp_hub_tbcr() & 0x0Fu) == 8u) {
+        pistorm_gov_sync_read();
+        pistorm_gov_read_behind_ns = 0;    /* back-dating is $FF8209's only */
     }
     {
         uae_u8 v = mfp_read8_retry(a);

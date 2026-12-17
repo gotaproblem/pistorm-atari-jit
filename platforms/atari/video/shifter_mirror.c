@@ -233,9 +233,11 @@ static void vs_check(uint32_t b, int at_base)
 /* ======================================================================
  * CPU thread
  * ====================================================================== */
+static uint64_t ev_last_t;                  /* the newest stamp logged */
 static inline void ev_push(uint64_t t, uint32_t a, uint16_t o, uint16_t n)
 {
     uint32_t w = ring_w;
+    ev_last_t = t;
     shm_ev_t *e = &ring[w & SHM_MASK];
     e->t = t;
     e->a = a;
@@ -317,6 +319,22 @@ static void io_w16(uint64_t t, uint32_t a, uint16_t v)
     }
 }
 
+/* THE GUEST'S TIME (an STE screen on an ST board, set by emulator.c):
+ * a video register write is logged at the time the guest's own clock gave
+ * it, not when the CPU thread got it onto the bus - the cpu/events.cpp
+ * governor says how much later that was (pistorm_gov_write_lag_ns). The
+ * ST board's chips cannot show an STE screen anyway; the mirror can, if
+ * it sees the writes when an STE would have. BTOS's bottom-border switch
+ * reached the bus 30-60 cycles late: on line 263 an STE takes that as
+ * left+2 and the reflection came out in the wrong colours. Never before
+ * an event already logged: the log stays in time order. */
+static int64_t (*g_write_lag)(void);
+static struct { uint64_t n; int64_t sum, max; } g_lag_st;   /* for the [SHM] line */
+void shm_set_write_lag(int64_t (*fn)(void))
+{
+    g_write_lag = fn;
+}
+
 void shm_io_write(uint32_t a, uint32_t v, int size)
 {
     if (!shm_on)
@@ -325,6 +343,21 @@ void shm_io_write(uint32_t a, uint32_t v, int size)
     if (a < 0x00FF8200u || a >= 0x00FF8266u)
         return;
     uint64_t t = shm_ticks();
+    if (g_write_lag) {
+        static uint64_t hz;
+        if (!hz)
+            hz = tick_hz();
+        const int64_t lag = g_write_lag();
+        const int64_t d = (int64_t)((__int128)lag * (int64_t)hz / 1000000000);
+        uint64_t tg = (uint64_t)((int64_t)t - d);
+        if (tg < ev_last_t)
+            tg = ev_last_t;
+        t = tg;
+        g_lag_st.n++;
+        g_lag_st.sum += lag;
+        if (lag > g_lag_st.max)
+            g_lag_st.max = lag;
+    }
     if (size == 4) {
         io_w16(t, a, (uint16_t)(v >> 16));
         io_w16(t, a + 2u, (uint16_t)v);
@@ -738,7 +771,7 @@ static uint8_t  snapbuf[BUFMAX + 16];   /* +16: a partial last group reads on */
 /* stats for PISTORM_SHM_DEBUG */
 static struct {
     uint64_t frames, cal_frames, lapped, ev, ev_ram, undone, render_ticks;
-    uint64_t lf[8], top_off, bottom_off;
+    uint64_t lf[8], top_off, bottom_off, cnt_vbl;
     double   cal_err_min, cal_err_max, cal_err_sum;
     uint64_t cal_n, cal_rej;
     uint64_t t0;
@@ -795,7 +828,11 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
         l->ev0 = j;
         const int f0 = vs_freq(g);
         const int r0 = g->reg[0x60] & 3;
-        int n = 0, cnt_w = 0;
+        int n = 0, cnt_w = 0;            /* bit 0/1/2: $FF8205/07/09 written */
+        uint8_t cnt_v[3] = { 0, 0, 0 };
+        int cnt_we = 0;                  /* the same, written before this line's fetch began */
+        uint8_t cnt_ve[3] = { 0, 0, 0 };
+        double cnt_c[3] = { 0, 0, 0 };   /* cycle of the last early write to each */
 
         /* events up to cycle 56 decide the line length */
         for (int pass = 0; pass < 2; pass++) {
@@ -816,8 +853,17 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
                         ch[n].f = (uint8_t)vs_freq(g);
                         ch[n].rez = g->reg[0x60] & 3;
                         n++;
-                    } else if (g_ste && (r == 0x05 || r == 0x07 || r == 0x09))
-                        cnt_w = 1;
+                    } else if (g_ste && (r == 0x05 || r == 0x07 || r == 0x09)) {
+                        const int b = (int)(r - 0x05u) >> 1;
+                        if (c < 56.0) {        /* sorted below, once the line's start is known */
+                            cnt_we |= 1 << b;
+                            cnt_ve[b] = (uint8_t)e->n;
+                            cnt_c[b] = c;
+                        } else {
+                            cnt_w |= 1 << b;
+                            cnt_v[b] = (uint8_t)e->n;
+                        }
+                    }
                 }
                 j++;
             }
@@ -879,6 +925,29 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
             no_de = 1, flags |= LF_NODE;     /* hi-res fetch in a colour frame */
         l->de     = (uint8_t)(vde && !no_de);
         l->bytes  = (uint16_t)(l->de ? bytes : 0);
+        /* an STE counter write made before the line's fetch starts (the
+         * line's start, 16 cycles earlier with a fine-scroll prefetch:
+         * Hatari's Video_GetMMUStartCycle) sets this line's address; one
+         * made later - right border - is the next line's (below). BTOS
+         * writes $FF8207 at the end of line 262 and $FF8209 at the start
+         * of 263 when its handler runs late: taking both as the next
+         * line's fetched 263 from the stale counter and every reflection
+         * line 128 bytes early (16 Dec: the reflection 64 px to the left). */
+        if (cnt_we) {
+            const double mmu = (double)start - ((g_ste && (g->reg[0x65] & 15u)) ? 16.0 : 0.0);
+            for (int b = 0; b < 3; b++) {
+                if (!(cnt_we & (1 << b)))
+                    continue;
+                if (cnt_c[b] <= mmu) {
+                    const int sh = 16 - 8 * b;
+                    const uint32_t v = b == 2 ? (cnt_ve[b] & 0xFEu) : cnt_ve[b];
+                    cnt = (cnt & ~(0xFFu << sh)) | (v << sh);
+                } else if (!(cnt_w & (1 << b))) {
+                    cnt_w |= 1 << b;         /* written after the fetch began: next line */
+                    cnt_v[b] = cnt_ve[b];
+                }
+            }
+        }
         if (l->de) {
             if (g_ste) {
                 l->hs = g->reg[0x65] & 15u;
@@ -898,8 +967,16 @@ static void glue_frame(vstate_t *g, uint32_t j, uint32_t iend, double O, double 
                 if (flags & (1 << b))
                     st.lf[b]++;
         l->flags = (uint8_t)flags;
-        if (cnt_w)
-            cnt = ((uint32_t)g->reg[0x05] << 16) | ((uint32_t)g->reg[0x07] << 8) | g->reg[0x09];
+        /* an STE counter write replaces the bytes written - the others are
+         * the counter's own. Rebuilt from all three registers as last
+         * written, a program writing only $FF8207/09 (BTOS, 16 Dec: its VBL
+         * handler and its line-198 reflection) had every line fetched from
+         * whatever bank $FF8205 last held. */
+        if (cnt_w) {
+            if (cnt_w & 1) cnt = (cnt & 0x00FFFFu) | ((uint32_t)cnt_v[0] << 16);
+            if (cnt_w & 2) cnt = (cnt & 0xFF00FFu) | ((uint32_t)cnt_v[1] << 8);
+            if (cnt_w & 4) cnt = (cnt & 0xFFFF00u) | (uint32_t)(cnt_v[2] & 0xFEu);
+        }
 
         /* ---- vertical: decided at cycle 502 of the line before ---- */
         const int fv = f_at(ch, n, f0, l->len >= 503 ? 502.0 : (double)l->len - 1);
@@ -1046,7 +1123,7 @@ static void stats_print(void)
     fprintf(stderr,
             "[SHM] %dHz P=%.1fus frames=%llu cal=%llu/%u err=%.1f..%.1f avg %.2f cyc rej=%llu "
             "alt=%llu vblofs=%.0fcyc(%s) ev/f=%.0f ram/f=%.0f undone/f=%.1f lapped=%llu render=%.0fus | "
-            "lines/f left=%.1f +2=%.1f right=%.1f -2=%.1f mid=%.1f full=%.1f node=%.1f top_off=%llu bot_off=%llu\n",
+            "lines/f left=%.1f +2=%.1f right=%.1f -2=%.1f mid=%.1f full=%.1f node=%.1f top_off=%llu bot_off=%llu ste_cnt_vbl=%llu\n",
             L_cls, L_P * 1e6 / hz, (unsigned long long)st.frames,
             (unsigned long long)st.cal_n, (unsigned)cal_tries,
             st.cal_n ? st.cal_err_min : 0.0, st.cal_n ? st.cal_err_max : 0.0,
@@ -1058,12 +1135,19 @@ static void stats_print(void)
             (unsigned long long)st.lapped, (double)st.render_ticks / fr * 1e6 / hz,
             st.lf[0] / fr, st.lf[1] / fr, st.lf[2] / fr, st.lf[3] / fr, st.lf[4] / fr,
             st.lf[6] / fr, st.lf[5] / fr,
-            (unsigned long long)st.top_off, (unsigned long long)st.bottom_off);
+            (unsigned long long)st.top_off, (unsigned long long)st.bottom_off,
+            (unsigned long long)st.cnt_vbl);
     if (vs_st.taken)                      /* a screen in the stram_direct window */
         fprintf(stderr, "[SHM] unlogged screen: %u copies (%u at a base write, the rest at the VBL), "
                 "%u frames drawn from a copy, %u torn\n",
                 vs_st.taken, vs_st.at_base, vs_st.used, vs_st.torn);
     memset(&vs_st, 0, sizeof vs_st);
+    if (g_lag_st.n) {                     /* see shm_set_write_lag */
+        fprintf(stderr, "[SHM] video writes at the guest's time: %llu, on the bus %.0f ns "
+                "late on average (most %lld ns)\n", (unsigned long long)g_lag_st.n,
+                (double)g_lag_st.sum / (double)g_lag_st.n, (long long)g_lag_st.max);
+        memset(&g_lag_st, 0, sizeof g_lag_st);
+    }
     (void)c2us;
     memset(&st, 0, sizeof st);
     st.t0 = now;
@@ -1430,6 +1514,15 @@ int shm_render(uint32_t *dst, uint32_t pitch, uint32_t *w, uint32_t *h,
      * drawn from the base as it stood at the reload; rs keeps the true
      * register state. */
     uint8_t rl_reg[3] = { rs.reg[0x01], rs.reg[0x03], rs.reg[0x0D] };
+    /* STE: the counter itself is writable ($FF8205/07/09). A write after
+     * the reload and before the frame starts moves where the frame is
+     * fetched from - the reload put the base there, the write replaces
+     * those bytes. BTOS (16 Dec) clears $FF8207/09 in its VBL handler to
+     * show a 64 KB-aligned screen whatever the base says; drawn from the
+     * base, the mirror showed other memory. Before the reload a counter
+     * write is overwritten by it. */
+    uint8_t cw_reg[3] = { 0, 0, 0 };
+    int cw = 0;
     double R = O;
     if (L_cls == 50 || L_cls == 60) {
         const double tcr = P / frame_cycles(L_cls);
@@ -1443,6 +1536,20 @@ int shm_render(uint32_t *dst, uint32_t pitch, uint32_t *w, uint32_t *h,
             if (r == 0x01) rl_reg[0] = (uint8_t)EV(rs_i)->n;
             else if (r == 0x03) rl_reg[1] = (uint8_t)EV(rs_i)->n;
             else if (r == 0x0D) rl_reg[2] = (uint8_t)EV(rs_i)->n;
+        } else if (g_ste && SHM_KIND(EV(rs_i)->a) == SHM_K_REG) {
+            const uint32_t r = EV(rs_i)->a & 0x7Fu;
+            if (r == 0x05 || r == 0x07 || r == 0x09) {
+                if (!cw) {                       /* the reload's value */
+                    cw_reg[0] = rl_reg[0];
+                    cw_reg[1] = rl_reg[1];
+                    cw_reg[2] = (uint8_t)(rl_reg[2] & 0xFEu);
+                    cw = 1;
+                }
+                const uint8_t n = (uint8_t)EV(rs_i)->n;
+                if (r == 0x05)      cw_reg[0] = n;
+                else if (r == 0x07) cw_reg[1] = n;
+                else                cw_reg[2] = (uint8_t)(n & 0xFEu);
+            }
         }
         if (cfg_dbg >= 3 && dbg3_armed && dbg3_left > 0 &&
             SHM_KIND(EV(rs_i)->a) == SHM_K_REG) {
@@ -1483,6 +1590,12 @@ int shm_render(uint32_t *dst, uint32_t pitch, uint32_t *w, uint32_t *h,
     g.reg[0x01] = rl_reg[0];             /* the base as the counter reload took it */
     g.reg[0x03] = rl_reg[1];
     g.reg[0x0D] = rl_reg[2];
+    if (cw) {                            /* ...or as an STE counter write put it */
+        g.reg[0x01] = cw_reg[0];
+        g.reg[0x03] = cw_reg[1];
+        g.reg[0x0D] = cw_reg[2];
+        st.cnt_vbl++;
+    }
     uint32_t lo, hi;
     glue_frame(&g, i0, ie, O, tc, L_cls, &lo, &hi);
     ndl = 0;
