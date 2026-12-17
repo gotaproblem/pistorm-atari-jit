@@ -8214,14 +8214,10 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_l,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);   // WORK3 = mem_banks[page]
-	LDR_wXi(REG_WORK1, REG_WORK3, 0x6c);               // WORK1 = bank->jit_read_flag
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);                                          // nonzero => I/O => slow
+	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
 
 	// FAST: direct big-endian long from natmem (adr in REG_PAR1)
 	LDR_wXx(REG_WORK1, REG_PAR1, R_MEMSTART);
@@ -8231,6 +8227,13 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_l,(W4 dest, RR4 adr, IM8 offset))
 
 	// SLOW: call bank->lget (WORK3 still holds the bank pointer)
 	write_jmp_target(b_slow, (uintptr)get_target());
+	// bank pointer only needed here now (fast path no longer loads it)
+	{
+		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
+		LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+		LSR_wwi(REG_WORK1, REG_PAR1, 16);
+		LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
+	}
 	LDR_xXi(REG_WORK3, REG_WORK3, offset);
 	compemu_raw_call_r(REG_WORK3);
 	if (offset != SIZEOF_VOID_P * 6) {
@@ -8262,14 +8265,10 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_w,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
-	LDR_wXi(REG_WORK1, REG_WORK3, 0x6c);
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);
+	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
 
 	LDRH_wXx(REG_WORK1, REG_PAR1, R_MEMSTART);
 	REV16_ww(REG_RESULT, REG_WORK1);
@@ -8277,6 +8276,13 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_w,(W4 dest, RR4 adr, IM8 offset))
 	B_i(0);
 
 	write_jmp_target(b_slow, (uintptr)get_target());
+	// bank pointer only needed here now (fast path no longer loads it)
+	{
+		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
+		LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+		LSR_wwi(REG_WORK1, REG_PAR1, 16);
+		LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
+	}
 	LDR_xXi(REG_WORK3, REG_WORK3, offset);
 	compemu_raw_call_r(REG_WORK3);
 	if (offset != SIZEOF_VOID_P * 6) {
@@ -8308,20 +8314,23 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_b,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
-	LDR_wXi(REG_WORK1, REG_WORK3, 0x6c);
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);
+	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
 
 	LDRB_wXx(REG_RESULT, REG_PAR1, R_MEMSTART);        // byte: no swap
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
 
 	write_jmp_target(b_slow, (uintptr)get_target());
+	// bank pointer only needed here now (fast path no longer loads it)
+	{
+		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
+		LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+		LSR_wwi(REG_WORK1, REG_PAR1, 16);
+		LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
+	}
 	LDR_xXi(REG_WORK3, REG_WORK3, offset);
 	compemu_raw_call_r(REG_WORK3);
 	if (offset != SIZEOF_VOID_P * 6) {
@@ -8377,14 +8386,10 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_l,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);                   // evict adr's guest from x0 -> memory
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_WORK3, 16);
-	LDR_xXxLSLi(REG_WORK2, REG_WORK2, REG_WORK1, 1);   // WORK2 = bank
-	LDR_wXi(REG_WORK1, REG_WORK2, 0x6c);               // bank->jit_read_flag
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);
+	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
 
 	// FAST: x0 = byteswap(load32[WORK3 + MEMSTART])
 	LDR_wXx(REG_WORK1, REG_WORK3, R_MEMSTART);
@@ -8424,14 +8429,10 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_w,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_WORK3, 16);
-	LDR_xXxLSLi(REG_WORK2, REG_WORK2, REG_WORK1, 1);
-	LDR_wXi(REG_WORK1, REG_WORK2, 0x6c);
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);
+	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
 
 	LDRH_wXx(REG_WORK1, REG_WORK3, R_MEMSTART);
 	REV16_ww(REG_RESULT, REG_WORK1);
@@ -8469,14 +8470,10 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_b,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_WORK3, 16);
-	LDR_xXxLSLi(REG_WORK2, REG_WORK2, REG_WORK1, 1);
-	LDR_wXi(REG_WORK1, REG_WORK2, 0x6c);
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);
+	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
 
 	LDRB_wXx(REG_RESULT, REG_WORK3, R_MEMSTART);   // byte: no swap
 	uae_u32 *b_done = (uae_u32 *)get_target();
@@ -8740,14 +8737,10 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_b,(RR4 adr, RR4 source, IM8 offset))
 	unlock2(source);
 	prepare_for_call_2();
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);   // WORK3 = mem_banks[page]
-	LDR_wXi(REG_WORK1, REG_WORK3, 0x70);               // WORK1 = bank->jit_write_flag
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);                                          // nonzero => I/O or SMC RAM => slow
+	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
 
 	// FAST: direct byte store to natmem (no byte swap for a byte)
 	STRB_wXx(REG_PAR2, REG_PAR1, R_MEMSTART);
@@ -8756,6 +8749,13 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_b,(RR4 adr, RR4 source, IM8 offset))
 
 	// SLOW: call bank->bput(adr, value)  (WORK3 still holds the bank pointer)
 	write_jmp_target(b_slow, (uintptr)get_target());
+	// bank pointer only needed here now (fast path no longer loads it)
+	{
+		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
+		LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+		LSR_wwi(REG_WORK1, REG_PAR1, 16);
+		LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
+	}
 	LDR_xXi(REG_WORK3, REG_WORK3, offset);
 	compemu_raw_call_r(REG_WORK3);
 
@@ -8774,14 +8774,10 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_w,(RR4 adr, RR4 source, IM8 offset))
 	unlock2(source);
 	prepare_for_call_2();
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
-	LDR_wXi(REG_WORK1, REG_WORK3, 0x70);
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);
+	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
 
 	// FAST: byte-swap to big-endian, direct halfword store
 	REV16_ww(REG_WORK1, REG_PAR2);
@@ -8790,6 +8786,13 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_w,(RR4 adr, RR4 source, IM8 offset))
 	B_i(0);
 
 	write_jmp_target(b_slow, (uintptr)get_target());
+	// bank pointer only needed here now (fast path no longer loads it)
+	{
+		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
+		LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+		LSR_wwi(REG_WORK1, REG_PAR1, 16);
+		LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
+	}
 	LDR_xXi(REG_WORK3, REG_WORK3, offset);
 	compemu_raw_call_r(REG_WORK3);
 
@@ -8808,14 +8811,10 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_l,(RR4 adr, RR4 source, IM8 offset))
 	unlock2(source);
 	prepare_for_call_2();
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
-	LDR_wXi(REG_WORK1, REG_WORK3, 0x70);
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);
+	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
 
 	// FAST: byte-swap to big-endian, direct word store
 	REV_ww(REG_WORK1, REG_PAR2);
@@ -8824,6 +8823,13 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_l,(RR4 adr, RR4 source, IM8 offset))
 	B_i(0);
 
 	write_jmp_target(b_slow, (uintptr)get_target());
+	// bank pointer only needed here now (fast path no longer loads it)
+	{
+		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
+		LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+		LSR_wwi(REG_WORK1, REG_PAR1, 16);
+		LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
+	}
 	LDR_xXi(REG_WORK3, REG_WORK3, offset);
 	compemu_raw_call_r(REG_WORK3);
 
@@ -8854,14 +8860,10 @@ MIDFUNC(3,jnf_MEM_GETADR_GUARDED,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);   // WORK3 = mem_banks[page]
-	LDR_wXi(REG_WORK1, REG_WORK3, 0x70);               // WORK1 = bank->jit_write_flag
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);                                          // nonzero => not plain RAM => slow
+	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
 
 	// FAST: host pointer = R_MEMSTART + (zero-extended) guest addr
 	ADD_xxwEX(REG_RESULT, R_MEMSTART, REG_PAR1, EX_UXTW);
@@ -8870,6 +8872,13 @@ MIDFUNC(3,jnf_MEM_GETADR_GUARDED,(W4 dest, RR4 adr, IM8 offset))
 
 	// SLOW: call bank->xlate(adr) -> pointer in REG_RESULT (WORK3 = bank ptr)
 	write_jmp_target(b_slow, (uintptr)get_target());
+	// bank pointer only needed here now (fast path no longer loads it)
+	{
+		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
+		LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+		LSR_wwi(REG_WORK1, REG_PAR1, 16);
+		LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);
+	}
 	LDR_xXi(REG_WORK3, REG_WORK3, offset);
 	compemu_raw_call_r(REG_WORK3);
 
@@ -8913,14 +8922,10 @@ static void ns_write_common(RR4 adr, RR4 source, int size)
 	adr = readreg_specific(adr, REG_PAR1);
 	source = readreg_specific(source, REG_PAR2);
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, adr, 16);
-	LDR_xXxLSLi(REG_WORK3, REG_WORK2, REG_WORK1, 1);   // WORK3 = mem_banks[page]
-	LDR_wXi(REG_WORK1, REG_WORK3, NS_BANK_FLAG_OFS(jit_write_flag));
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);                                          // nonzero => handler
+	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
 
 	// FAST: big-endian store straight into natmem
 	switch (size) {
@@ -8992,14 +8997,10 @@ MIDFUNC(2,jnf_MEM_GETADR_GUARDED_NS,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);                   // x0 free for the result
 
-	uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 	LSR_wwi(REG_WORK1, REG_WORK3, 16);
-	LDR_xXxLSLi(REG_WORK2, REG_WORK2, REG_WORK1, 1);   // WORK2 = bank
-	LDR_wXi(REG_WORK1, REG_WORK2, NS_BANK_FLAG_OFS(jit_write_flag));
-	CMP_wi(REG_WORK1, 0);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
-	BNE_i(0);
+	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
 
 	// FAST: x0 = natmem + (zero-extended) adr
 	ADD_xxwEX(REG_RESULT, R_MEMSTART, REG_WORK3, EX_UXTW);

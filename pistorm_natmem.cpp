@@ -6075,6 +6075,23 @@ static addrbank pistorm_vga_io = {
 /* map one 64KB-aligned region into the bank table (mirrors map_banks) */
 /* ------------------------------------------------------------------ */
 
+/* JIT memory-guard table: one byte per 64 KB page, kept in step with
+ * mem_banks[] by jit_grd_set() - the only two writers of mem_banks[] are
+ * the fill loop in the natmem setup and map_region(). bit0 = the bank's
+ * jit_read_flag is non-zero (reads take the handler), bit1 = its
+ * jit_write_flag is (writes do). The JIT keeps its base in x26 and tests
+ * one bit, instead of loading regs.mem_banks, the bank pointer and the
+ * flag. Starts all-handler (0x03) until the map is built. */
+extern "C" { uae_u8 jit_grd_tab[65536]; }
+__attribute__((constructor)) static void jit_grd_tab_init(void)
+{
+    memset(jit_grd_tab, 0x03, sizeof jit_grd_tab);
+}
+static inline void jit_grd_set(unsigned page, const addrbank *b)
+{
+    jit_grd_tab[page] = (uae_u8)((b->jit_read_flag ? 1 : 0) | (b->jit_write_flag ? 2 : 0));
+}
+
 static void map_region(uaecptr start, uint32_t len, addrbank *b)
 {
     /* 24-BIT MIRRORS. A 68000 has 24 address pins: bits 24-31 of any
@@ -6116,6 +6133,7 @@ static void map_region(uaecptr start, uint32_t len, addrbank *b)
         {
             unsigned page = bankindex((uint32_t)a);
             mem_banks[page] = b;
+            jit_grd_set(page, b);
             if (b->baseaddr)
                 baseaddr[page] = b->baseaddr - (start + hi); // host = baseaddr[page] + addr
             else
@@ -6460,8 +6478,10 @@ extern "C" void jit_mem_init(void)
      * (offset 0x6c) on every access, so a NULL slot => SIGSEGV at host 0x6c.
      * Fill the ENTIRE 32-bit space (incl. 32-bit Atari I/O at 0xFFFF8xxx, which
      * is above GUEST_RESERVE) with the dummy bus bank first, then overlay. */
-    for (uint32_t i = 0; i < MEMORY_BANKS; i++)
+    for (uint32_t i = 0; i < MEMORY_BANKS; i++) {
         mem_banks[i] = &pistorm_dummy_bank;
+        jit_grd_set(i, &pistorm_dummy_bank);
+    }
 
     /* Default the whole space to the bus (handler) so any UNDECODED access still
      * reaches real hardware and can take a genuine BERR; then overlay the

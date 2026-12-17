@@ -78,3 +78,33 @@ This is what Emu68's in-unit loops buy, without its unrolling.
 CoreMark in both modes the PERF-TUNING baseline uses (68000 + ST-RAM,
 68040 + TT-RAM), same cfg, same clock, mode 1 vs the new mode. The
 `[JIT] memory-guard mode = N` line at start-up confirms which one ran.
+
+## Measured (17 Dec 2026, Pi 4 @ 2.1 GHz, 68040 + TT-RAM CoreMark, mode 3)
+
+CoreMark 1434, same as mode 1: removing the spill bought nothing. The
+profile (`tools/jit-profile.sh`, `tools/jit-dump.sh`) shows why: 98.7 % of
+CPU 2 is translated code, and inside it, by instruction (perf samples
+attributed to the instruction that waited):
+
+| what | share of JIT samples |
+|---|---|
+| memory guard: `regs.mem_banks` -> `mem_banks[page]` -> `bank->jit_*_flag`, three dependent loads | ~30 % |
+| block-end countdown (64-bit `&countdown` rebuilt with movz/movk, load/sub/store) | ~15-20 % |
+| guest register file loads/stores to `regs` (x28) | ~13 % |
+| real guest memory access + rev | ~9 % |
+| NZCV saved to `regflags` | ~4 % |
+| everything else (the actual ALU work, moves, branches) | ~25 % |
+
+The hottest block is CoreMark's list reversal: 4 68k instructions, ~45
+host instructions per iteration, 6 of them loads in the two guards.
+
+## Step 1b (this commit) - the guard is one byte load; countdown pointer pinned
+
+* `jit_grd_tab[65536]` (pistorm_natmem.cpp): one byte per 64 KB page,
+  bit0 = reads need the handler, bit1 = writes do. Kept in step with
+  `mem_banks[]` at its only two writers (the fill loop and `map_region`).
+  Base in x26, loaded on entry. Every guard (modes 1, 2, 3) is now
+  `lsr; ldrb [x26, w, uxtw]; tbnz` instead of `ldr; lsr; ldr; ldr; cmp; b.ne`.
+  Mode-1 slow paths load the bank pointer themselves, only when taken.
+* `&countdown` in x25, loaded on entry: each block exit loses three
+  movz/movk. Same variable, so the IPL thread's chain break still works.

@@ -78,6 +78,19 @@
 
 #define R_MEMSTART 27
 #define R_REGSTRUCT 28
+/* x26: base of jit_grd_tab[65536] (pistorm_natmem.cpp) - one byte per 64 KB
+ * guest page, bit0 = reads need the bank handler, bit1 = writes do. Loaded
+ * once on entry (compemu_raw_init_r_regstruct); x19-x26 are never allocated
+ * to guest registers and are callee-saved by every C helper, so it survives
+ * all calls. Replaces regs.mem_banks -> bank -> jit_*_flag (three dependent
+ * loads) in the memory guards with one byte load. */
+#define R_GRDTAB 26
+/* x25: &countdown (pissoff). The block-end countdown used to rebuild this
+ * 64-bit address with movz/movk x3 at every block exit; now it is loaded
+ * once on entry next to x26/x27/x28. Same variable, same memory, so
+ * jit_request_cpu_exit()'s store from the IPL thread still breaks the chain. */
+#define R_CDPTR 25
+extern "C" uae_u8 jit_grd_tab[65536];
 uae_s8 always_used[] = {2,3,4,5,18,R_MEMSTART,R_REGSTRUCT,-1}; // r2-r5 are work register in emitted code, r18 special use reg
 
 uae_u8 call_saved[] = {0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1, 1,1,1,1, 1,1,1,1, 1,0,0,0};
@@ -608,15 +621,15 @@ STATIC_INLINE void compemu_raw_maybe_do_nothing(IM32 cycles)
 	CBZ_wi(REG_WORK1, 0);  // <end>
 
 	// Use absolute address for countdown (global variable, may be >32KB from regs)
-	LOAD_U64(REG_WORK3, (uintptr)&countdown);
-	LDR_wXi(REG_WORK2, REG_WORK3, 0);
+	/* &countdown lives in x25 (R_CDPTR), loaded on entry */
+	LDR_wXi(REG_WORK2, R_CDPTR, 0);
 	if(cycles >= 0 && cycles <= 0xfff) {
 		SUB_wwi(REG_WORK2, REG_WORK2, cycles);
 	} else {
 		LOAD_U32(REG_WORK1, cycles);
 		SUB_www(REG_WORK2, REG_WORK2, REG_WORK1);
 	}
-	STR_wXi(REG_WORK2, REG_WORK3, 0);
+	STR_wXi(REG_WORK2, R_CDPTR, 0);
 
 	uae_u32* branchadd2 = (uae_u32*)get_target();
 	B_i(0);
@@ -637,6 +650,8 @@ LOWFUNC(NONE,NONE,1,compemu_raw_init_r_regstruct,(IMPTR s))
 	// corrupts R27 when the global natmem_offset is far from regs in memory.
 	LOAD_U64(R_MEMSTART, (uintptr)&NATMEM_OFFSET);
 	LDR_xXi(R_MEMSTART, R_MEMSTART, 0);
+	LOAD_U64(R_GRDTAB, (uintptr)jit_grd_tab);
+	LOAD_U64(R_CDPTR, (uintptr)&countdown);
 }
 LENDFUNC(NONE,NONE,1,compemu_raw_init_r_regstruct,(IMPTR s))
 
@@ -645,15 +660,15 @@ LOWFUNC(NONE,NONE,2,compemu_raw_endblock_pc_inreg,(RR4 rr_pc, IM32 cycles))
 {
 	// countdown -= scaled_cycles(totcycles);
 	// Use absolute address for countdown (global variable, may be >32KB from regs)
-	LOAD_U64(REG_WORK3, (uintptr)&countdown);
-	LDR_wXi(REG_WORK1, REG_WORK3, 0);
+	/* &countdown lives in x25 (R_CDPTR), loaded on entry */
+	LDR_wXi(REG_WORK1, R_CDPTR, 0);
 	if(cycles >= 0 && cycles <= 0xfff) {
 		SUB_wwi(REG_WORK1, REG_WORK1, cycles);
 	} else {
 		LOAD_U32(REG_WORK2, cycles);
 		SUB_www(REG_WORK1, REG_WORK1, REG_WORK2);
 	}
-	STR_wXi(REG_WORK1, REG_WORK3, 0);
+	STR_wXi(REG_WORK1, R_CDPTR, 0);
 
 	TBNZ_xii(REG_WORK1, 31, 5); // test sign and branch if set (negative)
 	UBFIZ_xxii(rr_pc, rr_pc, 0, 16);  // apply TAGMASK
@@ -675,15 +690,15 @@ STATIC_INLINE uae_u32* compemu_raw_endblock_pc_isconst(IM32 cycles, IMPTR v)
 
 	// countdown -= scaled_cycles(totcycles);
 	// Use absolute address for countdown (global variable, may be >32KB from regs)
-	LOAD_U64(REG_WORK3, (uintptr)&countdown);
-	LDR_wXi(REG_WORK1, REG_WORK3, 0);
+	/* &countdown lives in x25 (R_CDPTR), loaded on entry */
+	LDR_wXi(REG_WORK1, R_CDPTR, 0);
 	if(cycles >= 0 && cycles <= 0xfff) {
 		SUB_wwi(REG_WORK1, REG_WORK1, cycles);
 	} else {
 		LOAD_U32(REG_WORK2, cycles);
 		SUB_www(REG_WORK1, REG_WORK1, REG_WORK2);
 	}
-	STR_wXi(REG_WORK1, REG_WORK3, 0);
+	STR_wXi(REG_WORK1, R_CDPTR, 0);
 
 	TBNZ_xii(REG_WORK1, 31, 2); // test sign and branch if set (negative)
 	tba = (uae_u32*)get_target();
