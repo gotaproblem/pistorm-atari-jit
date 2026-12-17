@@ -169,3 +169,9 @@ registers if the body moved them, counts down, and branches to the loop
 head instead of the block start. Countdown expiry stores them and leaves
 like `endblock_pc_isconst`; the loop exit is the original code. Skipped
 for blocks with interpreted instructions or `may_raise_exception`.
+
+Measured (no perf running, all "Correct operation validated"):
+GUARD=3 **1844** · GUARD=4 **1948** · GUARD=4 LOOP=1 **1973** ·
+GUARD=3 LOOP=1 **1856**. Mode 4 is worth ~+5.6%; loop retention adds
+~1% on top of it and nothing without it - inside 1-2 % noise, so CoreMark's
+hot loops are not where the remaining cost is.
