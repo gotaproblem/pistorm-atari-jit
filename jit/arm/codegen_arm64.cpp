@@ -90,6 +90,13 @@
  * once on entry next to x26/x27/x28. Same variable, same memory, so
  * jit_request_cpu_exit()'s store from the IPL thread still breaks the chain. */
 #define R_CDPTR 25
+/* x23/x24: the one contiguous run of guest pages that is inline for both
+ * reads and writes (TT-RAM): base and length, from jit_fast_base/len in
+ * pistorm_natmem.cpp. The guards test it first with sub+cmp - no load -
+ * and only fall back to the jit_grd_tab byte outside it. Length 0 = no run. */
+#define R_FASTBASE 23
+#define R_FASTLEN 24
+extern "C" uae_u32 jit_fast_base, jit_fast_len;
 extern "C" uae_u8 jit_grd_tab[65536];
 uae_s8 always_used[] = {2,3,4,5,18,R_MEMSTART,R_REGSTRUCT,-1}; // r2-r5 are work register in emitted code, r18 special use reg
 
@@ -244,8 +251,15 @@ STATIC_INLINE void raw_flags_to_reg(int r)
 	}
 	// Use absolute address for regflags.nzcv instead of offset from regs,
 	// because LDR/STR unsigned immediate truncates offsets >32760 bytes.
-	LOAD_U64(REG_WORK3, (uintptr)&(regflags.nzcv));
-	STR_wXi(r, REG_WORK3, 0);
+	{
+		uintptr idx = (uintptr)&(regflags.nzcv) - (uintptr)&regs;
+		if (idx <= 16380 && (idx & 3) == 0) {
+			STR_wXi(r, R_REGSTRUCT, idx);      // regflags sits next to regs: one store
+		} else {
+			LOAD_U64(REG_WORK3, (uintptr)&(regflags.nzcv));
+			STR_wXi(r, REG_WORK3, 0);
+		}
+	}
 
 	live.state[FLAGTMP].status = INMEM;
 	live.state[FLAGTMP].realreg = -1;
@@ -652,6 +666,10 @@ LOWFUNC(NONE,NONE,1,compemu_raw_init_r_regstruct,(IMPTR s))
 	LDR_xXi(R_MEMSTART, R_MEMSTART, 0);
 	LOAD_U64(R_GRDTAB, (uintptr)jit_grd_tab);
 	LOAD_U64(R_CDPTR, (uintptr)&countdown);
+	LOAD_U64(R_FASTBASE, (uintptr)&jit_fast_base);
+	LDR_wXi(R_FASTBASE, R_FASTBASE, 0);
+	LOAD_U64(R_FASTLEN, (uintptr)&jit_fast_len);
+	LDR_wXi(R_FASTLEN, R_FASTLEN, 0);
 }
 LENDFUNC(NONE,NONE,1,compemu_raw_init_r_regstruct,(IMPTR s))
 

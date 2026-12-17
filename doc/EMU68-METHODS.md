@@ -108,3 +108,21 @@ host instructions per iteration, 6 of them loads in the two guards.
   Mode-1 slow paths load the bank pointer themselves, only when taken.
 * `&countdown` in x25, loaded on entry: each block exit loses three
   movz/movk. Same variable, so the IPL thread's chain break still works.
+
+Result: CoreMark 1434 -> **1637 (+14.2%)**, same run conditions.
+
+## Step 1c - no load at all for TT-RAM; flags stored next to regs
+
+Second dump (after 1b): the table byte load still carries ~18% of samples -
+it sits behind the guest address, which itself was just loaded from `regs`,
+so the chain regs -> lsr -> ldrb -> tbnz is what commit waits on. And the
+NZCV save still rebuilt `&regflags.nzcv` with movz/movk every time, although
+`regflags` sits 6 KB from `regs`.
+
+* x23/x24 = base/length of the one contiguous all-inline run (TT-RAM),
+  computed at the end of `jit_mem_init()` (printed as `[JIT] inline run:`).
+  Each guard tests it first with `sub; cmp; b.lo` - no load - and only
+  falls back to the table outside it. A later map change that puts a
+  handler page in the run sets the length to 0.
+* `raw_flags_to_reg` stores to `[x28, #off]` when `regflags.nzcv` is in
+  range (it is), instead of movz/movk/movk + store.

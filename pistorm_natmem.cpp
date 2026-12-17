@@ -6087,9 +6087,29 @@ __attribute__((constructor)) static void jit_grd_tab_init(void)
 {
     memset(jit_grd_tab, 0x03, sizeof jit_grd_tab);
 }
+/* The JIT tests [jit_fast_base, +jit_fast_len) with sub+cmp before it
+ * touches the table: the contiguous run of all-inline pages starting at
+ * TT_RAM_BASE, set at the end of jit_mem_init(). Any later map change
+ * that puts a handler page in the run drops the run to zero length
+ * (the table alone is then used, still correct). */
+extern "C" { uae_u32 jit_fast_base = 0, jit_fast_len = 0; }
 static inline void jit_grd_set(unsigned page, const addrbank *b)
 {
-    jit_grd_tab[page] = (uae_u8)((b->jit_read_flag ? 1 : 0) | (b->jit_write_flag ? 2 : 0));
+    uae_u8 v = (uae_u8)((b->jit_read_flag ? 1 : 0) | (b->jit_write_flag ? 2 : 0));
+    jit_grd_tab[page] = v;
+    if (v && jit_fast_len &&
+        (uae_u32)(page << 16) - jit_fast_base < jit_fast_len)
+        jit_fast_len = 0;
+}
+static void jit_fast_run_compute(void)
+{
+    unsigned p = TT_RAM_BASE >> 16, n = 0;
+    while (p + n < 65536 && jit_grd_tab[p + n] == 0)
+        n++;
+    jit_fast_base = TT_RAM_BASE;
+    jit_fast_len = n << 16;
+    printf("[JIT] inline run: 0x%08x + 0x%08x (%u KB)\n",
+           jit_fast_base, jit_fast_len, jit_fast_len >> 10);
 }
 
 static void map_region(uaecptr start, uint32_t len, addrbank *b)
@@ -6614,6 +6634,7 @@ extern "C" void jit_mem_init(void)
 
     if (tt_ram_available)
         map_region(TT_RAM_BASE, tt_ram_size, &pistorm_ttram_bank);
+    jit_fast_run_compute();
     // pistorm_bank_profile_init ();
 
     /* Force full-distrust off for direct regions, on for I/O via the bank

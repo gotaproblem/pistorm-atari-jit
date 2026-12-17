@@ -8214,10 +8214,16 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_l,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	// FAST: direct big-endian long from natmem (adr in REG_PAR1)
 	LDR_wXx(REG_WORK1, REG_PAR1, R_MEMSTART);
@@ -8265,10 +8271,16 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_w,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	LDRH_wXx(REG_WORK1, REG_PAR1, R_MEMSTART);
 	REV16_ww(REG_RESULT, REG_WORK1);
@@ -8314,10 +8326,16 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_b,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	LDRB_wXx(REG_RESULT, REG_PAR1, R_MEMSTART);        // byte: no swap
 	uae_u32 *b_done = (uae_u32 *)get_target();
@@ -8386,10 +8404,16 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_l,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);                   // evict adr's guest from x0 -> memory
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_WORK3, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_WORK3, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	// FAST: x0 = byteswap(load32[WORK3 + MEMSTART])
 	LDR_wXx(REG_WORK1, REG_WORK3, R_MEMSTART);
@@ -8429,10 +8453,16 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_w,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_WORK3, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_WORK3, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	LDRH_wXx(REG_WORK1, REG_WORK3, R_MEMSTART);
 	REV16_ww(REG_RESULT, REG_WORK1);
@@ -8470,10 +8500,16 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_b,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_WORK3, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_WORK3, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	LDRB_wXx(REG_RESULT, REG_WORK3, R_MEMSTART);   // byte: no swap
 	uae_u32 *b_done = (uae_u32 *)get_target();
@@ -8737,10 +8773,16 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_b,(RR4 adr, RR4 source, IM8 offset))
 	unlock2(source);
 	prepare_for_call_2();
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	// FAST: direct byte store to natmem (no byte swap for a byte)
 	STRB_wXx(REG_PAR2, REG_PAR1, R_MEMSTART);
@@ -8774,10 +8816,16 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_w,(RR4 adr, RR4 source, IM8 offset))
 	unlock2(source);
 	prepare_for_call_2();
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	// FAST: byte-swap to big-endian, direct halfword store
 	REV16_ww(REG_WORK1, REG_PAR2);
@@ -8811,10 +8859,16 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_l,(RR4 adr, RR4 source, IM8 offset))
 	unlock2(source);
 	prepare_for_call_2();
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	// FAST: byte-swap to big-endian, direct word store
 	REV_ww(REG_WORK1, REG_PAR2);
@@ -8860,10 +8914,16 @@ MIDFUNC(3,jnf_MEM_GETADR_GUARDED,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_PAR1, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	// FAST: host pointer = R_MEMSTART + (zero-extended) guest addr
 	ADD_xxwEX(REG_RESULT, R_MEMSTART, REG_PAR1, EX_UXTW);
@@ -8922,10 +8982,16 @@ static void ns_write_common(RR4 adr, RR4 source, int size)
 	adr = readreg_specific(adr, REG_PAR1);
 	source = readreg_specific(source, REG_PAR2);
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, adr, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, adr, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	// FAST: big-endian store straight into natmem
 	switch (size) {
@@ -8997,10 +9063,16 @@ MIDFUNC(2,jnf_MEM_GETADR_GUARDED_NS,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);                   // x0 free for the result
 
+	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
+	SUB_www(REG_WORK1, REG_WORK3, R_FASTBASE);
+	CMP_ww(REG_WORK1, R_FASTLEN);
+	uae_u32 *b_fast = (uae_u32 *)get_target();
+	BCC_i(0);                                          // unsigned below => inline
 	LSR_wwi(REG_WORK1, REG_WORK3, 16);
 	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
 	uae_u32 *b_slow = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
+	write_jmp_target(b_fast, (uintptr)get_target());
 
 	// FAST: x0 = natmem + (zero-extended) adr
 	ADD_xxwEX(REG_RESULT, R_MEMSTART, REG_WORK3, EX_UXTW);
