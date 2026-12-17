@@ -681,12 +681,23 @@ extern "C" long long pistorm_gov_ahead_now(long long *parked)
  * bus - ~7 bus accesses at ~1 us each - and the late 50 Hz write took
  * line 263 2 bytes early (left+2): the reflection in the wrong colours. */
 static int64_t gov_mirror_lag;
+#define GOV_MIRROR_LAG_MAX 16000           /* ns: ~2 lines' worth of bus accesses */
 extern "C" int64_t pistorm_gov_write_lag_ns(void)
 {
 	if (currprefs.m68k_speed != 0 || currprefs.cachesize || !gov_cyc0_p)
 		return 0;
+	/* Only inside an interrupt handler, only later, and only by bus time.
+	 * Outside a handler the guest's debt is repaid by catch-up, and a
+	 * lead or a host stall is not bus time: the first version took
+	 * anything up to +-100 us, all night on a GEM desktop (17 Dec 2026,
+	 * btos-shm5.log): the lag sat on its 100 us cap, the mirror's
+	 * calibration error went to +-200 cycles and a lead stamped writes
+	 * after RAM writes made later - out of order in the log. BTOS's
+	 * handler writes are ~6 us late on average. */
+	if (!(pistorm_handler_running() || beam_live()))
+		return 0;
 	const int64_t lag = gov_mirror_lag - (int64_t)pistorm_gov_ahead_now(NULL);
-	return lag < -100000 ? -100000 : lag > 100000 ? 100000 : lag;
+	return lag < 0 ? 0 : lag > GOV_MIRROR_LAG_MAX ? GOV_MIRROR_LAG_MAX : lag;
 }
 
 static void pistorm_governor(int sync)
@@ -1025,8 +1036,8 @@ static void pistorm_governor(int sync)
 			if (sync_read && beam_live())
 				pistorm_gov_beam_polls++;
 			/* a write: the mirror keeps its guest time (pistorm_gov_write_lag_ns) */
-			if (!sync_read && (gov_mirror_lag -= ahead_ns) > 100000)
-				gov_mirror_lag = 0;
+			if (!sync_read && (gov_mirror_lag -= ahead_ns) > GOV_MIRROR_LAG_MAX)
+				gov_mirror_lag = GOV_MIRROR_LAG_MAX;
 			gov_ns0 = now - virt_ns;
 			if (beam_live() && gov_beam_late) {
 				/* the debt written off includes the delay the beam's clock
