@@ -101,6 +101,7 @@ Environment (tuning and diagnosis):
 | `PISTORM_SHM_PALDX` | 28 | palette-to-pixel delay, cycles |
 | `PISTORM_SHM_CALK` | 0 | counter read latency, cycles |
 | `PISTORM_SHM_VBLOFS` | -86 | frame origin minus VBL, cycles (uncalibrated only; -86 measured on a Pi 4) |
+| `PISTORM_SHM_GUEST_TIME=0` | on | STE shifter on an ST board only: log video writes as they reach the ST's bus, not at the 68000's time (see below) |
 
 ### Reading the `[SHM]` line
 
@@ -120,7 +121,14 @@ Environment (tuning and diagnosis):
 - `lapped`: the 4 MB log was overrun before the frame was rebuilt (the
   frame is then drawn without the undo).
 - `lines/f`: border tricks the GLUE model saw, per frame.
-- `top_off` / `bot_off`: frames with the top / bottom border removed.
+- `top_off` / `bot_off`: frames with the top / bottom border removed.- `video writes at the guest's time: n, on the bus X ns late on average`
+  (STE shifter on an ST board): writes made inside an interrupt handler
+  reach the bus late - about 1 us per access - and the mirror logs them at
+  the 68000's own time instead, at most 16 us earlier. An ST board cannot
+  show an STE screen, so HDMI follows the time an STE would have got the
+  write. BTOS (Back2Future): its Timer B handler's 50 Hz write reached the
+  bus at cycle 48-112 of line 263 (a real STE: 0-24), which an STE takes
+  as left+2 - the reflection came out in the wrong colours.
 
 ## Host test
 
