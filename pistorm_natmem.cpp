@@ -6292,16 +6292,17 @@ extern "C" uae_u8 *pistorm_grd_dispatch_x(uae_u32 adr) { return mem_banks[bankin
     "  add  sp, sp, #160\n"                     \
     "  ret\n"
 
-/* PISTORM_JIT_GUARD=4: the JIT passes the address in x2 (and a store's
- * value in x3) and gets a load's result back in x2; every other register,
- * x0 and x1 included, is preserved - guest registers never have to leave
+/* PISTORM_JIT_GUARD=4: loads/xlate take the address in x4 and return the
+ * result in x4; stores take the address in x3 and the value in x4 (never
+ * x2: the JIT's call sequence loads the target address into x2). Every
+ * other register, x0 and x1 included, is preserved - guest registers never have to leave
  * their host registers for a slow access. */
 #define PISTORM_GRD_RTRAMP2(name, target)       \
     ".global " name "\n"                        \
     name ":\n"                                  \
     "  sub  sp, sp, #160\n"                     \
     "  stp  x0,  x1,  [sp, #0]\n"               \
-    "  stp  x3,  x4,  [sp, #16]\n"              \
+    "  stp  x2,  x3,  [sp, #16]\n"              \
     "  stp  x5,  x6,  [sp, #32]\n"              \
     "  stp  x7,  x8,  [sp, #48]\n"              \
     "  stp  x9,  x10, [sp, #64]\n"              \
@@ -6310,11 +6311,11 @@ extern "C" uae_u8 *pistorm_grd_dispatch_x(uae_u32 adr) { return mem_banks[bankin
     "  stp  x15, x16, [sp, #112]\n"             \
     "  stp  x17, x18, [sp, #128]\n"             \
     "  str  x30,      [sp, #144]\n"             \
-    "  mov  w0, w2\n"                           \
+    "  mov  w0, w4\n"                           \
     "  bl   " target "\n"                       \
-    "  mov  x2, x0\n"                           \
+    "  mov  x4, x0\n"                           \
     "  ldp  x0,  x1,  [sp, #0]\n"               \
-    "  ldp  x3,  x4,  [sp, #16]\n"              \
+    "  ldp  x2,  x3,  [sp, #16]\n"              \
     "  ldp  x5,  x6,  [sp, #32]\n"              \
     "  ldp  x7,  x8,  [sp, #48]\n"              \
     "  ldp  x9,  x10, [sp, #64]\n"              \
@@ -6339,8 +6340,8 @@ extern "C" uae_u8 *pistorm_grd_dispatch_x(uae_u32 adr) { return mem_banks[bankin
     "  stp  x14, x15, [sp, #112]\n"             \
     "  stp  x16, x17, [sp, #128]\n"             \
     "  stp  x18, x30, [sp, #144]\n"             \
-    "  mov  w0, w2\n"                           \
-    "  mov  w1, w3\n"                           \
+    "  mov  w0, w3\n"                           \
+    "  mov  w1, w4\n"                           \
     "  bl   " target "\n"                       \
     "  ldp  x0,  x1,  [sp, #0]\n"               \
     "  ldp  x2,  x3,  [sp, #16]\n"              \

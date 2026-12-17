@@ -9074,9 +9074,10 @@ MENDFUNC(2,jnf_MEM_GETADR_GUARDED_NS,(W4 d, RR4 adr))
  * x0 and drags the address register out of its own host register - in a
  * loop the pointer registers bounce through regs on every access. Here
  * the address is read where it already is, the result is written wherever
- * the allocator puts it, and the slow path talks to C through x2/x3 only
- * (pistorm_grd_slow2_* / pistorm_grd_wslow2_*: every other register,
- * x0 and x1 included, comes back intact).
+ * the allocator puts it, and the slow path talks to C through x3/x4 only
+ * (pistorm_grd_slow2_*: adr in x4, result in x4; pistorm_grd_wslow2_*:
+ * adr in x3, value in x4; every other register, x0 and x1 included, comes
+ * back intact). Never x2: compemu_raw_call puts the call target there.
  *************************************************************************/
 extern "C" void pistorm_grd_slow2_l(void);
 extern "C" void pistorm_grd_slow2_w(void);
@@ -9117,13 +9118,14 @@ static void e68_read(int d, int adr, int size)
 
 	grd_slow_label(&g);
 	ns_writeback_dirty_except(d);          // d's old value stays in memory
-	MOV_ww(REG_WORK1, REG_WORK3);          // x2 = adr
+	// adr is already in x4 (WORK3). Not x2: compemu_raw_call loads the call
+	// target into x2 (REG_WORK1).
 	switch (size) {
 	case 1:  compemu_raw_call((uintptr)&pistorm_grd_slow2_b); break;
 	case 2:  compemu_raw_call((uintptr)&pistorm_grd_slow2_w); break;
 	default: compemu_raw_call((uintptr)&pistorm_grd_slow2_l); break;
 	}
-	MOV_ww(dr, REG_WORK1);                 // x2 = value
+	MOV_ww(dr, REG_WORK3);                 // x4 = value
 
 	write_jmp_target(b_done, (uintptr)get_target());
 	unlock2(dr);
@@ -9165,8 +9167,8 @@ static void e68_write(int adr, int source, int size)
 
 	grd_slow_label(&g);
 	ns_writeback_dirty();
-	MOV_ww(REG_WORK1, a);                  // x2 = adr
-	MOV_ww(REG_WORK2, sr);                 // x3 = value
+	MOV_ww(REG_WORK2, a);                  // x3 = adr  (not x2: call target)
+	MOV_ww(REG_WORK3, sr);                 // x4 = value
 	switch (size) {
 	case 1:  compemu_raw_call((uintptr)&pistorm_grd_wslow2_b); break;
 	case 2:  compemu_raw_call((uintptr)&pistorm_grd_wslow2_w); break;
@@ -9204,9 +9206,8 @@ MIDFUNC(2,jnf_MEM_GETADR_E68,(W4 d, RR4 adr))
 
 	grd_slow_label(&g);
 	ns_writeback_dirty_except(d);
-	MOV_ww(REG_WORK1, REG_WORK3);
-	compemu_raw_call((uintptr)&pistorm_grd_slow2_x);  // x2 = xlateaddr(x2)
-	MOV_xx(dr, REG_WORK1);
+	compemu_raw_call((uintptr)&pistorm_grd_slow2_x);  // x4 = xlateaddr(x4)
+	MOV_xx(dr, REG_WORK3);
 
 	write_jmp_target(b_done, (uintptr)get_target());
 	unlock2(dr);
