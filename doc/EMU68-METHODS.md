@@ -135,3 +135,10 @@ not-taken anyway, so its load latency was mostly hidden. Now built as a
 switch, `PISTORM_JIT_TTRANGE` (default 0 = table, as 1b), with the range
 version laid out so TT-RAM falls straight through and the table test sits
 out of line. The NZCV store via x28 stays in both.
+
+Measured (same CoreMark, mode 3): TTRANGE=0 **1861**, TTRANGE=1 **1818**.
+The table guard stays the default. 1434 -> 1861 = +29.8% so far. The jump
+from 1637 to 1861 came with only the NZCV-store change (three instructions
+per flags save), which is more than the profile predicts for it; until
+the run-to-run spread is known, treat single-run differences under ~5% as
+noise.
