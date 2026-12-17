@@ -9,6 +9,8 @@
 #   info.txt        binary/branch/guard mode, /proc/PID/maps, load base,
 #                   natmem_offset value, host addresses of the JIT's C helpers
 #   perf-addr.txt   every sampled address on CPU 2 with its share (not just top 40)
+#   l1d-addr.txt    the same, sampled on L1 data-cache refills (event 0x03)
+#   pmu.txt         5 s of cycles, instructions, L1I/L1D refills, TLB refills
 #   jitcode.bin     the whole executable anonymous mapping that holds the hot code
 #   natmem.sparse   guest memory (ST-RAM + TT-RAM) as 1 MB chunks, all-zero
 #                   chunks skipped; each chunk = 8-byte LE guest offset + 1 MB
@@ -36,6 +38,18 @@ echo "[jit-dump] perf ${SECS}s on CPU $CORE ..."
 rm -f "$DIR/perf.data"
 HOT=$(grep -m1 -o '0x[0-9a-f]*' "$DIR/perf-addr.txt")
 
+# Where the L1 data-cache refills happen (Cortex-A72 raw event 0x03,
+# L1D_CACHE_REFILL), by instruction - a load that keeps missing L1 on a
+# small, hot variable means another core keeps taking its cache line.
+echo "[jit-dump] L1D refill samples ${SECS}s on CPU $CORE ..."
+"$PERF" record -q -C "$CORE" -e r03 -c 2000 -o "$DIR/l1d.data" -- sleep "$SECS" >/dev/null 2>&1
+"$PERF" report -i "$DIR/l1d.data" --stdio --sort dso,sym 2>/dev/null \
+    | grep -v '^#' | grep -v '^$' > "$DIR/l1d-addr.txt"
+rm -f "$DIR/l1d.data"
+echo "[jit-dump] PMU counts 5s on CPU $CORE ..."
+"$PERF" stat -C "$CORE" -x, -e cycles,instructions,r01,r02,r03,r04,r05 -- sleep 5 \
+    > "$DIR/pmu.txt" 2>&1
+
 {
   echo "date:   $(date '+%F %T')  pid $PID"
   echo "binary: $EXE ($(stat -c '%y' "$EXE" | cut -d. -f1))"
@@ -45,6 +59,8 @@ HOT=$(grep -m1 -o '0x[0-9a-f]*' "$DIR/perf-addr.txt")
   echo "clock:  $(vcgencmd measure_clock arm 2>/dev/null)"
   echo "hot:    $HOT"
   echo "== maps"; cat /proc/$PID/maps
+  echo "== neighbours of the JIT's hot globals (nm -n, +-12 lines)"
+  nm -n "$EXE" 2>/dev/null | grep -E -B12 -A12 ' (pissoff|jit_grd_tab|regflags|regs)$'
   echo "== symbols (nm, link-time addresses)"
   nm -C "$EXE" 2>/dev/null | grep -E ' (natmem_offset|regs|mem_banks|compiled_code|popall_|pushall_|pistorm_grd_|tt_xlate|tt_[blw](get|put)|sr_[blw](get|put)|cache_tags|do_nothing|execute_normal|exec_nostats|check_checksum|recompile_block|countdown|pissoff)' | head -200
 } > "$DIR/info.txt"
