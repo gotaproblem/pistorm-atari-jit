@@ -106,7 +106,13 @@ run_emulator() {
 			sleep 2
 			if grep -q '\[NF_STDERR\] @END' "$log"; then
 				sleep 1
-				sudo pkill -INT -f -- "--config $cfg --no-setup"
+				# pkill -f takes an extended regex: escape the path, or a
+				# results folder like "6f5035c8+dirty" (a dirty tree) makes
+				# the '+' a quantifier, nothing matches, no SIGINT is sent
+				# and the boot sits there until its time runs out (17 Dec)
+				local pat
+				pat=$(printf '%s' "--config $cfg --no-setup" | sed 's/[][\.*^$+?(){}|]/\\&/g')
+				sudo pkill -INT -f -- "$pat"
 				wait $pid
 				sleep 2                  # let the board settle between boots
 				return 0
