@@ -14,4 +14,4 @@
 # above, and games run on a plain ST without it. Paths are relative to
 # the repo. One boot per game: ~40 images take ~40 minutes per TOS line.
 scan | regression | tos104uk.rom          | ../games-share | 60 | machine st; shifter st; stram_cache disabled; stram_direct disabled
-scan | regression | tos206uk-fastboot.rom | ../games-share | 60 | machine st; shifter st; stram_cache disabled; stram_direct disabled
+scan | regression | tos206uk.rom | ../games-share | 60 | machine st; shifter st; stram_cache disabled; stram_direct disabled; fastboot enabled

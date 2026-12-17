@@ -14,6 +14,9 @@
 #              cpu 68000 / cpu_compatible enabled / cpu_speed 8mhz /
 #              jit_power 0 / ym2149 / fdd A:<the floppy>
 #            (the games setup: 68000, JIT off, compatible core, 8 MHz)
+#   TOS 2.06 boots use the stock tos206uk.rom with `fastboot enabled` (the
+#   emulator patches out the cold-boot ROM check, memory test and 80 s
+#   hard-disk wait at load) - no separately patched ROM file to keep.
 #   seconds  the most a boot may take; it stops as soon as END reports.
 #            120 for all: the longest boot to END on 19 Nov took 50 s
 #            (core-104 40, core-206 50, core-16 34, drives 23, ste 40)
@@ -23,7 +26,7 @@
 # Reference: every program passes in Hatari 2.4 (cycle-exact ST/STE).
 
 core-104 | tos104uk.rom | IRQ ACIA YM FDD | -        | -                         | 120 | VBL/HBL/MFP timers/Timer B event/stop/ISR, IKBD via ACIA, YM, floppy - TOS 1.04
-core-206 | tos206uk-fastboot.rom | IRQ ACIA YM FDD CPU | -    | -                         | 120 | the same under TOS 2.06 (the games section's TOS), and the governed CPU speed
-core-16  | tos206uk-fastboot.rom | IRQ ACIA CPU16  | -        | cpu_speed 16mhz           | 120 | interrupts, timers and the governed CPU speed at 16 MHz
+core-206 | tos206uk.rom | IRQ ACIA YM FDD CPU | -    | fastboot enabled          | 120 | the same under TOS 2.06 (the games section's TOS), and the governed CPU speed
+core-16  | tos206uk.rom | IRQ ACIA CPU16  | -        | cpu_speed 16mhz; fastboot enabled | 120 | interrupts, timers and the governed CPU speed at 16 MHz
 drives   | tos104uk.rom | IDE ACSI FDD    | ide+acsi | -                         | 120 | emulated IDE and ACSI on the pattern images, then the floppy on the shared DMA chip
-ste      | tos206uk-fastboot.rom | DMASND IRQ CPU  | -        | machine ste; native_hdmi enabled | 120 | STE DMA sound frame timing/counter/stop, interrupts and CPU speed on an STE
+ste      | tos206uk.rom | DMASND IRQ CPU  | -        | machine ste; native_hdmi enabled; fastboot enabled | 120 | STE DMA sound frame timing/counter/stop, interrupts and CPU speed on an STE

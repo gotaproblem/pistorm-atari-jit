@@ -152,6 +152,13 @@ run_suite() {
 			record "$name" setup FAIL "no guest program(s):$missing - run tools/regress/build.sh"
 			continue
 		fi
+		# a missing ROM boots into zeros (pc 0, [PCRING] frozen) - say so
+		local romdir
+		romdir=$(psctrl_paths | awk '$1 == "rom_path" { print $2 }')
+		if [ ! -f "$rom" ] && [ ! -f "${romdir:-.}/$rom" ]; then
+			record "$name" setup FAIL "rom $rom not found (rom_path ${romdir:-unset})"
+			continue
+		fi
 		python3 "$here/mkimg.py" st "$d/boot.st" --pattern PATTERN.DAT=300000 "${args[@]}" ||
 			{ record "$name" setup FAIL "mkimg.py st failed"; continue; }
 		local cfg="$out/$name.cfg" log="$out/$name.log"
