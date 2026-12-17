@@ -8202,6 +8202,70 @@ MENDFUNC(3,jnf_MEM_READMEMBANK,(W4 dest, RR4 adr, IM8 offset))
  * the no-spill version is a later step.
  * -------------------------------------------------------------------------- */
 
+/*************************************************************************
+ * PiStorm: memory-guard head, shared by every guarded access below.
+ *
+ *   table (PISTORM_JIT_TTRANGE=0, default):
+ *       lsr w2, adr, #16 ; ldrb w2, [x26, w2, uxtw] ; tbnz w2, #bit, SLOW
+ *       FAST ...
+ *   range (PISTORM_JIT_TTRANGE=1): TT-RAM tested with no load, fast path
+ *   falls through, the table test is out of line after the fast path:
+ *       sub w2, adr, w23 ; cmp w2, w24 ; b.hs TABLE
+ *       FAST ... ; b DONE
+ *       TABLE: lsr ; ldrb ; tbnz w2, #bit, SLOW ; b FAST
+ *       SLOW ...
+ * adr must still hold the address at TABLE (nothing in FAST runs first).
+ *************************************************************************/
+struct pgrd { uae_u32 *b_tab, *b_slow, *fast; int adr, bit; };
+
+static int pistorm_jit_ttrange(void)
+{
+	static int v = -1;
+	if (v < 0) {
+		const char *e = getenv("PISTORM_JIT_TTRANGE");
+		v = (e && e[0] == '1') ? 1 : 0;
+		write_log("[JIT] TT-RAM range guard = %d (env PISTORM_JIT_TTRANGE=%s)\n",
+		          v, e ? e : "(unset)");
+	}
+	return v;
+}
+
+static void grd_begin(struct pgrd *g, int adr, int bit)
+{
+	g->adr = adr;
+	g->bit = bit;
+	g->b_tab = NULL;
+	g->b_slow = NULL;
+	if (pistorm_jit_ttrange()) {
+		SUB_www(REG_WORK1, adr, R_FASTBASE);
+		CMP_ww(REG_WORK1, R_FASTLEN);
+		g->b_tab = (uae_u32 *)get_target();
+		BCS_i(0);                                   // unsigned >= length => table
+	} else {
+		LSR_wwi(REG_WORK1, adr, 16);
+		LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);  // jit_grd_tab[page] (x26)
+		g->b_slow = (uae_u32 *)get_target();
+		TBNZ_wii(REG_WORK1, bit, 0);
+	}
+	g->fast = (uae_u32 *)get_target();
+}
+
+/* Emit at the point the SLOW path starts (right after FAST's "b DONE"). */
+static void grd_slow_label(struct pgrd *g)
+{
+	if (g->b_tab) {
+		write_jmp_target(g->b_tab, (uintptr)get_target());
+		LSR_wwi(REG_WORK1, g->adr, 16);
+		LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);
+		g->b_slow = (uae_u32 *)get_target();
+		TBNZ_wii(REG_WORK1, g->bit, 0);
+		uae_u32 *b_back = (uae_u32 *)get_target();
+		B_i(0);
+		write_jmp_target(b_back, (uintptr)g->fast);
+	}
+	write_jmp_target(g->b_slow, (uintptr)get_target());
+}
+
 MIDFUNC(3,jnf_MEM_READ_GUARDED_l,(W4 dest, RR4 adr, IM8 offset))
 {
 	clobber_flags();
@@ -8214,16 +8278,8 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_l,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_PAR1, 0);        // guard: TT range / table, see grd_begin
 
 	// FAST: direct big-endian long from natmem (adr in REG_PAR1)
 	LDR_wXx(REG_WORK1, REG_PAR1, R_MEMSTART);
@@ -8232,7 +8288,7 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_l,(W4 dest, RR4 adr, IM8 offset))
 	B_i(0);
 
 	// SLOW: call bank->lget (WORK3 still holds the bank pointer)
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	// bank pointer only needed here now (fast path no longer loads it)
 	{
 		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
@@ -8271,23 +8327,15 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_w,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_PAR1, 0);        // guard: TT range / table, see grd_begin
 
 	LDRH_wXx(REG_WORK1, REG_PAR1, R_MEMSTART);
 	REV16_ww(REG_RESULT, REG_WORK1);
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
 
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	// bank pointer only needed here now (fast path no longer loads it)
 	{
 		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
@@ -8326,22 +8374,14 @@ MIDFUNC(3,jnf_MEM_READ_GUARDED_b,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_PAR1, 0);        // guard: TT range / table, see grd_begin
 
 	LDRB_wXx(REG_RESULT, REG_PAR1, R_MEMSTART);        // byte: no swap
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
 
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	// bank pointer only needed here now (fast path no longer loads it)
 	{
 		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
@@ -8404,16 +8444,8 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_l,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);                   // evict adr's guest from x0 -> memory
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_WORK3, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_WORK3, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_WORK3, 0);        // guard: TT range / table, see grd_begin
 
 	// FAST: x0 = byteswap(load32[WORK3 + MEMSTART])
 	LDR_wXx(REG_WORK1, REG_WORK3, R_MEMSTART);
@@ -8422,7 +8454,7 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_l,(W4 d, RR4 adr))
 	B_i(0);
 
 	// SLOW: register-preserving trampoline (x0=adr -> x0=result)
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	if (pistorm_jit_guard_mode() == 3)
 		ns_writeback_dirty();            // WORK3 (adr) survives: only WORK1 used
 	MOV_ww(REG_PAR1, REG_WORK3);             // x0 = adr
@@ -8453,23 +8485,15 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_w,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_WORK3, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_WORK3, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_WORK3, 0);        // guard: TT range / table, see grd_begin
 
 	LDRH_wXx(REG_WORK1, REG_WORK3, R_MEMSTART);
 	REV16_ww(REG_RESULT, REG_WORK1);
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
 
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	if (pistorm_jit_guard_mode() == 3)
 		ns_writeback_dirty();            // WORK3 (adr) survives: only WORK1 used
 	MOV_ww(REG_PAR1, REG_WORK3);
@@ -8500,22 +8524,14 @@ MIDFUNC(2,jnf_MEM_READ_GUARDED_NS_b,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_WORK3, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_WORK3, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 0, 0);                        // bit0 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_WORK3, 0);        // guard: TT range / table, see grd_begin
 
 	LDRB_wXx(REG_RESULT, REG_WORK3, R_MEMSTART);   // byte: no swap
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
 
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	if (pistorm_jit_guard_mode() == 3)
 		ns_writeback_dirty();            // WORK3 (adr) survives: only WORK1 used
 	MOV_ww(REG_PAR1, REG_WORK3);
@@ -8773,16 +8789,8 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_b,(RR4 adr, RR4 source, IM8 offset))
 	unlock2(source);
 	prepare_for_call_2();
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_PAR1, 1);        // guard: TT range / table, see grd_begin
 
 	// FAST: direct byte store to natmem (no byte swap for a byte)
 	STRB_wXx(REG_PAR2, REG_PAR1, R_MEMSTART);
@@ -8790,7 +8798,7 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_b,(RR4 adr, RR4 source, IM8 offset))
 	B_i(0);
 
 	// SLOW: call bank->bput(adr, value)  (WORK3 still holds the bank pointer)
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	// bank pointer only needed here now (fast path no longer loads it)
 	{
 		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
@@ -8816,16 +8824,8 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_w,(RR4 adr, RR4 source, IM8 offset))
 	unlock2(source);
 	prepare_for_call_2();
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_PAR1, 1);        // guard: TT range / table, see grd_begin
 
 	// FAST: byte-swap to big-endian, direct halfword store
 	REV16_ww(REG_WORK1, REG_PAR2);
@@ -8833,7 +8833,7 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_w,(RR4 adr, RR4 source, IM8 offset))
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
 
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	// bank pointer only needed here now (fast path no longer loads it)
 	{
 		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
@@ -8859,16 +8859,8 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_l,(RR4 adr, RR4 source, IM8 offset))
 	unlock2(source);
 	prepare_for_call_2();
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_PAR1, 1);        // guard: TT range / table, see grd_begin
 
 	// FAST: byte-swap to big-endian, direct word store
 	REV_ww(REG_WORK1, REG_PAR2);
@@ -8876,7 +8868,7 @@ MIDFUNC(3,jnf_MEM_WRITE_GUARDED_l,(RR4 adr, RR4 source, IM8 offset))
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
 
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	// bank pointer only needed here now (fast path no longer loads it)
 	{
 		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
@@ -8914,16 +8906,8 @@ MIDFUNC(3,jnf_MEM_GETADR_GUARDED,(W4 dest, RR4 adr, IM8 offset))
 	unlock2(adr);
 	prepare_for_call_2();
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_PAR1, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_PAR1, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_PAR1, 1);        // guard: TT range / table, see grd_begin
 
 	// FAST: host pointer = R_MEMSTART + (zero-extended) guest addr
 	ADD_xxwEX(REG_RESULT, R_MEMSTART, REG_PAR1, EX_UXTW);
@@ -8931,7 +8915,7 @@ MIDFUNC(3,jnf_MEM_GETADR_GUARDED,(W4 dest, RR4 adr, IM8 offset))
 	B_i(0);
 
 	// SLOW: call bank->xlate(adr) -> pointer in REG_RESULT (WORK3 = bank ptr)
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	// bank pointer only needed here now (fast path no longer loads it)
 	{
 		uintptr idx = (uintptr)(&regs.mem_banks) - (uintptr)(&regs);
@@ -8982,16 +8966,8 @@ static void ns_write_common(RR4 adr, RR4 source, int size)
 	adr = readreg_specific(adr, REG_PAR1);
 	source = readreg_specific(source, REG_PAR2);
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, adr, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, adr, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, adr, 1);        // guard: TT range / table, see grd_begin
 
 	// FAST: big-endian store straight into natmem
 	switch (size) {
@@ -9011,7 +8987,7 @@ static void ns_write_common(RR4 adr, RR4 source, int size)
 	B_i(0);
 
 	// SLOW: dirty regs to memory (state kept), then the preserving trampoline
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	ns_writeback_dirty();
 	if (adr != REG_PAR1)
 		MOV_ww(REG_PAR1, adr);
@@ -9063,16 +9039,8 @@ MIDFUNC(2,jnf_MEM_GETADR_GUARDED_NS,(W4 d, RR4 adr))
 	unlock2(adr);
 	free_nreg(REG_RESULT);                   // x0 free for the result
 
-	// TT-RAM (one contiguous all-inline run, x23 = base, x24 = length): no load
-	SUB_www(REG_WORK1, REG_WORK3, R_FASTBASE);
-	CMP_ww(REG_WORK1, R_FASTLEN);
-	uae_u32 *b_fast = (uae_u32 *)get_target();
-	BCC_i(0);                                          // unsigned below => inline
-	LSR_wwi(REG_WORK1, REG_WORK3, 16);
-	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);         // jit_grd_tab[page] (x26)
-	uae_u32 *b_slow = (uae_u32 *)get_target();
-	TBNZ_wii(REG_WORK1, 1, 0);                        // bit1 set => handler => slow
-	write_jmp_target(b_fast, (uintptr)get_target());
+	struct pgrd g;
+	grd_begin(&g, REG_WORK3, 1);        // guard: TT range / table, see grd_begin
 
 	// FAST: x0 = natmem + (zero-extended) adr
 	ADD_xxwEX(REG_RESULT, R_MEMSTART, REG_WORK3, EX_UXTW);
@@ -9080,7 +9048,7 @@ MIDFUNC(2,jnf_MEM_GETADR_GUARDED_NS,(W4 d, RR4 adr))
 	B_i(0);
 
 	// SLOW: x0 = bank->xlateaddr(adr), x1-x18 preserved
-	write_jmp_target(b_slow, (uintptr)get_target());
+	grd_slow_label(&g);
 	ns_writeback_dirty();
 	MOV_ww(REG_PAR1, REG_WORK3);
 	compemu_raw_call((uintptr)&pistorm_grd_slow_x);

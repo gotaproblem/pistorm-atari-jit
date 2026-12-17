@@ -126,3 +126,12 @@ NZCV save still rebuilt `&regflags.nzcv` with movz/movk every time, although
   handler page in the run sets the length to 0.
 * `raw_flags_to_reg` stores to `[x28, #off]` when `regflags.nzcv` is in
   range (it is), instead of movz/movk/movk + store.
+
+Result of 1c as first built: **1560**, down from 1637. The disassembly
+showed the TT accesses taking the new path as intended - but as
+`sub; cmp; b.lo FAST` (taken) over the table test, i.e. one more taken
+branch per access, and the table-load version's `tbnz` was predicted
+not-taken anyway, so its load latency was mostly hidden. Now built as a
+switch, `PISTORM_JIT_TTRANGE` (default 0 = table, as 1b), with the range
+version laid out so TT-RAM falls straight through and the table test sits
+out of line. The NZCV store via x28 stays in both.
