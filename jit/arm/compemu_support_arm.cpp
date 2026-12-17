@@ -3839,6 +3839,59 @@ static inline unsigned int get_opcode_cft_map(unsigned int f)
 #define DO_GET_OPCODE(a) (get_opcode_cft_map((uae_u16)*(a)))
 
 /* ------------------------------------------------------------------------
+ * PISTORM_JIT_XBRANCH=1: blocks continue through FORWARD conditional
+ * branches (Bcc with a positive displacement, not BRA/BSR), the way an
+ * Emu68 translation unit does. execute_normal() (newcpu.cpp) keeps
+ * recording the trace past such a Bcc - up to 16 per trace - instead of
+ * ending the block there. compile_block() compiles the Bcc in the middle
+ * of the block as: condition -> branch to a side-exit stub for the
+ * direction the trace did NOT take, then carries straight on with the
+ * direction it did. Each stub (emitted after the block's own end) flushes
+ * like a block end, stores regs.pc_p, counts down the cycles of the trace
+ * so far and dispatches through cache_tags[] - the same path RTS/JMP use,
+ * so it is valid whatever happens to the target block later. Fewer block
+ * ends = fewer countdown load/sub/store chains. Backward branches still
+ * end the block (loops, PISTORM_JIT_LOOP). Flags are kept fully live
+ * across a mid-block Bcc, because the side-exit path may need them.
+ * ---------------------------------------------------------------------- */
+int pistorm_jit_xbranch(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("PISTORM_JIT_XBRANCH");
+        v = (e && e[0] == '1') ? 1 : 0;
+        write_log("[JIT] blocks through forward Bcc = %d (env PISTORM_JIT_XBRANCH=%s)\n",
+                  v, e ? e : "(unset)");
+    }
+    return v;
+}
+
+/* p = host pointer to the 68k instruction (big-endian guest bytes) */
+int pistorm_xb_fwd_bcc(const uae_u8 *p)
+{
+    uae_u16 op = (uae_u16)((p[0] << 8) | p[1]);
+    if ((op & 0xf000) != 0x6000 || ((op >> 8) & 0x0f) < 2)
+        return 0;                       /* not Bcc, or BRA/BSR */
+    int d8 = op & 0xff;
+    uae_s32 disp;
+    if (d8 == 0)
+        disp = (uae_s16)((p[2] << 8) | p[3]);
+    else if (d8 == 0xff)
+        disp = (uae_s32)(((uae_u32)p[2] << 24) | ((uae_u32)p[3] << 16) | ((uae_u32)p[4] << 8) | p[5]);
+    else
+        disp = (uae_s8)d8;
+    return disp > 0;
+}
+
+#define XB_MAX 16
+struct pistorm_xbexit {
+    uae_u32 *br;
+    bigstate st;
+    uintptr other;
+    int cyc;
+};
+
+/* ------------------------------------------------------------------------
  * PISTORM_JIT_LOOP=1: Emu68-style loop retention for a block that branches
  * back to its own start.
  *
@@ -4058,6 +4111,11 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                 if (prop[op].is_addx && (liveflags[i + 1] & FLAG_Z) == 0)
                     liveflags[i] &= ~FLAG_Z;
             }
+            /* PISTORM_JIT_XBRANCH: a Bcc in the middle of the trace has a
+             * side exit whose successor may need any flag */
+            if (i < blocklen - 1 && pistorm_jit_xbranch() &&
+                pistorm_xb_fwd_bcc((const uae_u8*)currpcp))
+                liveflags[i] = FLAG_ALL;
         }
 
         checksum_info* csi = alloc_checksum_info();
@@ -4091,12 +4149,16 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
             bigstate lp_head;
             uae_u8 *lp_head_target = NULL;
             uae_u8 *lp_t0 = get_target();
+            static struct pistorm_xbexit xb[XB_MAX];   /* compile_block is not reentrant */
+            int xb_n = 0, xb_stop = 0;
 #if defined(USE_DATA_BUFFER)
             uae_u8 *lp_dw = data_writepos, *lp_de = data_endpos;
 #endif
           do {
             lp_retry = 0;
             lp_bad = 0;
+            xb_n = 0;
+            xb_stop = 0;
             reg_alloc_run = 0;
             next_pc_p = 0;
             taken_pc_p = 0;
@@ -4113,8 +4175,10 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                 lp_head_target = get_target();
             }
 
-            for (i = 0; i < blocklen && get_target() < MAX_COMPILE_PTR; i++) {
+            for (i = 0; i < blocklen && get_target() < MAX_COMPILE_PTR && !xb_stop; i++) {
                 may_raise_exception = false;
+                int xb_mid = (i < blocklen - 1 && pistorm_jit_xbranch() &&
+                              pistorm_xb_fwd_bcc((const uae_u8*)pc_hist[i].location));
                 cpuop_func** cputbl;
                 compop_func** comptbl;
                 uae_u32 opcode = DO_GET_OPCODE(pc_hist[i].location);
@@ -4144,6 +4208,39 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
 
                     comptbl[opcode](opcode);
                     freescratch();
+                    if (xb_mid) {
+                        /* forward Bcc in the middle of the trace: side exit
+                         * for the direction not recorded, carry on with the
+                         * one that was */
+                        uintptr follow = (uintptr)pc_hist[i + 1].location;
+                        uintptr other = 0;
+                        int ecc = -1;
+                        if (next_pc_p && branch_cc < NATIVE_CC_AL) {
+                            if (follow == taken_pc_p) {
+                                other = next_pc_p;
+                                ecc = branch_cc ^ 1;
+                            } else if (follow == next_pc_p) {
+                                other = taken_pc_p;
+                                ecc = branch_cc;
+                            }
+                        }
+                        if (ecc >= 0 && xb_n < XB_MAX) {
+                            compemu_raw_jcc_l_oponly(ecc);
+                            xb[xb_n].br = (uae_u32*)get_target() - 1;
+                            xb[xb_n].st = live;
+                            xb[xb_n].other = other;
+                            xb[xb_n].cyc = scaled_cycles((int)((uae_s64)totcycles * (i + 1) / blocklen));
+                            xb_n++;
+                            set_const(PC_P, follow);
+                            comp_pc_p = (uae_u8*)follow;
+                            m68k_pc_offset = 0;
+                            next_pc_p = 0;
+                            taken_pc_p = 0;
+                            branch_cc = 0;
+                        } else {
+                            xb_stop = 1;    /* end the block on this Bcc as usual */
+                        }
+                    }
                     if (!(liveflags[i + 1] & FLAG_CZNV)) {
                         /* We can forget about flags */
                         dont_care_flags();
@@ -4153,6 +4250,8 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
 
                 if (failure) {
                     lp_bad = 1;
+                    if (xb_mid)
+                        xb_stop = 1;    /* interpreted Bcc: real PC is in regs.pc_p */
                     if (was_comp) {
                         flush(1);
                         was_comp = 0;
@@ -4379,6 +4478,20 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
 #endif
                     compemu_raw_endblock_pc_inreg(r, scaled_cycles(totcycles));
                 }
+            }
+            /* PISTORM_JIT_XBRANCH side exits */
+            for (int k = 0; k < xb_n; k++) {
+#if defined(USE_DATA_BUFFER)
+                data_check_end(8, 256);
+#endif
+                write_jmp_target(xb[k].br, (uintptr)get_target());
+                live = xb[k].st;
+                m68k_pc_offset = 0;
+                flags_carry_inverted = false;   /* the jcc fixed it before branching */
+                flush(1);
+                compemu_raw_set_pc_i(xb[k].other);
+                LOAD_U64(REG_PC_TMP, xb[k].other);
+                compemu_raw_endblock_pc_inreg(REG_PC_TMP, xb[k].cyc);
             }
         }
 

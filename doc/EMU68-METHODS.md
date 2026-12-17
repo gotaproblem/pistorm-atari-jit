@@ -187,3 +187,24 @@ that much points at its cache line being taken by another core (the IPL
 thread reads `pissoff` in `jit_request_cpu_exit`, and whatever shares its
 64-byte line); `jit-dump.sh` now samples L1D refills by instruction and
 lists the neighbours of `pissoff` to settle it before changing anything.
+
+L1D/PMU capture (17 Dec, GUARD=4 LOOP=1): `pissoff`'s 64-byte line holds
+only `pissoff_value`, `pissoff_nojit_value`, `kickmem_bank`'s tail and
+`savestate_fname`; the countdown load is 0.3% of L1D-refill samples; L1D
+refills ~1 per 24,000 cycles, IPC 2.34. Not a cache-line fight: the cost
+is the per-block load -> sub -> store chain on `countdown` itself, which
+the next block's load waits on. CoreMark's state machine compiles to many
+one- and two-instruction blocks, so that chain sets the floor.
+
+## Step 3 - fewer block ends: PISTORM_JIT_XBRANCH=1
+
+Blocks continue through forward conditional branches (Bcc with positive
+displacement, not BRA/BSR), up to 16 per trace, like an Emu68 translation
+unit. `execute_normal()` keeps recording past such a Bcc; `compile_block()`
+compiles it as a branch to a side-exit stub for the direction the trace
+did not take and carries straight on. Stubs sit after the block's end,
+flush like a block end, store `regs.pc_p`, count down the cycles of the
+trace so far, and dispatch through `cache_tags[]` (the RTS/JMP path, valid
+whatever later happens to the target block). Flags stay fully live across
+a mid-block Bcc. Backward branches still end blocks. An interpreted Bcc
+(no comp handler) ends the block as before.
