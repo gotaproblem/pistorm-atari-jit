@@ -2159,6 +2159,15 @@ static void ns_writeback_dirty(void)
             compemu_raw_mov_l_mr((uintptr)live.state[i].mem, live.state[i].realreg);
 }
 
+/* Same, but not for `skip` - the destination of a load, whose host
+ * register is allocated but not yet written. */
+static void ns_writeback_dirty_except(int skip)
+{
+    for (int i = 0; i < VREGS; i++)
+        if (i != skip && live.state[i].status == DIRTY)
+            compemu_raw_mov_l_mr((uintptr)live.state[i].mem, live.state[i].realreg);
+}
+
 /* The two FP scratch registers live in caller-saved NEON registers, which
  * the C handler behind a slow path may clobber; mode 1 evicts them in
  * flush_all(), so do the same (emit-time, on both paths). */
@@ -2549,6 +2558,13 @@ extern void jnf_MEM_WRITE_GUARDED_NS_b(RR4 adr, RR4 source);
 extern void jnf_MEM_WRITE_GUARDED_NS_w(RR4 adr, RR4 source);
 extern void jnf_MEM_WRITE_GUARDED_NS_l(RR4 adr, RR4 source);
 extern void jnf_MEM_GETADR_GUARDED_NS(W4 dest, RR4 adr);
+extern void jnf_MEM_READ_E68_b(W4 d, RR4 adr);
+extern void jnf_MEM_READ_E68_w(W4 d, RR4 adr);
+extern void jnf_MEM_READ_E68_l(W4 d, RR4 adr);
+extern void jnf_MEM_WRITE_E68_b(RR4 adr, RR4 source);
+extern void jnf_MEM_WRITE_E68_w(RR4 adr, RR4 source);
+extern void jnf_MEM_WRITE_E68_l(RR4 adr, RR4 source);
+extern void jnf_MEM_GETADR_E68(W4 d, RR4 adr);
 
 /* This version assumes that it is writing *real* memory, and *will* fail
  *  if that assumption is wrong! No branches, no second chances, just
@@ -2580,6 +2596,8 @@ void writebyte(int address, int source)
 {
     if ((special_mem & S_WRITE) || distrust_byte())
         writemem_special(address, source, SIZEOF_VOID_P * 5);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 4)
+        jnf_MEM_WRITE_E68_b(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
         jnf_MEM_WRITE_GUARDED_NS_b(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
@@ -2594,6 +2612,8 @@ void writeword(int address, int source)
 {
     if ((special_mem & S_WRITE) || distrust_word())
         writemem_special(address, source, SIZEOF_VOID_P * 4);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 4)
+        jnf_MEM_WRITE_E68_w(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
         jnf_MEM_WRITE_GUARDED_NS_w(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
@@ -2608,6 +2628,8 @@ void writelong(int address, int source)
 {
     if ((special_mem & S_WRITE) || distrust_long())
         writemem_special(address, source, SIZEOF_VOID_P * 3);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 4)
+        jnf_MEM_WRITE_E68_l(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
         jnf_MEM_WRITE_GUARDED_NS_l(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
@@ -2623,6 +2645,8 @@ void writeword_clobber(int address, int source)
 {
     if ((special_mem & S_WRITE) || distrust_word())
         writemem_special(address, source, SIZEOF_VOID_P * 4);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 4)
+        jnf_MEM_WRITE_E68_w(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
         jnf_MEM_WRITE_GUARDED_NS_w(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
@@ -2638,6 +2662,8 @@ void writelong_clobber(int address, int source)
 {
     if ((special_mem & S_WRITE) || distrust_long())
         writemem_special(address, source, SIZEOF_VOID_P * 3);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 4)
+        jnf_MEM_WRITE_E68_l(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
         jnf_MEM_WRITE_GUARDED_NS_l(address, source);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
@@ -2694,11 +2720,13 @@ static int pistorm_jit_guard_mode(void)
         else if (e[0] == '0') v = 0;
         else if (e[0] == '2') v = 2;
         else if (e[0] == '3') v = 3;
+        else if (e[0] == '4') v = 4;
         else                 v = 1;
         /* write_log, not write_info: always shown, PISTORM_VERBOSE or not */
         write_log("[JIT] memory-guard mode = %d (env PISTORM_JIT_GUARD=%s)"
                         "  [0=always-getter 1=spill 2=no-spill reads"
-                        " 3=no-spill reads+writes+xlate (Emu68)]\n",
+                        " 3=no-spill reads+writes+xlate (Emu68)"
+                        " 4=3 + registers never moved (Emu68 E68)]\n",
                 v, e ? e : "(unset)");
     }
     return v;
@@ -2710,7 +2738,9 @@ void readbyte(int address, int dest)
         readmem_special(address, dest, SIZEOF_VOID_P * 2);
     else if (jit_n_addr_unsafe) {
         int m = pistorm_jit_guard_mode();
-        if (m >= 2)
+        if (m == 4)
+            jnf_MEM_READ_E68_b(dest, address);
+        else if (m >= 2)
             jnf_MEM_READ_GUARDED_NS_b(dest, address);
         else if (m == 1)
             jnf_MEM_READ_GUARDED_b(dest, address, SIZEOF_VOID_P * 2);
@@ -2726,7 +2756,9 @@ void readword(int address, int dest)
         readmem_special(address, dest, SIZEOF_VOID_P * 1);
     else if (jit_n_addr_unsafe) {
         int m = pistorm_jit_guard_mode();
-        if (m >= 2)
+        if (m == 4)
+            jnf_MEM_READ_E68_w(dest, address);
+        else if (m >= 2)
             jnf_MEM_READ_GUARDED_NS_w(dest, address);
         else if (m == 1)
             jnf_MEM_READ_GUARDED_w(dest, address, SIZEOF_VOID_P * 1);
@@ -2742,7 +2774,9 @@ void readlong(int address, int dest)
         readmem_special(address, dest, SIZEOF_VOID_P * 0);
     else if (jit_n_addr_unsafe) {
         int m = pistorm_jit_guard_mode();
-        if (m >= 2)
+        if (m == 4)
+            jnf_MEM_READ_E68_l(dest, address);
+        else if (m >= 2)
             jnf_MEM_READ_GUARDED_NS_l(dest, address);
         else if (m == 1)
             jnf_MEM_READ_GUARDED_l(dest, address, SIZEOF_VOID_P * 0);
@@ -2770,6 +2804,8 @@ void get_n_addr(int address, int dest)
 {
     if (special_mem || distrust_addr())
         get_n_addr_old(address, dest);
+    else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 4)
+        jnf_MEM_GETADR_E68(dest, address);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() == 3)
         jnf_MEM_GETADR_GUARDED_NS(dest, address);
     else if (jit_n_addr_unsafe && pistorm_jit_guard_mode() != 0)
@@ -3802,6 +3838,94 @@ static inline unsigned int get_opcode_cft_map(unsigned int f)
 }
 #define DO_GET_OPCODE(a) (get_opcode_cft_map((uae_u16)*(a)))
 
+/* ------------------------------------------------------------------------
+ * PISTORM_JIT_LOOP=1: Emu68-style loop retention for a block that branches
+ * back to its own start.
+ *
+ * Normally such a block ends every iteration with flush(1) - every dirty
+ * guest register stored to regs - then the countdown, then a jump to its
+ * own start, where the body loads them again. Here the block is compiled
+ * twice: pass 0 is a trial that only learns which guest registers (D0-A7)
+ * the body leaves in host registers at the back-edge, and where; the code
+ * is then discarded (target and data buffer rewound) and pass 1 compiles
+ * the body again with those registers loaded into those host registers at
+ * a loop head right after the block entry, marked DIRTY. The back-edge
+ * stores everything else, puts the chosen registers back into their head
+ * registers (only those the body moved: store + load), runs the countdown,
+ * and branches to the loop head - not to the block start. The countdown
+ * exit stores the chosen registers, sets regs.pc_p and leaves through
+ * popall_do_nothing exactly as endblock_pc_isconst does. The fall-through
+ * (loop exit) path is the original code.
+ *
+ * Only for: optlev > 1, no interpreted instructions and no
+ * may_raise_exception in the block, an ordinary conditional branch.
+ * ---------------------------------------------------------------------- */
+static int pistorm_jit_loop(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("PISTORM_JIT_LOOP");
+        v = (e && e[0] == '1') ? 1 : 0;
+        write_log("[JIT] loop register retention = %d (env PISTORM_JIT_LOOP=%s)\n",
+                  v, e ? e : "(unset)");
+    }
+    return v;
+}
+
+static void lp_bind(int v, int h)
+{
+    compemu_raw_mov_l_rm(h, (uintptr)live.state[v].mem);
+    live.state[v].realreg = h;
+    live.state[v].realind = live.nat[h].nholds;
+    live.state[v].val = 0;
+    live.nat[h].holds[live.nat[h].nholds++] = v;
+    live.nat[h].touched = touchcnt++;
+    set_status(v, DIRTY);
+}
+
+/* Emit the back-edge fix-up. Leaves the machine in the loop-head state:
+ * lp_v[k] in host register lp_h[k], everything else in memory, flags in
+ * memory (the caller has done flush_flags()). Emits no flag-setting code. */
+static void lp_fixup(int n, const int *lp_v, const int *lp_h)
+{
+    int i, k;
+    int inS[16] = {0};
+    for (k = 0; k < n; k++)
+        inS[lp_v[k]] = 1;
+
+    for (i = 0; i < VFREGS; i++)
+        if (live.fate[i].needflush == NF_SCRATCH || live.fate[i].status == CLEAN)
+            f_disassociate(i);
+    for (i = 0; i <= FP_RESULT; i++)
+        if (live.fate[i].status == DIRTY)
+            f_evict(i);
+
+    for (i = 0; i <= FLAGTMP; i++) {
+        if (i == PC_P || (i < 16 && inS[i]))
+            continue;
+        if (live.state[i].status == DIRTY)
+            tomem(i);
+        else if (live.state[i].status == ISCONST)
+            writeback_const(i);
+    }
+    /* chosen registers that the body moved: to memory first (no cycles) */
+    for (k = 0; k < n; k++) {
+        int v = lp_v[k];
+        if (isinreg(v) && live.state[v].realreg != lp_h[k])
+            tomem(v);
+    }
+    /* then each into its head register */
+    for (k = 0; k < n; k++) {
+        int v = lp_v[k], h = lp_h[k];
+        if (isinreg(v) && live.state[v].realreg == h)
+            continue;
+        if (live.state[v].status == ISCONST)
+            compemu_raw_mov_l_ri(h, (uae_u32)live.state[v].val);
+        else
+            compemu_raw_mov_l_rm(h, (uintptr)live.state[v].mem);
+    }
+}
+
 void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
 {
     if (cache_enabled && compiled_code && currprefs.cpu_model >= 68020) {
@@ -3961,6 +4085,18 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
           /* Execute normally without keeping stats */
             compemu_raw_exec_nostats((uintptr)pc_hist[0].location);
         } else {
+            /* PiStorm loop retention state - see pistorm_jit_loop() */
+            int lp_pass = 0, lp_retry, lp_n = 0, lp_bad;
+            int lp_v[16], lp_h[16];
+            bigstate lp_head;
+            uae_u8 *lp_head_target = NULL;
+            uae_u8 *lp_t0 = get_target();
+#if defined(USE_DATA_BUFFER)
+            uae_u8 *lp_dw = data_writepos, *lp_de = data_endpos;
+#endif
+          do {
+            lp_retry = 0;
+            lp_bad = 0;
             reg_alloc_run = 0;
             next_pc_p = 0;
             taken_pc_p = 0;
@@ -3969,6 +4105,13 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
             comp_pc_p = (uae_u8*)pc_hist[0].location;
             init_comp();
             was_comp = 1;
+
+            if (lp_n) {                 /* pass 1: the loop head */
+                for (int k = 0; k < lp_n; k++)
+                    lp_bind(lp_v[k], lp_h[k]);
+                lp_head = live;
+                lp_head_target = get_target();
+            }
 
             for (i = 0; i < blocklen && get_target() < MAX_COMPILE_PTR; i++) {
                 may_raise_exception = false;
@@ -4009,6 +4152,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
 
 
                 if (failure) {
+                    lp_bad = 1;
                     if (was_comp) {
                         flush(1);
                         was_comp = 0;
@@ -4033,6 +4177,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                         compemu_raw_maybe_do_nothing(scaled_cycles(totcycles));
                     }
                 } else if (may_raise_exception) {
+                    lp_bad = 1;
 #if defined(USE_DATA_BUFFER)
                     data_check_end(8, 64);
 #endif
@@ -4040,6 +4185,37 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                     may_raise_exception = false;
                 }
             }
+
+            /* pass 0 of a self-loop: note where the body leaves D0-A7,
+             * rewind, and compile again with them preloaded */
+            if (lp_pass == 0 && pistorm_jit_loop() && optlev > 1 && !lp_bad &&
+                i == blocklen && was_comp && next_pc_p &&
+                taken_pc_p == current_block_pc_p && taken_pc_p < next_pc_p &&
+                branch_cc < NATIVE_CC_AL) {
+                uae_u32 used = 0;
+                lp_n = 0;
+                for (int v = 0; v < 16; v++) {
+                    if (!isinreg(v))
+                        continue;
+                    int h = live.state[v].realreg;
+                    if (h == REG_PAR1 || h == REG_PAR2 || (used & (1u << h)))
+                        continue;
+                    used |= 1u << h;
+                    lp_v[lp_n] = v;
+                    lp_h[lp_n] = h;
+                    lp_n++;
+                }
+                lp_pass = 1;
+                if (lp_n) {
+                    set_target(lp_t0);
+#if defined(USE_DATA_BUFFER)
+                    data_writepos = lp_dw;
+                    data_endpos = lp_de;
+#endif
+                    lp_retry = 1;
+                }
+            }
+          } while (lp_retry);
             if (next_pc_p && taken_pc_p &&
                 was_comp && taken_pc_p == current_block_pc_p)
             {
@@ -4070,7 +4246,60 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
             }
             log_flush();
 
-            if (next_pc_p) { /* A branch was registered */
+            if (next_pc_p && lp_n && lp_head_target && !lp_bad &&
+                taken_pc_p == current_block_pc_p && taken_pc_p < next_pc_p &&
+                branch_cc < NATIVE_CC_AL) {
+                /* PiStorm loop retention: fall through = taken = loop */
+                uae_u32* lp_branchadd;
+                uae_u32* tba;
+                blockinfo* tbi;
+
+#if defined(USE_DATA_BUFFER)
+                data_check_end(8, 512);
+#endif
+                flush_flags();
+                bigstate lp_saved = live;
+                compemu_raw_jcc_l_oponly(branch_cc ^ 1);   // not taken -> exit path
+                lp_branchadd = (uae_u32*)get_target() - 1;
+
+                /* loop path */
+                lp_fixup(lp_n, lp_v, lp_h);
+                live = lp_head;
+                {
+                    int cyc = scaled_cycles(totcycles);
+                    LDR_wXi(REG_WORK1, R_CDPTR, 0);
+                    if (cyc >= 0 && cyc <= 0xfff) {
+                        SUB_wwi(REG_WORK1, REG_WORK1, cyc);
+                    } else {
+                        LOAD_U32(REG_WORK2, cyc);
+                        SUB_www(REG_WORK1, REG_WORK1, REG_WORK2);
+                    }
+                    STR_wXi(REG_WORK1, R_CDPTR, 0);
+                    uae_u32* lp_exit = (uae_u32*)get_target();
+                    TBNZ_wii(REG_WORK1, 31, 0);
+                    uae_u32* lp_back = (uae_u32*)get_target();
+                    B_i(0);
+                    write_jmp_target(lp_back, (uintptr)lp_head_target);
+                    /* countdown expired: leave exactly like endblock_pc_isconst */
+                    write_jmp_target(lp_exit, (uintptr)get_target());
+                    for (int k = 0; k < lp_n; k++)
+                        compemu_raw_mov_l_mr((uintptr)live.state[lp_v[k]].mem, lp_h[k]);
+                    compemu_raw_set_pc_i((uintptr)current_block_pc_p);
+                    uae_u32* lp_pop = (uae_u32*)get_target();
+                    B_i(0);
+                    write_jmp_target(lp_pop, (uintptr)popall_do_nothing);
+                }
+
+                /* exit path: the original not-taken code */
+                live = lp_saved;
+                write_jmp_target(lp_branchadd, (uintptr)get_target());
+                flush(1);
+                tbi = get_blockinfo_addr_new((void*)next_pc_p);
+                match_states(tbi);
+                tba = compemu_raw_endblock_pc_isconst(scaled_cycles(totcycles), next_pc_p);
+                write_jmp_target(tba, get_handler(next_pc_p));
+                create_jmpdep(bi, 0, tba, next_pc_p);
+            } else if (next_pc_p) { /* A branch was registered */
                 uintptr t1 = next_pc_p;
                 uintptr t2 = taken_pc_p;
                 int cc = branch_cc; // this is native (ARM) condition code

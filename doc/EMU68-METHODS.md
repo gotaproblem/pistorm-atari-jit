@@ -142,3 +142,30 @@ from 1637 to 1861 came with only the NZCV-store change (three instructions
 per flags save), which is more than the profile predicts for it; until
 the run-to-run spread is known, treat single-run differences under ~5% as
 noise.
+
+(1637/1560 were measured with perf sampling CPU 2 at 4 kHz during the run;
+1861/1818 without. Only compare numbers taken the same way.)
+
+## Step 2 - registers stay put: PISTORM_JIT_GUARD=4 and PISTORM_JIT_LOOP=1
+
+**Mode 4 (memory access that never moves a register).** Modes 2/3 force
+the address into x0 and the result into x0 (`readreg_specific(REG_PAR1)`,
+`free_nreg(REG_RESULT)`), so each access evicts whatever lived in x0 and
+moves the address register out of its own host register; in a loop the
+pointer registers bounce through `regs` on every access. Mode 4
+(`jnf_MEM_{READ,WRITE}_E68_*`, `jnf_MEM_GETADR_E68`) reads the address
+where it is, writes the result wherever the allocator puts it, and talks
+to C only through x2/x3 (`pistorm_grd_slow2_*`, `pistorm_grd_wslow2_*`:
+every other register, x0/x1 included, comes back intact).
+
+**Loop retention (Emu68's in-unit loops, method 3).** For a block whose
+conditional branch goes back to its own start, `compile_block` compiles
+the body twice: pass 0 is a trial that records which of D0-A7 the body
+leaves in host registers at the back-edge (excluding x0/x1); the code is
+discarded (target and data buffer rewound) and pass 1 loads exactly those
+into those registers at a loop head after the block entry. The back-edge
+stores everything else, moves the chosen registers back to their head
+registers if the body moved them, counts down, and branches to the loop
+head instead of the block start. Countdown expiry stores them and leaves
+like `endblock_pc_isconst`; the loop exit is the original code. Skipped
+for blocks with interpreted instructions or `may_raise_exception`.

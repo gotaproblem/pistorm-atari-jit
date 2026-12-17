@@ -9066,6 +9066,154 @@ MIDFUNC(2,jnf_MEM_GETADR_GUARDED_NS,(W4 d, RR4 adr))
 MENDFUNC(2,jnf_MEM_GETADR_GUARDED_NS,(W4 d, RR4 adr))
 
 /*************************************************************************
+ * PiStorm: PISTORM_JIT_GUARD=4 - Emu68-style memory access, registers
+ * never move.
+ *
+ * Modes 2/3 force the address into x0 (readreg_specific REG_PAR1) and the
+ * result into x0, so every access evicts whatever guest register lived in
+ * x0 and drags the address register out of its own host register - in a
+ * loop the pointer registers bounce through regs on every access. Here
+ * the address is read where it already is, the result is written wherever
+ * the allocator puts it, and the slow path talks to C through x2/x3 only
+ * (pistorm_grd_slow2_* / pistorm_grd_wslow2_*: every other register,
+ * x0 and x1 included, comes back intact).
+ *************************************************************************/
+extern "C" void pistorm_grd_slow2_l(void);
+extern "C" void pistorm_grd_slow2_w(void);
+extern "C" void pistorm_grd_slow2_b(void);
+extern "C" void pistorm_grd_slow2_x(void);
+extern "C" void pistorm_grd_wslow2_l(void);
+extern "C" void pistorm_grd_wslow2_w(void);
+extern "C" void pistorm_grd_wslow2_b(void);
+
+static void e68_read(int d, int adr, int size)
+{
+	clobber_flags();
+	ns_evict_fp_scratch();
+
+	int a = readreg(adr);
+	MOV_ww(REG_WORK3, a);                  // address, stable in WORK3
+	unlock2(a);
+	int dr = writereg(d);                  // anywhere; may be a's nreg when d == adr
+
+	struct pgrd g;
+	grd_begin(&g, REG_WORK3, 0);
+
+	switch (size) {
+	case 1:
+		LDRB_wXx(dr, REG_WORK3, R_MEMSTART);
+		break;
+	case 2:
+		LDRH_wXx(REG_WORK1, REG_WORK3, R_MEMSTART);
+		REV16_ww(dr, REG_WORK1);
+		break;
+	default:
+		LDR_wXx(REG_WORK1, REG_WORK3, R_MEMSTART);
+		REV_ww(dr, REG_WORK1);
+		break;
+	}
+	uae_u32 *b_done = (uae_u32 *)get_target();
+	B_i(0);
+
+	grd_slow_label(&g);
+	ns_writeback_dirty_except(d);          // d's old value stays in memory
+	MOV_ww(REG_WORK1, REG_WORK3);          // x2 = adr
+	switch (size) {
+	case 1:  compemu_raw_call((uintptr)&pistorm_grd_slow2_b); break;
+	case 2:  compemu_raw_call((uintptr)&pistorm_grd_slow2_w); break;
+	default: compemu_raw_call((uintptr)&pistorm_grd_slow2_l); break;
+	}
+	MOV_ww(dr, REG_WORK1);                 // x2 = value
+
+	write_jmp_target(b_done, (uintptr)get_target());
+	unlock2(dr);
+}
+
+MIDFUNC(2,jnf_MEM_READ_E68_b,(W4 d, RR4 adr)) { e68_read(d, adr, 1); }
+MENDFUNC(2,jnf_MEM_READ_E68_b,(W4 d, RR4 adr))
+MIDFUNC(2,jnf_MEM_READ_E68_w,(W4 d, RR4 adr)) { e68_read(d, adr, 2); }
+MENDFUNC(2,jnf_MEM_READ_E68_w,(W4 d, RR4 adr))
+MIDFUNC(2,jnf_MEM_READ_E68_l,(W4 d, RR4 adr)) { e68_read(d, adr, 4); }
+MENDFUNC(2,jnf_MEM_READ_E68_l,(W4 d, RR4 adr))
+
+static void e68_write(int adr, int source, int size)
+{
+	clobber_flags();
+	ns_evict_fp_scratch();
+
+	int a = readreg(adr);
+	int sr = readreg(source);              // same nreg as a when source == adr
+
+	struct pgrd g;
+	grd_begin(&g, a, 1);
+
+	switch (size) {
+	case 1:
+		STRB_wXx(sr, a, R_MEMSTART);
+		break;
+	case 2:
+		REV16_ww(REG_WORK1, sr);
+		STRH_wXx(REG_WORK1, a, R_MEMSTART);
+		break;
+	default:
+		REV_ww(REG_WORK1, sr);
+		STR_wXx(REG_WORK1, a, R_MEMSTART);
+		break;
+	}
+	uae_u32 *b_done = (uae_u32 *)get_target();
+	B_i(0);
+
+	grd_slow_label(&g);
+	ns_writeback_dirty();
+	MOV_ww(REG_WORK1, a);                  // x2 = adr
+	MOV_ww(REG_WORK2, sr);                 // x3 = value
+	switch (size) {
+	case 1:  compemu_raw_call((uintptr)&pistorm_grd_wslow2_b); break;
+	case 2:  compemu_raw_call((uintptr)&pistorm_grd_wslow2_w); break;
+	default: compemu_raw_call((uintptr)&pistorm_grd_wslow2_l); break;
+	}
+
+	write_jmp_target(b_done, (uintptr)get_target());
+	unlock2(sr);
+	unlock2(a);
+}
+
+MIDFUNC(2,jnf_MEM_WRITE_E68_b,(RR4 adr, RR4 source)) { e68_write(adr, source, 1); }
+MENDFUNC(2,jnf_MEM_WRITE_E68_b,(RR4 adr, RR4 source))
+MIDFUNC(2,jnf_MEM_WRITE_E68_w,(RR4 adr, RR4 source)) { e68_write(adr, source, 2); }
+MENDFUNC(2,jnf_MEM_WRITE_E68_w,(RR4 adr, RR4 source))
+MIDFUNC(2,jnf_MEM_WRITE_E68_l,(RR4 adr, RR4 source)) { e68_write(adr, source, 4); }
+MENDFUNC(2,jnf_MEM_WRITE_E68_l,(RR4 adr, RR4 source))
+
+MIDFUNC(2,jnf_MEM_GETADR_E68,(W4 d, RR4 adr))
+{
+	clobber_flags();
+	ns_evict_fp_scratch();
+
+	int a = readreg(adr);
+	MOV_ww(REG_WORK3, a);
+	unlock2(a);
+	int dr = writereg(d);
+
+	struct pgrd g;
+	grd_begin(&g, REG_WORK3, 1);
+
+	ADD_xxwEX(dr, R_MEMSTART, REG_WORK3, EX_UXTW);   // 64-bit host pointer
+	uae_u32 *b_done = (uae_u32 *)get_target();
+	B_i(0);
+
+	grd_slow_label(&g);
+	ns_writeback_dirty_except(d);
+	MOV_ww(REG_WORK1, REG_WORK3);
+	compemu_raw_call((uintptr)&pistorm_grd_slow2_x);  // x2 = xlateaddr(x2)
+	MOV_xx(dr, REG_WORK1);
+
+	write_jmp_target(b_done, (uintptr)get_target());
+	unlock2(dr);
+}
+MENDFUNC(2,jnf_MEM_GETADR_E68,(W4 d, RR4 adr))
+
+/*************************************************************************
  * PiStorm addition: BFEXTU, register (Dn) source, immediate offset/width.
  *
  * GCC emits BFEXTU for C struct bitfield reads; under DOSBox it was the

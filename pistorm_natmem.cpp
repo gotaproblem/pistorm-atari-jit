@@ -6292,12 +6292,82 @@ extern "C" uae_u8 *pistorm_grd_dispatch_x(uae_u32 adr) { return mem_banks[bankin
     "  add  sp, sp, #160\n"                     \
     "  ret\n"
 
+/* PISTORM_JIT_GUARD=4: the JIT passes the address in x2 (and a store's
+ * value in x3) and gets a load's result back in x2; every other register,
+ * x0 and x1 included, is preserved - guest registers never have to leave
+ * their host registers for a slow access. */
+#define PISTORM_GRD_RTRAMP2(name, target)       \
+    ".global " name "\n"                        \
+    name ":\n"                                  \
+    "  sub  sp, sp, #160\n"                     \
+    "  stp  x0,  x1,  [sp, #0]\n"               \
+    "  stp  x3,  x4,  [sp, #16]\n"              \
+    "  stp  x5,  x6,  [sp, #32]\n"              \
+    "  stp  x7,  x8,  [sp, #48]\n"              \
+    "  stp  x9,  x10, [sp, #64]\n"              \
+    "  stp  x11, x12, [sp, #80]\n"              \
+    "  stp  x13, x14, [sp, #96]\n"              \
+    "  stp  x15, x16, [sp, #112]\n"             \
+    "  stp  x17, x18, [sp, #128]\n"             \
+    "  str  x30,      [sp, #144]\n"             \
+    "  mov  w0, w2\n"                           \
+    "  bl   " target "\n"                       \
+    "  mov  x2, x0\n"                           \
+    "  ldp  x0,  x1,  [sp, #0]\n"               \
+    "  ldp  x3,  x4,  [sp, #16]\n"              \
+    "  ldp  x5,  x6,  [sp, #32]\n"              \
+    "  ldp  x7,  x8,  [sp, #48]\n"              \
+    "  ldp  x9,  x10, [sp, #64]\n"              \
+    "  ldp  x11, x12, [sp, #80]\n"              \
+    "  ldp  x13, x14, [sp, #96]\n"              \
+    "  ldp  x15, x16, [sp, #112]\n"             \
+    "  ldp  x17, x18, [sp, #128]\n"             \
+    "  ldr  x30,      [sp, #144]\n"             \
+    "  add  sp, sp, #160\n"                     \
+    "  ret\n"
+#define PISTORM_GRD_WTRAMP2(name, target)       \
+    ".global " name "\n"                        \
+    name ":\n"                                  \
+    "  sub  sp, sp, #160\n"                     \
+    "  stp  x0,  x1,  [sp, #0]\n"               \
+    "  stp  x2,  x3,  [sp, #16]\n"              \
+    "  stp  x4,  x5,  [sp, #32]\n"              \
+    "  stp  x6,  x7,  [sp, #48]\n"              \
+    "  stp  x8,  x9,  [sp, #64]\n"              \
+    "  stp  x10, x11, [sp, #80]\n"              \
+    "  stp  x12, x13, [sp, #96]\n"              \
+    "  stp  x14, x15, [sp, #112]\n"             \
+    "  stp  x16, x17, [sp, #128]\n"             \
+    "  stp  x18, x30, [sp, #144]\n"             \
+    "  mov  w0, w2\n"                           \
+    "  mov  w1, w3\n"                           \
+    "  bl   " target "\n"                       \
+    "  ldp  x0,  x1,  [sp, #0]\n"               \
+    "  ldp  x2,  x3,  [sp, #16]\n"              \
+    "  ldp  x4,  x5,  [sp, #32]\n"              \
+    "  ldp  x6,  x7,  [sp, #48]\n"              \
+    "  ldp  x8,  x9,  [sp, #64]\n"              \
+    "  ldp  x10, x11, [sp, #80]\n"              \
+    "  ldp  x12, x13, [sp, #96]\n"              \
+    "  ldp  x14, x15, [sp, #112]\n"             \
+    "  ldp  x16, x17, [sp, #128]\n"             \
+    "  ldp  x18, x30, [sp, #144]\n"             \
+    "  add  sp, sp, #160\n"                     \
+    "  ret\n"
+
 __asm__(
 ".text\n"
 ".p2align 2\n"
 PISTORM_GRD_WTRAMP("pistorm_grd_wslow_l", "pistorm_grd_wdispatch_l")
 PISTORM_GRD_WTRAMP("pistorm_grd_wslow_w", "pistorm_grd_wdispatch_w")
 PISTORM_GRD_WTRAMP("pistorm_grd_wslow_b", "pistorm_grd_wdispatch_b")
+PISTORM_GRD_RTRAMP2("pistorm_grd_slow2_l", "pistorm_grd_dispatch_l")
+PISTORM_GRD_RTRAMP2("pistorm_grd_slow2_w", "pistorm_grd_dispatch_w")
+PISTORM_GRD_RTRAMP2("pistorm_grd_slow2_b", "pistorm_grd_dispatch_b")
+PISTORM_GRD_RTRAMP2("pistorm_grd_slow2_x", "pistorm_grd_dispatch_x")
+PISTORM_GRD_WTRAMP2("pistorm_grd_wslow2_l", "pistorm_grd_wdispatch_l")
+PISTORM_GRD_WTRAMP2("pistorm_grd_wslow2_w", "pistorm_grd_wdispatch_w")
+PISTORM_GRD_WTRAMP2("pistorm_grd_wslow2_b", "pistorm_grd_wdispatch_b")
 ".global pistorm_grd_slow_x\n"
 "pistorm_grd_slow_x:\n"
 "  sub  sp, sp, #160\n"
