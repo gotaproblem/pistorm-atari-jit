@@ -212,3 +212,19 @@ a mid-block Bcc. Backward branches still end blocks. An interpreted Bcc
 Measured (no perf, both validated): GUARD=4 LOOP=1 **1980**;
 + XBRANCH=1 **2051** (+3.6%). Against the clean `main` baseline 1467:
 **+39.8%**.
+
+## Defaults (from 17 Dec, for merge testing)
+
+| Switch | Default | Off / old behaviour |
+|---|---|---|
+| `PISTORM_JIT_GUARD` | **4** (registers never moved by memory access) | `=1` (the old default: spill around every access) |
+| `PISTORM_JIT_XBRANCH` | **1** (blocks run through forward Bcc) | `=0` |
+| `PISTORM_JIT_LOOP` | 0 | `=1` (loop register retention, ~1%) |
+| `PISTORM_JIT_TTRANGE` | 0 | `=1` (TT range check, measured slower) |
+
+The table guard (`jit_grd_tab`, x26), `&countdown` in x25 and the NZCV
+store via x28 are unconditional. `PISTORM_JIT_GUARD=1 PISTORM_JIT_XBRANCH=0`
+gives back the old code generation apart from those three.
+
+All of this only applies with the JIT on (68020+, `jit_power` > 0). The
+games setup and the regression suite run JIT off.

@@ -2716,7 +2716,7 @@ static int pistorm_jit_guard_mode(void)
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("PISTORM_JIT_GUARD");
-        if (!e)              v = 1;   // default: proven spill variant
+        if (!e)              v = 4;   // default: Emu68-style (CoreMark +34%, 17 Dec 2026)
         else if (e[0] == '0') v = 0;
         else if (e[0] == '2') v = 2;
         else if (e[0] == '3') v = 3;
@@ -3859,7 +3859,7 @@ int pistorm_jit_xbranch(void)
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("PISTORM_JIT_XBRANCH");
-        v = (e && e[0] == '1') ? 1 : 0;
+        v = (e && e[0] == '0') ? 0 : 1;      /* default on */
         write_log("[JIT] blocks through forward Bcc = %d (env PISTORM_JIT_XBRANCH=%s)\n",
                   v, e ? e : "(unset)");
     }
