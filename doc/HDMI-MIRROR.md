@@ -69,7 +69,12 @@ mirror, which copied the screen once per VBL, is still available as
   into it during its own frame shows a frame late, and a program drawing
   faster than the VBL into the screen on show does not tear on HDMI.
 - The STE is modelled as an STF plus line width, fine scroll and counter
-  writes. The GST MCU's preload differences (left border +20 on the STE)
+  writes. A counter write after the frame's reload (line 310 at 50 Hz, 260 at
+  60 Hz) and before the frame starts - in a VBL handler - sets where the
+  next frame is fetched from, as on an STE (BTOS clears `$FF8207`/`09`
+  there); one before the reload is overwritten by it. A counter write
+  changes only the bytes written: `$FF8207`/`09` alone keep the counter's
+  own high byte. The GST MCU's preload differences (left border +20 on the STE)
   are not modelled.
 - 71 Hz mono is drawn as 640x400 with no beam model.
 
@@ -96,6 +101,7 @@ Environment (tuning and diagnosis):
 | `PISTORM_SHM_PALDX` | 28 | palette-to-pixel delay, cycles |
 | `PISTORM_SHM_CALK` | 0 | counter read latency, cycles |
 | `PISTORM_SHM_VBLOFS` | -86 | frame origin minus VBL, cycles (uncalibrated only; -86 measured on a Pi 4) |
+| `PISTORM_SHM_GUEST_TIME=0` | on | STE shifter on an ST board only: log video writes as they reach the ST's bus, not at the 68000's time (see below) |
 
 ### Reading the `[SHM]` line
 
@@ -115,7 +121,14 @@ Environment (tuning and diagnosis):
 - `lapped`: the 4 MB log was overrun before the frame was rebuilt (the
   frame is then drawn without the undo).
 - `lines/f`: border tricks the GLUE model saw, per frame.
-- `top_off` / `bot_off`: frames with the top / bottom border removed.
+- `top_off` / `bot_off`: frames with the top / bottom border removed.- `video writes at the guest's time: n, on the bus X ns late on average`
+  (STE shifter on an ST board): writes made inside an interrupt handler
+  reach the bus late - about 1 us per access - and the mirror logs them at
+  the 68000's own time instead, at most 16 us earlier. An ST board cannot
+  show an STE screen, so HDMI follows the time an STE would have got the
+  write. BTOS (Back2Future): its Timer B handler's 50 Hz write reached the
+  bus at cycle 48-112 of line 263 (a real STE: 0-24), which an STE takes
+  as left+2 - the reflection came out in the wrong colours.
 
 ## Host test
 

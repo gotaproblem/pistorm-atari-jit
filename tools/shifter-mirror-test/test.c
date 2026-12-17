@@ -552,6 +552,151 @@ int main(void)
         expect("wrong buffer once settled (frames 200-399)", (uint32_t)wrong_late, 0);
     }
 
+    /* STE COUNTER WRITTEN IN THE VBL (BTOS, 16 Dec 2026). The base stays
+     * BASE ($078000, stripes); after the reload at line 310 the program
+     * writes the counter itself - $FF8205 = $07, $FF8207 = $FF8209 = 0 -
+     * so the Shifter fetches the next frame from $070000 (colour 0). On
+     * other frames it does not, and the next frame is BASE. A counter write
+     * BEFORE the reload is overwritten by it: the next frame is BASE too. */
+    if (ste) {
+        memset(mem + 0x070000u, 0, 32000);
+        at(frame_k, 0, 0);
+        io8(0xFF820F, 0);
+        io8(0xFF8201, (uint8_t)(BASE >> 16));
+        io8(0xFF8203, (uint8_t)(BASE >> 8));
+        int wrong[3] = { 0, 0, 0 }, n[3] = { 0, 0, 0 };
+        int prev_kind = 1;                     /* what decided the frame being drawn */
+        for (int i = 0; i < 120; i++, frame_k++) {
+            const int k = frame_k;
+            real_base = prev_kind == 0 ? 0x070000u : BASE;
+            at(k, 0, VBL_OFS_CYC + 200);
+            shm_cpu_vbl_taken();
+            at(k, 140, 200);                   /* the counter read mid-display, as above */
+            shm_cal_poll();
+            const int kind = i % 3;            /* 0 after the reload, 1 none, 2 before it */
+            if (kind == 0) {
+                at(k, 312, 100);
+                io8(0xFF8205, 0x07); io8(0xFF8207, 0x00); io8(0xFF8209, 0x00);
+            } else if (kind == 2) {
+                at(k, 300, 100);
+                io8(0xFF8205, 0x07); io8(0xFF8207, 0x00); io8(0xFF8209, 0x00);
+            }
+            fake_t = (uint64_t)(origin(k + 1) + VBL_OFS_CYC * NS_PER_CYC + 5000.0);
+            shm_vbl_sighting();
+            fake_t += 300000u;
+            const int decided_by = prev_kind;
+            prev_kind = kind;
+            if (shm_render(out, 1024, &w, &h, &sw, &sh) != 1 || i < 6)
+                continue;
+            const int bright = (dpx(0, 5) & 0x808080u) != 0;
+            /* the frame rendered is the one the previous frame's writes decided */
+            const int want_dark = decided_by == 0;
+            n[decided_by]++;
+            if (bright == want_dark)
+                wrong[decided_by]++;
+        }
+        printf("STE counter written in the VBL: wrong in %d of %d frames after one, "
+               "%d of %d after none, %d of %d after one before the reload\n",
+               wrong[0], n[0], wrong[1], n[1], wrong[2], n[2]);
+        expect("STE counter write after the reload shows its address", (uint32_t)wrong[0], 0);
+        expect("no counter write shows the base", (uint32_t)wrong[1], 0);
+        expect("a counter write before the reload is overwritten", (uint32_t)wrong[2], 0);
+    }
+
+    /* STE COUNTER LOW BYTES ONLY, IN THE VBLANK (BTOS's own pattern, 16 Dec
+     * 2026): at line 10 of a frame the program writes $FF8207 = $FF8209 =
+     * 0 and never $FF8205. The counter's high byte is its own - the base's,
+     * $07 - so THIS frame is fetched from $070000 (colour 0). Frames with no
+     * write are BASE. Before the fix the mirror took $FF8205 as last written
+     * (here $05 from an earlier write: stripes) and fetched from the wrong
+     * bank. */
+    if (ste) {
+        at(frame_k, 0, 0);
+        memcpy(mem + 0x050000u, mem + BASE, 32000); /* stripes in another bank */
+        io8(0xFF8205, 0x05);                   /* a stale high byte in the register */
+        io8(0xFF820F, 0);
+        io8(0xFF8201, (uint8_t)(BASE >> 16));
+        io8(0xFF8203, (uint8_t)(BASE >> 8));
+        int wrong[2] = { 0, 0 }, n[2] = { 0, 0 };
+        for (int i = 0; i < 80; i++, frame_k++) {
+            const int k = frame_k;
+            const int lowonly = i & 1;
+            real_base = lowonly ? 0x070000u : BASE;
+            at(k, 0, VBL_OFS_CYC + 200);
+            shm_cpu_vbl_taken();
+            if (lowonly) {
+                at(k, 10, 100);
+                io8(0xFF8207, 0x00); io8(0xFF8209, 0x00);
+            }
+            at(k, 140, 200);
+            shm_cal_poll();
+            fake_t = (uint64_t)(origin(k + 1) + VBL_OFS_CYC * NS_PER_CYC + 5000.0);
+            shm_vbl_sighting();
+            fake_t += 300000u;
+            if (shm_render(out, 1024, &w, &h, &sw, &sh) != 1 || i < 6)
+                continue;
+            const int bright = (dpx(0, 5) & 0x808080u) != 0;
+            n[lowonly]++;
+            if (bright == lowonly)              /* dark wanted when lowonly */
+                wrong[lowonly]++;
+        }
+        printf("STE counter low bytes written in the vblank: wrong in %d of %d frames "
+               "with the write, %d of %d without\n", wrong[1], n[1], wrong[0], n[0]);
+        expect("$FF8207/09 alone keep the counter's own high byte", (uint32_t)wrong[1], 0);
+        expect("no write shows the base", (uint32_t)wrong[0], 0);
+    }
+
+    /* STE COUNTER SPLIT ACROSS A LINE START (BTOS's reflection when its
+     * Timer B handler runs late, 16 Dec 2026): $FF8207 in the right
+     * border of line 199, $FF8209 at cycle 10 of line 200 - before line
+     * 200's fetch starts (56). Both bytes are line 200's address: here
+     * $070000 (its first line colour 0). The mirror took the $FF8209 write as line 201's,
+     * fetched line 200 from the counter with only $FF8207 replaced - a
+     * line early - and every line after it 128 bytes out. A write at
+     * cycle 100, once line 200's fetch has begun, is line 201's. */
+    if (ste) {
+        at(frame_k, 0, 0);
+        memset(mem + 0x070000u, 0, 32000);            /* colour 1 everywhere ... */
+        for (uint32_t a = 0x070000u + 160u; a < 0x070000u + 32000u; a += 8)
+            mem[a] = mem[a + 1] = 0xFF;                /* ... but its first line, colour 0 */
+        io8(0xFF820F, 0);
+        io8(0xFF8201, (uint8_t)(BASE >> 16));
+        io8(0xFF8203, (uint8_t)(BASE >> 8));
+        int wrong[2] = { 0, 0 }, n = 0;
+        for (int i = 0; i < 60; i++, frame_k++) {
+            const int k = frame_k;
+            const int late = i & 1;             /* 0: at cycle 10, 1: at cycle 100 */
+            real_base = BASE;
+            at(k, 0, VBL_OFS_CYC + 200);
+            shm_cpu_vbl_taken();
+            at(k, 140, 200);
+            shm_cal_poll();
+            at(k, 199, 450);
+            io8(0xFF8207, 0x00);
+            at(k, 200, late ? 100 : 10);
+            io8(0xFF8209, 0x00);
+            fake_t = (uint64_t)(origin(k + 1) + VBL_OFS_CYC * NS_PER_CYC + 5000.0);
+            shm_vbl_sighting();
+            fake_t += 300000u;
+            if (shm_render(out, 1024, &w, &h, &sw, &sh) != 1 || i < 6)
+                continue;
+            /* line 200 is display row 137 */
+            const int dark199 = (dpx(136, 5) & 0x808080u) == 0;
+            const int dark200 = (dpx(137, 5) & 0x808080u) == 0;
+            const int dark201 = (dpx(138, 5) & 0x808080u) == 0;
+            n++;
+            /* before the fetch: 200 from $070000 (dark), 201 from $0700A0;
+             * during it: the counter was $0700A0 when 200's fetch began */
+            (void)dark199;                      /* BASE's stripes */
+            if (dark200 == late || dark201)
+                wrong[late]++;
+        }
+        printf("STE counter split across a line start: wrong in %d of %d frames "
+               "(second byte before the fetch), %d (after)\n", wrong[0], n / 2, wrong[1]);
+        expect("counter bytes written before the fetch are this line's", (uint32_t)wrong[0], 0);
+        expect("a counter byte written during the fetch is the next line's", (uint32_t)wrong[1], 0);
+    }
+
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
