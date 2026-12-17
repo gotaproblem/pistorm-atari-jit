@@ -2558,15 +2558,17 @@ static int g_have_cpu_tid, g_have_ipl_tid;
  * state machine, pulsed RESET and redrew the Shifter. On 17 Dec that left a
  * write stuck ("[PS] write cycle STUCK") and the process never exited
  * after SIGINT - every regression boot since 4242dba (3 Dec) hung at its
- * end. Here: ask m68k_go to quit, break the CPU out of its loop (the same
- * request ipl_task uses), and wait for both threads to end, at most
- * 500 ms each, then carry on whatever happened. */
-static void stop_bus_threads(void)
+ * end. Here: ask m68k_go to quit (jit_request_cpu_quit: UAE_QUIT plus
+ * SPCFLAG_MODE_CHANGE - BRK alone does not end the run loop), and wait
+ * for both threads to end, at most 500 ms each. */
+extern "C" void jit_request_cpu_quit(void);   /* jit_glue.cpp */
+
+/* Returns 1 when the CPU thread has stopped (or there is none). */
+static int stop_bus_threads(void)
 {
-  quit_program = 1;                     /* UAE_QUIT (include/uae.h) */
+  int cpu_stopped = 1;
   cpu_emulation_running = 0;
-  __atomic_thread_fence(__ATOMIC_SEQ_CST);
-  jit_request_cpu_exit();
+  jit_request_cpu_quit();               /* quit_program = UAE_QUIT + MODE_CHANGE */
 
   struct { int have; pthread_t tid; const char *name; } t[2] = {
     { g_have_cpu_tid, g_cpu_tid, "CPU" },
@@ -2580,10 +2582,14 @@ static void stop_bus_threads(void)
     ts.tv_nsec += 500000000L;
     if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
     int e = pthread_timedjoin_np(t[k].tid, NULL, &ts);
-    if (e)
-      fprintf(stderr, "[MAIN] %s thread did not stop within 500 ms (%s) - "
-                      "going on with the stop anyway\n", t[k].name, strerror(e));
+    if (e) {
+      fprintf(stderr, "[MAIN] %s thread did not stop within 500 ms (%s)\n",
+              t[k].name, strerror(e));
+      if (k == 0)
+        cpu_stopped = 0;
+    }
   }
+  return cpu_stopped;
 }
 
 void sigint_handler(int sig_num)
@@ -2596,8 +2602,13 @@ void sigint_handler(int sig_num)
     return;
   }
   orderly_teardown();
-  stop_bus_threads();
-  ss_goodbye(GOODBYE_STOP1, GOODBYE_STOP2);   /* Ctrl+C, systemctl stop */
+  /* Never draw on the bus under a CPU that is still running: that is what
+   * wedged it. Without the goodbye screen the ST just keeps its last
+   * picture - the process still ends. */
+  if (stop_bus_threads())
+    ss_goodbye(GOODBYE_STOP1, GOODBYE_STOP2);   /* Ctrl+C, systemctl stop */
+  else
+    fprintf(stderr, "[MAIN] goodbye screen skipped: the CPU is still on the bus\n");
   _exit(0);
 }
 
