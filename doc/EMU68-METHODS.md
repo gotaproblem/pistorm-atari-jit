@@ -208,3 +208,7 @@ trace so far, and dispatch through `cache_tags[]` (the RTS/JMP path, valid
 whatever later happens to the target block). Flags stay fully live across
 a mid-block Bcc. Backward branches still end blocks. An interpreted Bcc
 (no comp handler) ends the block as before.
+
+Measured (no perf, both validated): GUARD=4 LOOP=1 **1980**;
++ XBRANCH=1 **2051** (+3.6%). Against the clean `main` baseline 1467:
+**+39.8%**.
