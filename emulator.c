@@ -2544,10 +2544,59 @@ void restore_tty(void)
 #define GOODBYE_HALT1 "The Pi is shutting down"
 #define GOODBYE_HALT2 "Switch the Atari off when the Pi's activity light stops"
 
+/* The threads that drive the ST's bus. Set in main(); used by the stop
+ * path below. */
+static pthread_t g_main_tid, g_cpu_tid, g_ipl_tid;
+static int g_have_cpu_tid, g_have_ipl_tid;
+
+/* Stop the CPU thread and ipl_task before anything else touches the bus.
+ *
+ * Clearing cpu_emulation_running is not enough on its own: the CPU thread
+ * only looks at it between jit_cpu_execute() calls, and jit_cpu_execute()
+ * runs m68k_go() until quit_program says UAE_QUIT - so the 68000 kept
+ * executing guest code, with real bus cycles, while ss_goodbye() reset the
+ * state machine, pulsed RESET and redrew the Shifter. On 17 Dec that left a
+ * write stuck ("[PS] write cycle STUCK") and the process never exited
+ * after SIGINT - every regression boot since 4242dba (3 Dec) hung at its
+ * end. Here: ask m68k_go to quit, break the CPU out of its loop (the same
+ * request ipl_task uses), and wait for both threads to end, at most
+ * 500 ms each, then carry on whatever happened. */
+static void stop_bus_threads(void)
+{
+  quit_program = 1;                     /* UAE_QUIT (include/uae.h) */
+  cpu_emulation_running = 0;
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  jit_request_cpu_exit();
+
+  struct { int have; pthread_t tid; const char *name; } t[2] = {
+    { g_have_cpu_tid, g_cpu_tid, "CPU" },
+    { g_have_ipl_tid, g_ipl_tid, "IPL" },
+  };
+  for (int k = 0; k < 2; k++) {
+    if (!t[k].have || pthread_equal(t[k].tid, pthread_self()))
+      continue;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 500000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+    int e = pthread_timedjoin_np(t[k].tid, NULL, &ts);
+    if (e)
+      fprintf(stderr, "[MAIN] %s thread did not stop within 500 ms (%s) - "
+                      "going on with the stop anyway\n", t[k].name, strerror(e));
+  }
+}
+
 void sigint_handler(int sig_num)
 {
-  (void) sig_num;
+  /* Do the stop on the main thread only. A signal can land on any thread
+   * that does not block it - including the CPU thread itself, in the
+   * middle of a bus cycle - so pass it on to main and return. */
+  if (!pthread_equal(pthread_self(), g_main_tid)) {
+    pthread_kill(g_main_tid, sig_num);
+    return;
+  }
   orderly_teardown();
+  stop_bus_threads();
   ss_goodbye(GOODBYE_STOP1, GOODBYE_STOP2);   /* Ctrl+C, systemctl stop */
   _exit(0);
 }
@@ -2871,6 +2920,7 @@ int main (int argc, char *argv[])
    * SIGPIPE is ignored rather than handled. Once the terminal has gone, a
    * write to the old stdout raises it, and the default action would kill the
    * process during the very shutdown this is trying to make orderly. */
+  g_main_tid = pthread_self();          /* sigint_handler runs the stop here */
   signal(SIGINT,  sigint_handler);
   signal(SIGHUP,  sigint_handler);
   signal(SIGTERM, sigint_handler);
@@ -3452,6 +3502,8 @@ int main (int argc, char *argv[])
 
   else
   {
+    g_cpu_tid = cpu_tid;
+    g_have_cpu_tid = 1;
     pthread_setname_np(cpu_tid, "pistorm: cpu");
     PS_INFO("[MAIN] CPU thread created successfully\n");
   }
@@ -3463,6 +3515,8 @@ int main (int argc, char *argv[])
 
   else
   {
+    g_ipl_tid = ipl_tid;
+    g_have_ipl_tid = 1;
     pthread_setname_np(ipl_tid, "pistorm: ipl");
     PS_INFO("[MAIN] IPL thread created successfully\n");
     /* Unconditional, so "is this the build with the fix in it?" is never
