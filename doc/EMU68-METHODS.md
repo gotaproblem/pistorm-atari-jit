@@ -175,3 +175,15 @@ GUARD=3 **1844** · GUARD=4 **1948** · GUARD=4 LOOP=1 **1973** ·
 GUARD=3 LOOP=1 **1856**. Mode 4 is worth ~+5.6%; loop retention adds
 ~1% on top of it and nothing without it - inside 1-2 % noise, so CoreMark's
 hot loops are not where the remaining cost is.
+
+**Clean baseline:** `main` (5a… rebuilt 17 Dec), no perf running: **1467**.
+Best so far, GUARD=4 LOOP=1, no perf: **1973 = +34.5%**.
+
+Profile of GUARD=4 LOOP=1 (1931 with perf running): translated code
+93.7% of CPU 2. The block-end countdown is now the largest item, ~29% of
+JIT samples, 14.6% on the single `ldr w2, [x25]` that reads `countdown`;
+the guard's `ldrb [x26]` is ~16%. A load of a hot 4-byte global costing
+that much points at its cache line being taken by another core (the IPL
+thread reads `pissoff` in `jit_request_cpu_exit`, and whatever shares its
+64-byte line); `jit-dump.sh` now samples L1D refills by instruction and
+lists the neighbours of `pissoff` to settle it before changing anything.
