@@ -260,6 +260,11 @@ static volatile int g_screendump_req = 0;
 static volatile int g_screenrecord_req = 0;
 static int g_screenrecord_active = 0;
 static uint64_t g_screenrecord_end_us = 0;
+static uint64_t g_screenrecord_start_us = 0;
+/* 'r' starts a recording and 'r' again stops it. This is only a cap so a
+ * forgotten one ends (4 h keeps the WAV inside its header's 4 GB limit);
+ * the recorder also stops by itself with 512 MB left on the card. */
+#define SCREENRECORD_MAX_SECS (4 * 60 * 60)
 static unsigned g_screenrecord_frame = 0;
 static char g_screenrecord_dir[512];
 /* non-static: also used by the A/V recorder (avrecord.c) for PNG mode */
@@ -875,11 +880,36 @@ static void et4000_start_screenrecord(int seconds)
     }
 
     g_screenrecord_frame = 0;
-    g_screenrecord_end_us = et4000_wall_us() + (uint64_t)seconds * 1000000u;
+    g_screenrecord_start_us = et4000_wall_us();
+    g_screenrecord_end_us = g_screenrecord_start_us + (uint64_t)seconds * 1000000u;
     g_screenrecord_active = 1;
     if (!et4000_record_png_mode())
         avrecord_arm(g_screenrecord_dir, seconds);
-    printf("[ET4K] Recording %d seconds -> %s\n", seconds, g_screenrecord_dir);
+    printf("[ET4K] Recording -> %s - press r again to stop (stops by itself after %d min)\n",
+           g_screenrecord_dir, seconds / 60);
+}
+
+/* 'r' while recording. Runs on the render thread, the same thread that
+ * feeds the recorder, so stopping here can't race a frame. */
+static void et4000_stop_screenrecord(void)
+{
+    if (!g_screenrecord_active)
+        return;
+    unsigned secs = (unsigned)((et4000_wall_us() - g_screenrecord_start_us) / 1000000u);
+    g_screenrecord_active = 0;
+    if (!et4000_record_png_mode())
+    {
+        avrecord_stop();
+        printf("[ET4K] Recording stopped after %u:%02u -> %s\n",
+               secs / 60, secs % 60, g_screenrecord_dir);
+    }
+    else
+    {
+        printf("[ET4K] Recording stopped after %u:%02u: %u frames -> %s\n",
+               secs / 60, secs % 60, g_screenrecord_frame, g_screenrecord_dir);
+        printf("[ET4K] Encode: ffmpeg -framerate 10 -i %s/frame_%%04d.png -pix_fmt yuv420p %s/capture.mp4\n",
+               g_screenrecord_dir, g_screenrecord_dir);
+    }
 }
 
 /* THE OVERLAYS ARE NOT IN THE FRAMEBUFFER. (PNG capture mode only: the live
@@ -3590,7 +3620,12 @@ void *render_frame(void *vptr)
                  * intended to be a full featured screen recording solution
                  */
                 else if (c == 'r' || c == 'R')
-                    g_screenrecord_req = 30; 
+                {
+                    if (g_screenrecord_active)
+                        et4000_stop_screenrecord();
+                    else if (!g_screenrecord_req)
+                        g_screenrecord_req = SCREENRECORD_MAX_SECS;
+                }
             }
 
             gettimeofday(&stop, NULL);

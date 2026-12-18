@@ -28,8 +28,9 @@
  *    self-stops when the requested duration elapses (so recording ends even
  *    if the display is idle and no more frames arrive).
  *
- * Env: PISTORM_REC_FPS (default 25), PISTORM_REC_VB (bits/s, default 4000000),
- *      PISTORM_REC_DEV (default /dev/video11).
+ * Env: PISTORM_REC_MODE (h264 default, mjpg, png), PISTORM_REC_FPS (default
+ *      25), PISTORM_REC_VB (bits/s, default 4000000), PISTORM_REC_DEV
+ *      (default /dev/video11).
  */
 
 #ifndef _GNU_SOURCE
@@ -49,6 +50,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -69,10 +71,12 @@ extern int dmasnd_out_channels(void);
 extern int write_png_rgb(const char *path, const uint32_t *pixels,
                          uint32_t w, uint32_t h, uint32_t stride_px);
 
-/* Capture mode: PISTORM_REC_MODE = mjpg (default) | png | h264.
- * ARM-only modes (mjpg/png, encoded on the nice-10 writer thread) are gentler
- * on the PiStorm bus timing than the VPU encoder, whose SDRAM DMA traffic
- * coincided with MFP vector glitches (exception 71) on heavy captures.
+/* Capture mode: PISTORM_REC_MODE = h264 (default) | mjpg | png.
+ * h264 is the standard since 18 Dec 2026: the VPU encodes, so the ARM cores
+ * stay free, and the file is several times smaller than MJPEG (a 30 minute
+ * benchmark fits easily). Its SDRAM DMA traffic once coincided with MFP
+ * vector glitches (exception 71) on heavy captures; the ARM-only modes
+ * (mjpg/png, encoded on the nice-10 writer thread) remain for that case.
  *  - mjpg: libjpeg-turbo (NEON), ~25fps at FHD, all frames appended to ONE
  *          capture.mjpg file, ~5x smaller than PNG. Visually lossless for
  *          screen content at the default quality (PISTORM_REC_Q, 85).
@@ -85,9 +89,9 @@ static int rec_mode(void)
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("PISTORM_REC_MODE");
-        if (e && strcasecmp(e, "h264") == 0)      v = REC_H264;
+        if (e && strcasecmp(e, "mjpg") == 0)      v = REC_MJPG;
         else if (e && strcasecmp(e, "png") == 0)  v = REC_PNG;
-        else                                      v = REC_MJPG;
+        else                                      v = REC_H264;
     }
     return v;
 }
@@ -101,6 +105,27 @@ static atomic_int  g_running = 0;
 static atomic_int  g_ok = 1;
 static char        g_dir[512];
 static int         g_secs = 10;
+
+/* A recording runs until it is stopped, so the card is the real limit:
+ * check the capture filesystem every 5 s and end the recording, cleanly,
+ * with 512 MB still free. */
+#define REC_MIN_FREE_BYTES (512ull << 20)
+static int disk_full(const struct timespec *now)
+{
+    static time_t last;
+    if (now->tv_sec - last < 5)
+        return 0;
+    last = now->tv_sec;
+    struct statvfs v;
+    if (statvfs(g_dir, &v) != 0)
+        return 0;
+    unsigned long long freeb = (unsigned long long)v.f_bavail * v.f_frsize;
+    if (freeb >= REC_MIN_FREE_BYTES)
+        return 0;
+    fprintf(stderr, "[AVREC] only %llu MB left on the card - recording stopped\n",
+            freeb >> 20);
+    return 1;
+}
 
 static int         g_w, g_h, g_fps;
 
@@ -614,6 +639,8 @@ static void *writer_thread(void *arg)
             if (pnow.tv_sec - start.tv_sec >= g_secs &&
                 (pnow.tv_sec - start.tv_sec > g_secs || pnow.tv_nsec >= start.tv_nsec))
                 break;
+            if (disk_full(&pnow))
+                break;
             continue;
         }
 
@@ -659,6 +686,8 @@ static void *writer_thread(void *arg)
         if (now.tv_sec - start.tv_sec >= g_secs &&
             (now.tv_sec - start.tv_sec > g_secs || now.tv_nsec >= start.tv_nsec))
             break;                                    /* duration reached */
+        if (disk_full(&now))
+            break;
     }
 
     /* final reap so the tail of the stream lands in the file */
@@ -998,5 +1027,7 @@ void avrecord_stop(void)
             }
         }
     }
-    fprintf(stderr, "[AVREC] done -> %s (capture.h264 + capture.wav)\n", g_dir);
+    fprintf(stderr, "[AVREC] done -> %s (%s + capture.wav) - make a video with: capmux.sh --latest\n",
+            g_dir, rec_mode() == REC_MJPG ? "capture.mjpg" :
+                   rec_mode() == REC_PNG  ? "frame_NNNN.png" : "capture.h264");
 }
