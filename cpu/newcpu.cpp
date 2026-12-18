@@ -9315,6 +9315,8 @@ void execute_normal(void)
 	}
 #endif
 
+	extern int pistorm_jit_xbranch(void);
+	extern int pistorm_xb_fwd_bcc(const uae_u8 *p);
 	struct regstruct *r = &regs;
 	int blocklen;
 	cpu_history pc_hist[MAXRUN];
@@ -9328,6 +9330,7 @@ void execute_normal(void)
 	jit_in_interpreter = 1;
 	total_cycles = 0;
 	blocklen = 0;
+	int xb_count = 0;
 	start_pc_p = r->pc_oldp;
 	start_pc = r->pc;
 	for (;;)
@@ -9363,7 +9366,15 @@ void execute_normal(void)
 
 		pc_hist[blocklen].specmem = special_mem;
 		blocklen++;
-		if (end_block(r->opcode) || blocklen >= MAXRUN || r->spcflags || uae_int_requested)
+		/* PISTORM_JIT_XBRANCH (compemu_support_arm.cpp): carry the trace on
+		 * through a forward Bcc instead of ending the block there */
+		int xb_cont = 0;
+		if (end_block(r->opcode) && xb_count < 16 && pistorm_jit_xbranch() &&
+			pistorm_xb_fwd_bcc((const uae_u8 *)pc_hist[blocklen - 1].location)) {
+			xb_cont = 1;
+			xb_count++;
+		}
+		if ((end_block(r->opcode) && !xb_cont) || blocklen >= MAXRUN || r->spcflags || uae_int_requested)
 		{
 #ifdef JIT_DEBUG_MEM_CORRUPTION
 			{
