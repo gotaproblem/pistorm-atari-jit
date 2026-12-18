@@ -61,6 +61,11 @@ Notes:
 - Cookie nodes are deduplicated by path so the node table is bounded by
   distinct paths, not operation count. `PISTORM_HOSTFS_DEDUP=0` restores the
   old (leaky) per-lookup allocation as an escape hatch.
+- The node table grows as needed (it was a fixed 8192: listing a share with
+  more entries than that - games-share has 9511 - filled it, and every new
+  path then failed with TOS ERROR #32 until a restart). Nodes are still never
+  freed; each costs its path's length plus ~100 bytes, and they are found by
+  hash, not by a walk. Host test: `sh platforms/atari/network/run-hostfs-test.sh`.
 - `PISTORM_HOSTFS_DEBUG=1` traces every HOSTFS call on the console.
 
 ### HOSTDOS

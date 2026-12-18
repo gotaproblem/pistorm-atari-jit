@@ -39,6 +39,10 @@
 #include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
+#include <new>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #define NF_ID_OPCODE   0x7300u
 #define NF_CALL_OPCODE 0x7301u
@@ -55,13 +59,17 @@
 #define FVDIDRV_NFAPI_VERSION 0x14000960u
 #define HOSTFS_MINT_DEV_BASE 50u
 #define HOSTFS_COOKIE_SIZE 12u
-/* Path nodes are never freed (see hostfs_alloc_path_node), so this bounds the
- * number of DISTINCT paths the guest may touch in one emulator run. At 1024 a
- * session that browsed the shares with a file selector exhausted it and every
- * subsequent new path failed with EINVFN (TOS ERROR #32). The node is ~528
- * bytes, so 8192 costs ~4.3MB of static data - nothing on a Pi 4 - and the
- * scans over this array are bounded by g_hostfs_nodes_used, not by this. */
-#define HOSTFS_MAX_NODES 8192u
+/* Path nodes are never freed (see hostfs_alloc_path_node), so their number is
+ * the number of DISTINCT paths the guest has touched this run - and listing a
+ * folder touches every name in it. A fixed table of 1024, then 8192, ran out:
+ * after that every new path on any hostfs drive failed with EINVFN (TOS ERROR
+ * #32) until a restart. games-share alone holds 9511 entries, and one PSGAMES
+ * scan of it filled 8192. The table now grows: each node is allocated on its
+ * own with its path at its own length (~100 bytes typical, not 528), and two
+ * hash maps find a node by cookie and by path, so a lookup no longer walks
+ * the table. This is a runaway guard only - with dedup on it is the number
+ * of distinct host paths, which no real share comes near. */
+#define HOSTFS_MAX_NODES (1u << 20)
 #define HOSTFS_MAX_DIRS 64u
 #define HOSTFS_MAX_FILES 64u
 #define HOSTFS_HOST_PATH_MAX 512u
@@ -366,17 +374,40 @@ static uint32_t g_hostfs_next_cookie = 1;
 typedef struct hostfs_node {
   bool used;
   uint32_t cookie;
-  uint32_t path_hash;   /* FNV-1a of path; cheap reject before strcmp */
+  uint32_t path_hash;   /* FNV-1a of path */
   uint16_t dev;
   int mount_index;
-  char path[HOSTFS_HOST_PATH_MAX];
+  char *path;           /* malloc'd, its own length; never freed until reset */
 } hostfs_node_t;
 
-static hostfs_node_t g_hostfs_nodes[HOSTFS_MAX_NODES];
-/* High-water mark. Nodes are allocated front-to-back and never freed, so slots
- * [0, g_hostfs_nodes_used) are exactly the live ones and every scan below stops
- * there instead of walking all HOSTFS_MAX_NODES entries. */
-static unsigned g_hostfs_nodes_used;
+/* Every node, in allocation order (each one its own allocation, so a pointer
+ * to a node stays valid however far the vector grows), and the two indexes:
+ * cookie -> node, and (mount, dev, path) -> node for dedup. Nodes are only
+ * ever added, and only removed all at once by hostfs_nodes_reset(). */
+static std::vector<hostfs_node_t *> g_hostfs_nodes;
+static std::unordered_map<uint32_t, hostfs_node_t *> g_hostfs_node_by_cookie;
+static std::unordered_map<std::string, hostfs_node_t *> g_hostfs_node_by_path;
+static unsigned g_hostfs_nodes_used;    /* == g_hostfs_nodes.size() */
+
+static std::string hostfs_node_key(int mount_index, uint16_t dev, const char *path)
+{
+  char pre[24];
+
+  snprintf(pre, sizeof pre, "%d:%u:", mount_index, (unsigned)dev);
+  return std::string(pre) + path;
+}
+
+static void hostfs_nodes_reset(void)
+{
+  for (hostfs_node_t *n : g_hostfs_nodes) {
+    free(n->path);
+    delete n;
+  }
+  g_hostfs_nodes.clear();
+  g_hostfs_node_by_cookie.clear();
+  g_hostfs_node_by_path.clear();
+  g_hostfs_nodes_used = 0;
+}
 
 static uint32_t hostfs_path_hash(const char *s)
 {
@@ -718,19 +749,17 @@ static int hostfs_mounted_index_from_cookie(uaecptr cookie)
     if (g_hostfs_mounts[i].mounted && g_hostfs_mounts[i].root_cookie == index)
       return (int)i;
   }
-  for (unsigned i = 0; i < g_hostfs_nodes_used; i++) {
-    if (g_hostfs_nodes[i].used && g_hostfs_nodes[i].cookie == index)
-      return g_hostfs_nodes[i].mount_index;
-  }
+  auto it = g_hostfs_node_by_cookie.find(index);
+  if (it != g_hostfs_node_by_cookie.end() && it->second->used)
+    return it->second->mount_index;
   return -1;
 }
 
 static hostfs_node_t *hostfs_node_from_cookie_index(uae_u32 index)
 {
-  for (unsigned i = 0; i < g_hostfs_nodes_used; i++) {
-    if (g_hostfs_nodes[i].used && g_hostfs_nodes[i].cookie == index)
-      return &g_hostfs_nodes[i];
-  }
+  auto it = g_hostfs_node_by_cookie.find(index);
+  if (it != g_hostfs_node_by_cookie.end() && it->second->used)
+    return it->second;
   return NULL;
 }
 
@@ -847,19 +876,26 @@ static const char *hostfs_path_from_cookie(uaecptr cookie)
   return node ? node->path : NULL;
 }
 
-static hostfs_node_t *hostfs_alloc_node(void)
+/* A new node holding a copy of path, indexed by its cookie. NULL only past
+ * the runaway guard or when the host is out of memory. */
+static hostfs_node_t *hostfs_alloc_node(const char *path)
 {
-  for (unsigned i = 0; i < HOSTFS_MAX_NODES; i++) {
-    if (!g_hostfs_nodes[i].used) {
-      memset(&g_hostfs_nodes[i], 0, sizeof(g_hostfs_nodes[i]));
-      g_hostfs_nodes[i].used = true;
-      g_hostfs_nodes[i].cookie = g_hostfs_next_cookie++;
-      if (i + 1 > g_hostfs_nodes_used)
-        g_hostfs_nodes_used = i + 1;
-      return &g_hostfs_nodes[i];
-    }
+  if (g_hostfs_nodes.size() >= HOSTFS_MAX_NODES)
+    return NULL;
+  hostfs_node_t *n = new (std::nothrow) hostfs_node_t();
+  if (!n)
+    return NULL;
+  n->path = strdup(path ? path : "");
+  if (!n->path) {
+    delete n;
+    return NULL;
   }
-  return NULL;
+  n->used = true;
+  n->cookie = g_hostfs_next_cookie++;
+  g_hostfs_nodes.push_back(n);
+  g_hostfs_node_by_cookie[n->cookie] = n;
+  g_hostfs_nodes_used = (unsigned)g_hostfs_nodes.size();
+  return n;
 }
 
 static bool hostfs_same_path(const char *a, const char *b)
@@ -943,13 +979,9 @@ static hostfs_node_t *hostfs_find_path_node(int mount_index, uae_u16 dev, const 
 {
   if (!hostfs_dedup_enabled())
     return NULL;
-  uint32_t want = hostfs_path_hash(path);
-  for (unsigned i = 0; i < g_hostfs_nodes_used; i++) {
-    hostfs_node_t *n = &g_hostfs_nodes[i];
-    if (n->used && n->path_hash == want && n->mount_index == mount_index &&
-        n->dev == dev && strcmp(n->path, path) == 0)
-      return n;
-  }
+  auto it = g_hostfs_node_by_path.find(hostfs_node_key(mount_index, dev, path));
+  if (it != g_hostfs_node_by_path.end() && it->second->used)
+    return it->second;
   return NULL;
 }
 
@@ -958,27 +990,26 @@ static hostfs_node_t *hostfs_alloc_path_node(int mount_index, uae_u16 dev, const
   hostfs_node_t *node = hostfs_find_path_node(mount_index, dev, path);
   if (node)
     return node;
-  node = hostfs_alloc_node();
+  node = hostfs_alloc_node(path);
   if (!node) {
-    /* Unconditional and once only: this is the sole cause of a folder or file
-     * on a HOSTFS drive failing to open with TOS ERROR #32 (EINVFN), and it
-     * used to happen with no trace at all. Only a restart clears it. */
+    /* Unconditional and once only: a new path on a HOSTFS drive then fails
+     * with TOS ERROR #32 (EINVFN), so say why. Only a restart clears it. */
     static bool warned;
     if (!warned) {
       warned = true;
       fprintf(stderr,
-              "[NF] HOSTFS: path node table full (%u entries) - new paths will "
-              "fail with EINVFN (TOS ERROR #32) until restart. First failure: "
-              "'%s'\n",
-              HOSTFS_MAX_NODES, path);
+              "[NF] HOSTFS: %zu path nodes (guard %u) or out of memory - new "
+              "paths will fail with EINVFN (TOS ERROR #32) until restart. "
+              "First failure: '%s'\n",
+              g_hostfs_nodes.size(), HOSTFS_MAX_NODES, path);
     }
     return NULL;
   }
   node->dev = dev;
   node->mount_index = mount_index;
-  strncpy(node->path, path, sizeof(node->path) - 1);
-  node->path[sizeof(node->path) - 1] = '\0';
   node->path_hash = hostfs_path_hash(node->path);
+  if (hostfs_dedup_enabled())
+    g_hostfs_node_by_path[hostfs_node_key(mount_index, dev, node->path)] = node;
   return node;
 }
 
@@ -1292,8 +1323,7 @@ extern "C" void atari_natfeat_set_config(const atari_natfeat_config_t *config)
   hostfs_close_all_dirs();
   memset(&g_nf_config, 0, sizeof(g_nf_config));
   memset(g_hostfs_mounts, 0, sizeof(g_hostfs_mounts));
-  memset(g_hostfs_nodes, 0, sizeof(g_hostfs_nodes));
-  g_hostfs_nodes_used = 0;
+  hostfs_nodes_reset();
   memset(g_hostfs_dirs, 0, sizeof(g_hostfs_dirs));
   memset(g_hostfs_files, 0, sizeof(g_hostfs_files));
   g_hostfs_next_cookie = 1;
