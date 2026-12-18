@@ -3918,7 +3918,7 @@ static int pistorm_jit_loop(void)
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("PISTORM_JIT_LOOP");
-        v = (e && e[0] == '1') ? 1 : 0;
+        v = (e && e[0] == '0') ? 0 : 1;      /* default on (18 Dec: 1955 -> 2063) */
         write_log("[JIT] loop register retention = %d (env PISTORM_JIT_LOOP=%s)\n",
                   v, e ? e : "(unset)");
     }

@@ -219,7 +219,7 @@ Measured (no perf, both validated): GUARD=4 LOOP=1 **1980**;
 |---|---|---|
 | `PISTORM_JIT_GUARD` | **4** (registers never moved by memory access) | `=1` (the old default: spill around every access) |
 | `PISTORM_JIT_XBRANCH` | **1** (blocks run through forward Bcc) | `=0` |
-| `PISTORM_JIT_LOOP` | 0 | `=1` (loop register retention, ~1%) |
+| `PISTORM_JIT_LOOP` | **1** (loop register retention) | `=0` |
 | `PISTORM_JIT_TTRANGE` | 0 | `=1` (TT range check, measured slower) |
 
 The table guard (`jit_grd_tab`, x26), `&countdown` in x25 and the NZCV
@@ -228,3 +228,7 @@ gives back the old code generation apart from those three.
 
 All of this only applies with the JIT on (68020+, `jit_power` > 0). The
 games setup and the regression suite run JIT off.
+
+18 Dec, fresh boots, defaults GUARD=4 XBRANCH=1: LOOP=0 **1955**, LOOP=1
+**2063** (+5.5%; with forward-branch blocks more loop bodies end in a
+branch back to their own start). Loop retention is now on by default.
