@@ -232,3 +232,16 @@ games setup and the regression suite run JIT off.
 18 Dec, fresh boots, defaults GUARD=4 XBRANCH=1: LOOP=0 **1955**, LOOP=1
 **2063** (+5.5%; with forward-branch blocks more loop bodies end in a
 branch back to their own start). Loop retention is now on by default.
+
+## Tried and dropped: the countdown in a register (18 Dec)
+
+Branch `jit-cdreg` (3dd9965, deleted): `PISTORM_JIT_CDREG=1` kept the
+cycle countdown in w22 while compiled code ran, so block ends no longer
+stored it (`sub w22; ldr [countdown]; orr; tbnz` instead of
+`ldr; sub; str; tbnz`), still reading the memory word so the IPL thread's
+-1 stopped the JIT as before. Fresh boots, defaults otherwise:
+CDREG=0 **2068**, CDREG=1 **2041** - no gain. The ~15% of perf samples
+that sat on the countdown load was attribution (the A72 overlaps that
+load; perf charges the wait to the instruction at the head of the
+queue), as with the TT range check in Step 1c. Lesson: on this core only
+A/B runs decide; sample placement on a single load does not.
