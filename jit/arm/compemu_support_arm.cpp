@@ -3925,6 +3925,25 @@ static int pistorm_jit_loop(void)
     return v;
 }
 
+/* PISTORM_JIT_FPLOOP=1 (default): loop retention also keeps the guest FP
+ * registers FP0-FP7 the body leaves in host registers (always d8+n, the
+ * fixed FP mapping - see f_alloc_reg) across the back-edge. Without it each
+ * iteration stored FPn to regs.fp[] and loaded it straight back at the
+ * loop head, so a chain like the PSCTRL Bench FPU loop (fp0 = fp0*a+b...)
+ * waited on store-to-load forwarding every pass: 23.2 cycles per pass on
+ * main vs 20.9 on 4d6e902, whose longer back-edge hid more of it. */
+static int pistorm_jit_fploop(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("PISTORM_JIT_FPLOOP");
+        v = (e && e[0] == '0') ? 0 : 1;
+        write_log("[JIT] loop FP register retention = %d (env PISTORM_JIT_FPLOOP=%s)\n",
+                  v, e ? e : "(unset)");
+    }
+    return v;
+}
+
 static void lp_bind(int v, int h)
 {
     compemu_raw_mov_l_rm(h, (uintptr)live.state[v].mem);
@@ -3939,19 +3958,33 @@ static void lp_bind(int v, int h)
 /* Emit the back-edge fix-up. Leaves the machine in the loop-head state:
  * lp_v[k] in host register lp_h[k], everything else in memory, flags in
  * memory (the caller has done flush_flags()). Emits no flag-setting code. */
-static void lp_fixup(int n, const int *lp_v, const int *lp_h)
+static void lp_fixup(int n, const int *lp_v, const int *lp_h, unsigned fmask)
 {
     int i, k;
     int inS[16] = {0};
     for (k = 0; k < n; k++)
         inS[lp_v[k]] = 1;
 
-    for (i = 0; i < VFREGS; i++)
+    for (i = 0; i < VFREGS; i++) {
+        if (i < 8 && (fmask & (1u << i)))
+            continue;
         if (live.fate[i].needflush == NF_SCRATCH || live.fate[i].status == CLEAN)
             f_disassociate(i);
-    for (i = 0; i <= FP_RESULT; i++)
+    }
+    for (i = 0; i <= FP_RESULT; i++) {
+        if (i < 8 && (fmask & (1u << i)))
+            continue;
         if (live.fate[i].status == DIRTY)
             f_evict(i);
+    }
+    /* retained FP0-FP7: back into their fixed host register (d8+n) if the
+     * body let one go, and DIRTY as at the loop head */
+    for (i = 0; i < 8; i++) {
+        if (!(fmask & (1u << i)))
+            continue;
+        f_readreg(i);
+        live.fate[i].status = DIRTY;
+    }
 
     for (i = 0; i <= FLAGTMP; i++) {
         if (i == PC_P || (i < 16 && inS[i]))
@@ -4146,6 +4179,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
             /* PiStorm loop retention state - see pistorm_jit_loop() */
             int lp_pass = 0, lp_retry, lp_n = 0, lp_bad;
             int lp_v[16], lp_h[16];
+            unsigned lp_fmask = 0;      /* FP0-FP7 kept in d8-d15 across the back-edge */
             bigstate lp_head;
             uae_u8 *lp_head_target = NULL;
             uae_u8 *lp_t0 = get_target();
@@ -4168,9 +4202,15 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
             init_comp();
             was_comp = 1;
 
-            if (lp_n) {                 /* pass 1: the loop head */
+            if (lp_n || lp_fmask) {     /* pass 1: the loop head */
                 for (int k = 0; k < lp_n; k++)
                     lp_bind(lp_v[k], lp_h[k]);
+                for (int f = 0; f < 8; f++) {
+                    if (!(lp_fmask & (1u << f)))
+                        continue;
+                    f_readreg(f);                    /* load into d8+f */
+                    live.fate[f].status = DIRTY;     /* memory is stale after pass 1 */
+                }
                 lp_head = live;
                 lp_head_target = get_target();
             }
@@ -4304,8 +4344,13 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                     lp_h[lp_n] = h;
                     lp_n++;
                 }
+                lp_fmask = 0;
+                if (pistorm_jit_fploop())
+                    for (int f = 0; f < 8; f++)
+                        if (f_isinreg(f))
+                            lp_fmask |= 1u << f;
                 lp_pass = 1;
-                if (lp_n) {
+                if (lp_n || lp_fmask) {
                     set_target(lp_t0);
 #if defined(USE_DATA_BUFFER)
                     data_writepos = lp_dw;
@@ -4345,7 +4390,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
             }
             log_flush();
 
-            if (next_pc_p && lp_n && lp_head_target && !lp_bad &&
+            if (next_pc_p && (lp_n || lp_fmask) && lp_head_target && !lp_bad &&
                 taken_pc_p == current_block_pc_p && taken_pc_p < next_pc_p &&
                 branch_cc < NATIVE_CC_AL) {
                 /* PiStorm loop retention: fall through = taken = loop */
@@ -4362,7 +4407,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                 lp_branchadd = (uae_u32*)get_target() - 1;
 
                 /* loop path */
-                lp_fixup(lp_n, lp_v, lp_h);
+                lp_fixup(lp_n, lp_v, lp_h, lp_fmask);
                 live = lp_head;
                 {
                     int cyc = scaled_cycles(totcycles);
@@ -4383,6 +4428,9 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                     write_jmp_target(lp_exit, (uintptr)get_target());
                     for (int k = 0; k < lp_n; k++)
                         compemu_raw_mov_l_mr((uintptr)live.state[lp_v[k]].mem, lp_h[k]);
+                    for (int f = 0; f < 8; f++)
+                        if (lp_fmask & (1u << f))
+                            compemu_raw_fmov_mr_drop((uintptr)live.fate[f].mem, f + 8);
                     compemu_raw_set_pc_i((uintptr)current_block_pc_p);
                     uae_u32* lp_pop = (uae_u32*)get_target();
                     B_i(0);

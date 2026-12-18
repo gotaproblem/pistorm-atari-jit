@@ -220,6 +220,7 @@ Measured (no perf, both validated): GUARD=4 LOOP=1 **1980**;
 | `PISTORM_JIT_GUARD` | **4** (registers never moved by memory access) | `=1` (the old default: spill around every access) |
 | `PISTORM_JIT_XBRANCH` | **1** (blocks run through forward Bcc) | `=0` |
 | `PISTORM_JIT_LOOP` | **1** (loop register retention) | `=0` |
+| `PISTORM_JIT_FPLOOP` | **1** (loops also keep FP0-FP7 in d8-d15) | `=0` |
 | `PISTORM_JIT_TTRANGE` | 0 | `=1` (TT range check, measured slower) |
 
 The table guard (`jit_grd_tab`, x26), `&countdown` in x25 and the NZCV
@@ -232,3 +233,40 @@ games setup and the regression suite run JIT off.
 18 Dec, fresh boots, defaults GUARD=4 XBRANCH=1: LOOP=0 **1955**, LOOP=1
 **2063** (+5.5%; with forward-branch blocks more loop bodies end in a
 branch back to their own start). Loop retention is now on by default.
+
+## FPU loops - PISTORM_JIT_FPLOOP=1 (18 Dec)
+
+After the merge the PSCTRL Bench FPU figure fell from 408 (4d6e902, three
+presses, two boots) to 344-374 on main, at stock 1.5 GHz. The Bench FPU
+test (apj-os-tools psctrl/psbench_fpu.c) is one register-only loop:
+fmul/fadd/fmul/fadd into fp0, subq.l #1,d0, bne. tools/fpuloop/FPULOOP.PRG
+runs that exact loop until a key is pressed, so tools/jit-dump.sh can
+sample it. Captures on both builds:
+
+| | 4d6e902 | main |
+|---|---|---|
+| host instructions per pass | 34 | 27 |
+| cycles per pass | 20.9 | 23.2 |
+| samples on the fp0 reload (`ldr d8,[x28,#264]`) | 62 % | 75 % |
+
+Every pass stored fp0 to regs.fp[0] and loaded it straight back at the
+loop head, so the FP chain went through store-to-load forwarding each
+pass. Loop retention shortened the back-edge (no countdown address build,
+D0 kept in w17), the reload came sooner after the store, and the A72
+waited longer on it: fewer instructions, more cycles.
+
+Fix: loop retention now also keeps FP0-FP7 across the back-edge. The FP
+mapping is fixed (FPn is always d8+n, callee-saved), so pass 0 records
+which FP registers the body leaves in host registers, the loop head loads
+them once (DIRTY), the back-edge leaves them where they are, and the
+countdown exit stores them. FP_RESULT and FS1 (d6/d7, caller-saved) are
+still stored each pass - off the critical chain.
+
+| build | Bench FPU (1.5 GHz, 3 presses) | ALU |
+|---|---|---|
+| 4d6e902 | 408 / 408 / 408 | 1318-1334 |
+| main 75dc289 | 355 / 344 / 353 | 1471-1488 |
+| jit-fploop | **548 / 548 / 548** | 1471-1488 |
+
++34 % over 4d6e902, about +55 % over main. CoreMark validated, psmandel
+and psbulb images correct, Kronos FPU results correct.
