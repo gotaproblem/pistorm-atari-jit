@@ -752,6 +752,21 @@ extern "C" void jit_request_cpu_exit(void)
         pissoff = -1;
 }
 
+/* Stop for good (emulator.c stop_bus_threads): m68k_go() leaves on
+ * quit_program == UAE_QUIT once the run loop returns. SPCFLAG_BRK alone
+ * does not make it return - the Atari do_specialties() clears BRK and
+ * returns 0 - but SPCFLAG_MODE_CHANGE makes it return 1 at once, in every
+ * run loop (the compatible core's STOP path included). The countdown store
+ * breaks a JIT block chain the same way jit_request_cpu_exit() does. */
+extern "C" void jit_request_cpu_quit(void)
+{
+    quit_program = UAE_QUIT;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    set_special(SPCFLAG_MODE_CHANGE | SPCFLAG_BRK);
+    if (pissoff >= 0)
+        pissoff = -1;
+}
+
 /* ============================================================= */
 /* 5. Bus error — dedicated bail, NOT SPCFLAG_DOINT               */
 /* ============================================================= */
