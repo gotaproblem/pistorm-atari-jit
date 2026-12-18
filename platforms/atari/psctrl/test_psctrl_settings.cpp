@@ -78,6 +78,7 @@ extern "C" int stbox_running(void) { return 0; }
 extern "C" int stbox_disk_insert_path(const char *p) { (void)p; return 0; }
 extern "C" void stbox_reset(void) {}
 /* one hostfs drive, S: = /tmp, for the file selector's start folder */
+extern "C" int psctrl_settings_config_key(const char *key, const char *value);
 extern "C" int emulator_config_hostfs_drive(int i, const char **path, int *ro)
 {
   if (i != 'S' - 'A') return 0;
@@ -448,6 +449,106 @@ int main(void)
         fail("stbox_floppy GETSTR gave '%s'", (const char *)g_guest + 64);
       if (!psctrl_box_stbox_floppy() || strcmp(psctrl_box_stbox_floppy(), "/tmp/boot.st"))
         fail("psctrl_box_stbox_floppy() does not see the new disk");
+    }
+  }
+
+  /* --- games_path: PSGAMES's folder, kept outside the machine config
+   * (parsed and rendered by name) and read back as the guest sees it */
+  {
+    char dir[128], file[160], want[160], line[512], cfg[128];
+    int gi = -1, saw = 0;
+    FILE *f;
+
+    for (i = 0; i < n; i++) {
+      parse(i, &r);
+      if (!strcmp(r.name, "games_path"))
+        gi = i;
+    }
+    if (gi < 0)
+      fail("no games_path row");
+    else {
+      parse(gi, &r);
+      if (r.kind != PS_K_STR || r.tab != PS_TAB_STBOX || r.klass != PS_C_LIVE)
+        fail("games_path: not a live string on the ST Box tab");
+      snprintf(dir, sizeof dir, "/tmp/psgames test %d", (int)getpid());
+      mkdir(dir, 0755);
+      snprintf(file, sizeof file, "%s/Turrican II (1991).st", dir);
+      f = fopen(file, "w");
+      if (f) fclose(f);
+
+      psctrl_settings_call(PSCTRL_GETSTR, gi, 64, 256, 0);
+      if (strcmp((const char *)g_guest + 64, "(none)"))
+        fail("games_path unset reads '%s'", (const char *)g_guest + 64);
+
+      snprintf((char *)g_guest + 512, 160, "%s", "GAMES");
+      if ((int)psctrl_settings_call(PSCTRL_SETSTR, gi, 512, 0, 0) != PS_R_REJECT)
+        fail("games_path took a bare name");
+      snprintf((char *)g_guest + 512, 160, "%s", "/tmp/no such folder/x");
+      if ((int)psctrl_settings_call(PSCTRL_SETSTR, gi, 512, 0, 0) != PS_R_REJECT)
+        fail("games_path took a folder that is not there");
+
+      /* a game picked in the selector: its folder is what is kept */
+      snprintf((char *)g_guest + 512, 160, "%s", file);
+      if ((int)psctrl_settings_call(PSCTRL_SETSTR, gi, 512, 0, 0) != PS_R_OK)
+        fail("games_path refused a game in a real folder");
+      snprintf(want, sizeof want, "S:\\psgames test %d\\", (int)getpid());
+      psctrl_settings_call(PSCTRL_GETSTR, gi, 64, 256, 0);
+      if (strcmp((const char *)g_guest + 64, want))
+        fail("games_path GETSTR gave '%s', not '%s'", (const char *)g_guest + 64, want);
+      if ((int)psctrl_settings_call(PSCTRL_LIST, 3, gi, 64, 256) <= 0 ||
+          strcmp((const char *)g_guest + 64, want))
+        fail("games_path: the selector does not open in the folder ('%s')",
+             (const char *)g_guest + 64);
+
+      /* saved as the host folder, once */
+      snprintf(cfg, sizeof cfg, "/tmp/psgames-test-%d.cfg", (int)getpid());
+      snprintf(g_cfgpath, sizeof(g_cfgpath), "%s", cfg);
+      f = fopen(cfg, "w");
+      fprintf(f, "machine ste\ngames_path /old/one\n");
+      fclose(f);
+      if ((int)psctrl_settings_call(PSCTRL_SAVE, 0, 0, 0, 0) != PS_R_OK)
+        fail("SAVE with games_path failed");
+      snprintf(want, sizeof want, "games_path %s\n", dir);
+      f = fopen(cfg, "r");
+      while (f && fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "games_path", 10)) {
+          saw++;
+          if (strcmp(line, want))
+            fail("games_path written as '%s'", line);
+        }
+      }
+      if (f) fclose(f);
+      if (saw != 1)
+        fail("games_path written %d times", saw);
+
+      /* read back from a .cfg line: the whole rest of it, spaces kept */
+      snprintf(line, sizeof line, "  %s/  \r\n", dir);
+      if (!psctrl_settings_config_key("games_path", line))
+        fail("the .cfg loader does not take games_path");
+      psctrl_settings_call(PSCTRL_GETSTR, gi, 64, 256, 0);
+      snprintf(want, sizeof want, "S:\\psgames test %d\\", (int)getpid());
+      if (strcmp((const char *)g_guest + 64, want))
+        fail("games_path from the .cfg reads '%s'", (const char *)g_guest + 64);
+
+      /* cleared: the line goes */
+      snprintf((char *)g_guest + 512, 160, "%s", "");
+      if ((int)psctrl_settings_call(PSCTRL_SETSTR, gi, 512, 0, 0) != PS_R_OK)
+        fail("clearing games_path was refused");
+      psctrl_settings_call(PSCTRL_SAVE, 0, 0, 0, 0);
+      saw = 0;
+      f = fopen(cfg, "r");
+      while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, "games_path", 10))
+          saw++;
+      if (f) fclose(f);
+      if (saw)
+        fail("a cleared games_path left its line");
+
+      unlink(cfg);
+      snprintf(line, sizeof line, "%s.bak", cfg);
+      unlink(line);
+      unlink(file);
+      rmdir(dir);
     }
   }
 
