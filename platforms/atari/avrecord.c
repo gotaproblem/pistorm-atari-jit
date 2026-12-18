@@ -28,8 +28,9 @@
  *    self-stops when the requested duration elapses (so recording ends even
  *    if the display is idle and no more frames arrive).
  *
- * Env: PISTORM_REC_FPS (default 25), PISTORM_REC_VB (bits/s, default 4000000),
- *      PISTORM_REC_DEV (default /dev/video11).
+ * Env: PISTORM_REC_MODE (h264 default, mjpg, png), PISTORM_REC_FPS (default
+ *      25), PISTORM_REC_VB (bits/s, default 4000000), PISTORM_REC_DEV
+ *      (default /dev/video11).
  */
 
 #ifndef _GNU_SOURCE
@@ -70,10 +71,12 @@ extern int dmasnd_out_channels(void);
 extern int write_png_rgb(const char *path, const uint32_t *pixels,
                          uint32_t w, uint32_t h, uint32_t stride_px);
 
-/* Capture mode: PISTORM_REC_MODE = mjpg (default) | png | h264.
- * ARM-only modes (mjpg/png, encoded on the nice-10 writer thread) are gentler
- * on the PiStorm bus timing than the VPU encoder, whose SDRAM DMA traffic
- * coincided with MFP vector glitches (exception 71) on heavy captures.
+/* Capture mode: PISTORM_REC_MODE = h264 (default) | mjpg | png.
+ * h264 is the standard since 18 Dec 2026: the VPU encodes, so the ARM cores
+ * stay free, and the file is several times smaller than MJPEG (a 30 minute
+ * benchmark fits easily). Its SDRAM DMA traffic once coincided with MFP
+ * vector glitches (exception 71) on heavy captures; the ARM-only modes
+ * (mjpg/png, encoded on the nice-10 writer thread) remain for that case.
  *  - mjpg: libjpeg-turbo (NEON), ~25fps at FHD, all frames appended to ONE
  *          capture.mjpg file, ~5x smaller than PNG. Visually lossless for
  *          screen content at the default quality (PISTORM_REC_Q, 85).
@@ -86,9 +89,9 @@ static int rec_mode(void)
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("PISTORM_REC_MODE");
-        if (e && strcasecmp(e, "h264") == 0)      v = REC_H264;
+        if (e && strcasecmp(e, "mjpg") == 0)      v = REC_MJPG;
         else if (e && strcasecmp(e, "png") == 0)  v = REC_PNG;
-        else                                      v = REC_MJPG;
+        else                                      v = REC_H264;
     }
     return v;
 }
