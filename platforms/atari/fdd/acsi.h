@@ -43,6 +43,7 @@ int  acsi_attach_at(int id, const char *path);   /* id -1 = lowest free */
 
 /* Any targets attached at all? (gates the whole subsystem) */
 bool acsi_enabled(void);
+void acsi_detach_all(void);    /* close all targets (the ST Box's copy) */
 
 /* An emulated command is in flight or has unread status: register reads
  * on the DMA port belong to us, not the real bus. */

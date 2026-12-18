@@ -82,6 +82,7 @@ extern uae_sem_t cpu_wakeup_sema;
 #include "platforms/atari/fdd/platform_atari_fdd.h"
 #include "platforms/atari/network/platform_atari_network.h"
 #include "platforms/atari/kbd_usb.h"
+#include "platforms/atari/ikbd_clock.h"
 #include "platforms/atari/joy_usb.h"
 #include "gpio/bus_lock.h"
 #include "pistorm_hugepage.h"
@@ -123,6 +124,8 @@ bool tt_ram_available;
 #define TT_RAM_SIZE ((128u * 1024 * 1024) + 0x01000000u) // 128MB + 16MB
 
 /* FDD setup */
+extern "C" int64_t pistorm_gov_write_lag_ns(void);   /* cpu/events.cpp */
+extern "C" void shm_set_write_lag(int64_t (*fn)(void));   /* shifter_mirror.c */
 extern "C" void *fdd_vbl_thread(void *arg);
 extern "C" void fdd_vbl(void);
 
@@ -1997,7 +2000,13 @@ static void *ipl_task(void *)
        * av_held. A real HBL handler returns 0 here and is delivered normally. */
       if (ipl == 2)
       {
-        if (pistorm_hbl_handler_is_rte())
+        /* `hbl 0` (pst_hbl): never deliver level 2. For guests that have
+         * no use for it - APJ-OS: an ARAnyM EmuTOS, MiNT, XaAES, fVDI.
+         * MiNT idles in STOP at mask 0; every line's HBL woke it (EmuTOS's
+         * int_hbl raises the mask, MiNT lowers it again), and the
+         * taskbar read 30-100% CPU on an idle desktop (10 Dec 2026, 3600
+         * HBLs a second with re-arming off, every line with it on). */
+        if (!pst_hbl || pistorm_hbl_handler_is_rte())
         {
           av_held = 2;
           __asm__ volatile("mrs %0, cntvct_el0" : "=r"(av2_tick));
@@ -2535,11 +2544,71 @@ void restore_tty(void)
 #define GOODBYE_HALT1 "The Pi is shutting down"
 #define GOODBYE_HALT2 "Switch the Atari off when the Pi's activity light stops"
 
+/* The threads that drive the ST's bus. Set in main(); used by the stop
+ * path below. */
+static pthread_t g_main_tid, g_cpu_tid, g_ipl_tid;
+static int g_have_cpu_tid, g_have_ipl_tid;
+
+/* Stop the CPU thread and ipl_task before anything else touches the bus.
+ *
+ * Clearing cpu_emulation_running is not enough on its own: the CPU thread
+ * only looks at it between jit_cpu_execute() calls, and jit_cpu_execute()
+ * runs m68k_go() until quit_program says UAE_QUIT - so the 68000 kept
+ * executing guest code, with real bus cycles, while ss_goodbye() reset the
+ * state machine, pulsed RESET and redrew the Shifter. On 17 Dec that left a
+ * write stuck ("[PS] write cycle STUCK") and the process never exited
+ * after SIGINT - every regression boot since 4242dba (3 Dec) hung at its
+ * end. Here: ask m68k_go to quit (jit_request_cpu_quit: UAE_QUIT plus
+ * SPCFLAG_MODE_CHANGE - BRK alone does not end the run loop), and wait
+ * for both threads to end, at most 500 ms each. */
+extern "C" void jit_request_cpu_quit(void);   /* jit_glue.cpp */
+
+/* Returns 1 when the CPU thread has stopped (or there is none). */
+static int stop_bus_threads(void)
+{
+  int cpu_stopped = 1;
+  cpu_emulation_running = 0;
+  jit_request_cpu_quit();               /* quit_program = UAE_QUIT + MODE_CHANGE */
+
+  struct { int have; pthread_t tid; const char *name; } t[2] = {
+    { g_have_cpu_tid, g_cpu_tid, "CPU" },
+    { g_have_ipl_tid, g_ipl_tid, "IPL" },
+  };
+  for (int k = 0; k < 2; k++) {
+    if (!t[k].have || pthread_equal(t[k].tid, pthread_self()))
+      continue;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 500000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+    int e = pthread_timedjoin_np(t[k].tid, NULL, &ts);
+    if (e) {
+      fprintf(stderr, "[MAIN] %s thread did not stop within 500 ms (%s)\n",
+              t[k].name, strerror(e));
+      if (k == 0)
+        cpu_stopped = 0;
+    }
+  }
+  return cpu_stopped;
+}
+
 void sigint_handler(int sig_num)
 {
-  (void) sig_num;
+  /* Do the stop on the main thread only. A signal can land on any thread
+   * that does not block it - including the CPU thread itself, in the
+   * middle of a bus cycle - so pass it on to main and return. */
+  if (!pthread_equal(pthread_self(), g_main_tid)) {
+    pthread_kill(g_main_tid, sig_num);
+    return;
+  }
   orderly_teardown();
-  ss_goodbye(GOODBYE_STOP1, GOODBYE_STOP2);   /* Ctrl+C, systemctl stop */
+  /* Never draw on the bus under a CPU that is still running: that is what
+   * wedged it. Without the goodbye screen the ST just keeps its last
+   * picture - the process still ends. */
+  if (stop_bus_threads())
+    ss_goodbye(GOODBYE_STOP1, GOODBYE_STOP2);   /* Ctrl+C, systemctl stop */
+  else
+    fprintf(stderr, "[MAIN] goodbye screen skipped: the CPU is still on the bus\n");
   _exit(0);
 }
 
@@ -2862,6 +2931,7 @@ int main (int argc, char *argv[])
    * SIGPIPE is ignored rather than handled. Once the terminal has gone, a
    * write to the old stdout raises it, and the default action would kill the
    * process during the very shutdown this is trying to make orderly. */
+  g_main_tid = pthread_self();          /* sigint_handler runs the stop here */
   signal(SIGINT,  sigint_handler);
   signal(SIGHUP,  sigint_handler);
   signal(SIGTERM, sigint_handler);
@@ -3137,11 +3207,21 @@ int main (int argc, char *argv[])
       fprintf(stderr, "[CFG] shifter ste: native_hdmi switched on - the HDMI mirror "
              "is the display that shows STE video right\n");
     }
-    if (np_board_ste() == 0)
+    if (np_board_ste() == 0) {
       fprintf(stderr, "[STE] WARNING: shifter ste on an ST board - the ST's Shifter has "
              "no $FF820D/$FF820F/$FF8265, so STE screens (fine screen address, "
              "line width, fine scroll) can be wrong on the ST monitor. HDMI "
              "shows them right.\n");
+      /* ... so the HDMI mirror takes video writes at the guest's own time,
+       * as an STE would get them, not when they reached the ST's bus
+       * (shm_set_write_lag). PISTORM_SHM_GUEST_TIME=0: the bus's time. */
+      const char *gt = getenv("PISTORM_SHM_GUEST_TIME");
+      if (!(gt && *gt == '0')) {
+        shm_set_write_lag(pistorm_gov_write_lag_ns);
+        fprintf(stderr, "[STE] HDMI mirror: video writes at the 68000's time "
+               "(PISTORM_SHM_GUEST_TIME=0: as they reach the ST's bus)\n");
+      }
+    }
   }
   /* Order matters: the .cfg has already set whatever tunables it named
    * (load_config_file hands unknown keys to psctrl_settings_config_key),
@@ -3433,6 +3513,8 @@ int main (int argc, char *argv[])
 
   else
   {
+    g_cpu_tid = cpu_tid;
+    g_have_cpu_tid = 1;
     pthread_setname_np(cpu_tid, "pistorm: cpu");
     PS_INFO("[MAIN] CPU thread created successfully\n");
   }
@@ -3444,6 +3526,8 @@ int main (int argc, char *argv[])
 
   else
   {
+    g_ipl_tid = ipl_tid;
+    g_have_ipl_tid = 1;
     pthread_setname_np(ipl_tid, "pistorm: ipl");
     PS_INFO("[MAIN] IPL thread created successfully\n");
     /* Unconditional, so "is this the build with the fix in it?" is never
@@ -4214,8 +4298,9 @@ extern "C"
       cpu_data_fc();
       /* hotkeys see only FRESH bytes - status (RDRF) sampled first, a
        * status read clears nothing; same as natmem's kbd_acia_data_read */
-      int fresh = kbd_hotkeys_on () && (ps_read_8 (0x00FFFC00) & 0x01);
-      uint8_t v = ps_read_8 (address);
+      int fresh = (kbd_hotkeys_on () || ikbd_clock_on ()) &&
+                  (ps_read_8 (0x00FFFC00) & 0x01);
+      uint8_t v = ikbd_clock_rx (ps_read_8 (address), fresh);
       if (kbd_hotkeys_on ())
         kbd_hotkey_ikbd_byte (v, fresh);
       return kbd_native_rx_filter (v);
@@ -4337,8 +4422,9 @@ extern "C"
     else if (address == 0x00FFFC02 &&
              (kbd_native_mouse_enabled () || kbd_ikbd_divert_active ())) {
       cpu_data_fc();
-      int fresh = kbd_hotkeys_on () && (ps_read_8 (0x00FFFC00) & 0x01);
-      uint8_t v = ps_read_8 (address);
+      int fresh = (kbd_hotkeys_on () || ikbd_clock_on ()) &&
+                  (ps_read_8 (0x00FFFC00) & 0x01);
+      uint8_t v = ikbd_clock_rx (ps_read_8 (address), fresh);
       if (kbd_hotkeys_on ())
         kbd_hotkey_ikbd_byte (v, fresh);
       return (uint16_t)((kbd_native_rx_filter (v) << 8) | 0xFF);
@@ -4570,7 +4656,7 @@ extern "C"
       else if (address == 0x00FFFC02)
         kbd_usb_tx_snoop ((uint8_t)value);
     }
-    else if (address == 0x00FFFC02 && kbd_native_mouse_enabled ())
+    else if (address == 0x00FFFC02 && kbd_native_tx_wanted ())
       kbd_native_tx_snoop ((uint8_t)value);
     if (JOY_USB_enabled && joy_usb_ste_addr(address))
       joy_usb_ste_write(address, 1, value);   /* STE joypad column select */
@@ -4711,6 +4797,8 @@ extern "C"
       else if (address == 0x00FFFC02)
         kbd_usb_tx_snoop ((uint8_t)(value >> 8));
     }
+    else if (address == 0x00FFFC02 && kbd_native_tx_wanted ())
+      kbd_native_tx_snoop ((uint8_t)(value >> 8));
     if (JOY_USB_enabled && joy_usb_ste_addr(address))
       joy_usb_ste_write(address, 2, value);   /* STE joypad column select */
     ps_write_16 (address, (uint16_t)value);

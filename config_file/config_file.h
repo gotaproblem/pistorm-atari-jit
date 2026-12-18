@@ -150,6 +150,11 @@ struct emulator_config {
   char stbox_tos[256];   /* TOS ROM for the sandboxed ST (STBOX)        */
   bool stbox_ste;        /* default sandbox machine: false ST, true STE */
   int  stbox_plane;      /* force a DRM overlay plane id (0 = auto)     */
+  char stbox_floppy[256];/* drive A: image the box starts with, "" none */
+  int  stbox_hostfs;     /* the hostfs drives in the box: 0 off, 1 ro, 2 rw */
+  int  stbox_16mhz;      /* the box's 68000 at 16 MHz (stbox_cpu_speed) */
+  char stbox_ide[2][256];  /* the box's own IDE master/slave images ""   */
+  char stbox_acsi[2][256]; /* the box's own ACSI ID 0/1 images ""        */
   bool psvidel;          /* Falcon Videl + SuperVidel on HDMI (PSVIDEL) */
   bool falcon_dsp;       /* Falcon DSP56001 + sound matrix (FALCON-DSP) */
 };
@@ -205,6 +210,17 @@ const char *emulator_config_section(void);
 /* The configured rom_path directory (for the TOS-image picker), or "". */
 const char *emulator_config_rom_path(void);
 int emulator_config_stbox_ste(void);           /* 1 = STE default */
+const char *emulator_config_stbox_floppy(void);/* "" if unset */
+int emulator_config_stbox_hostfs(void);        /* 0 off, 1 ro, 2 rw */
+int emulator_config_stbox_16mhz(void);         /* 1 = stbox_cpu_speed 16mhz */
+/* the box's hard disks: kind 0 = IDE slot n, 1 = ACSI ID n; "" if none */
+const char *emulator_config_stbox_disk(int kind, int n);
+const char *emulator_config_disk_path(void);   /* disk_path, ~ expanded */
+const char *emulator_config_fdd_path(void);    /* fdd_path, ~ expanded */
+/* 1 if the main machine has this image attached (IDE or ACSI) */
+int emulator_config_image_in_use(const char *path);
+/* hostfs drive i (0 = A:): 1 + its host path and ro flag, or 0 if unset */
+int emulator_config_hostfs_drive(int i, const char **path, int *readonly);
 /* Rewrite the .cfg in place, keeping comments, ordering and every key the
  * emulator does not manage. See config_file_save.c. */
 int config_file_save(const char *path, const struct emulator_config *cfg);

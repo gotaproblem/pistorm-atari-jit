@@ -160,6 +160,11 @@ static int try_bpb(struct fat_img *im, struct vol *v, uint64_t base, uint64_t ps
     uint32_t bps = le16(s + 11), spc = s[13], rsv = le16(s + 14), nfats = s[16];
     uint32_t rootents = le16(s + 17), tot = le16(s + 19), spf = le16(s + 22);
     if (!tot) tot = le32(s + 32);
+    /* TOS ignores a floppy's reserved-sector count: its FAT is at sector 1
+     * whatever the BPB says. Some disks carry 0 there (Floppyshop's, with
+     * a boot sector of zeros round the BPB) and read on a real ST. */
+    if (!rsv && base == 0)
+        rsv = 1;
     int f32 = 0;
     if (!spf) { spf = le32(s + 36); f32 = 1; }
     if (bps < 512 || bps > 16384 || !pow2(bps) || !pow2(spc) || spc > 128 || !rsv ||

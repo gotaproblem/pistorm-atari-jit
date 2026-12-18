@@ -5544,6 +5544,9 @@ static uae_u32 nf_call_mp3(uae_u32 subid, uaecptr params)
 
 #include "../stbox/stbox.h"
 extern "C" int emulator_config_stbox_ste(void);   /* cfg 'stbox_machine ste' */
+extern "C" int psctrl_box_stbox_ste(int *ste);     /* PSCTRL's Box machine */
+extern "C" int psctrl_box_stbox_16mhz(int *on);    /* PSCTRL's Box CPU speed */
+extern "C" int emulator_config_stbox_16mhz(void);  /* cfg 'stbox_cpu_speed' */
 
 /* STBOX's mapper: the shared GEMDOS->host translation (which handles the
  * U:\ unified-drive rewrite), plus a literal-host-path passthrough, and a
@@ -5577,7 +5580,24 @@ static uae_u32 nf_call_stbox(uae_u32 subid, uaecptr params)
        * else the cfg's stbox_machine line decides */
       {
         uae_u32 fl = nf_get_param(params, 2);
-        cfg.machine_ste = (fl & 2) ? (fl & 1) : (emulator_config_stbox_ste() ? 1 : 0);
+        int ste = 0;
+        const char *from;
+        if (fl & 2) {
+          ste = (int)(fl & 1);
+          cfg.machine_explicit = 1;
+          from = "STBOX.PRG's command line";
+        } else if (psctrl_box_stbox_ste(&ste))     /* this session's choice */
+          from = "PSCTRL Box machine";
+        else {
+          ste = emulator_config_stbox_ste();
+          from = "cfg stbox_machine";
+        }
+        cfg.machine_ste = ste ? 1 : 0;
+        fprintf(stderr, "[STBOX] machine %s - from %s\n", ste ? "STE" : "ST", from);
+        int mhz16 = 0;
+        if (!psctrl_box_stbox_16mhz(&mhz16))       /* this session's choice */
+          mhz16 = emulator_config_stbox_16mhz();
+        cfg.cpu_16mhz = mhz16 ? 1 : 0;
       }
       if (pathp) {
         nf_read_string(pathp, gem, sizeof(gem));
@@ -6307,6 +6327,15 @@ static void psdos_dosgem_stats(int what, uint64_t us)
 {
   static uint64_t since, polls, takes, fetch_us, after_sum, after_max, t_take;
   static uint64_t blit_n0, blit_us0, blit_px0;
+  /* Off unless asked for (PISTORM_PSDOS_STATS=1): a line every 5 s for as
+   * long as the window is open filled the console and the journal. */
+  static int on = -1;
+  if (on < 0) {
+    const char *e = getenv("PISTORM_PSDOS_STATS");
+    on = e && *e && *e != '0';
+  }
+  if (!on)
+    return;
   const uint64_t now = get_time_us();
   if (what == 0) {                         /* POLL */
     polls++;

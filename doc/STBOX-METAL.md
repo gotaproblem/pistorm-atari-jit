@@ -73,6 +73,23 @@ Both are measured the first time a Pi model runs a metal build without
 cards each keep their own. Delete a model's line (or set `metal_cal
 measure`) to measure again.
 
+## HOSTFS drives
+
+A `hostfs X /path [ro]` line in the build gives the box a Pi directory as
+drive X:, as in an emulator build: copy `atari-tools/hostdos/PSHOSTFS.PRG`
+into the AUTO folder of the disk the build boots from. The box answers the
+NatFeat PSHOSTFS.PRG asks for (`HOSTDOS`, platforms/atari/stbox/stbox_nf.c)
+and nothing else - every other illegal instruction is an exception, as on
+a real 68000, and a build without `hostfs` lines has no NatFeats at all.
+Data read from the drive goes into the box's RAM and on to the real ST's
+through the dirty bitmap, like a hard disk's.
+
+While the Pi does a file operation the box's CPU waits and the real beam
+does not: a small call costs microseconds, a big `Fread` or a program load
+milliseconds, after which the box catches the beam up again. Loading and
+menus are fine; a game streaming from the drive while it plays may jitter
+during each read. `PISTORM_HOSTFS_DEBUG=1` logs every call.
+
 ## What goes to the real ST
 
 - Writes to `$FF8200-$FF82FF` (video base, sync, palette, resolution) and
@@ -106,8 +123,22 @@ measure`) to measure again.
   branch (`6C F6` -> `6C FA`); use 6.061 or another driver. The JIT
   emulator runs the loop fast enough to hide it.
 
-Never: the MMU, MFP, FDC or ACIA - the box emulates them (the DMA chip
-too, but for a real ACSI device's commands). The real IKBD is read and its
+- The real floppy drives, when the build has no `fdd` images: every FDC
+  register access, the DMA registers and the sector
+  count go to the real WD1772 and DMA chip; a command that moves data
+  (read/write sector, read address, read/write track) is set up on the
+  real DMA chip like a real ACSI command, so a write's data is put in the
+  real RAM first and a read's is copied into the box's RAM when TOS reads
+  the FDC status; GPIP5 follows the real INTRQ while a command is in
+  flight. Drive and side select are the guest's own YM port A writes:
+  before each FDC access the queued YM writes are played at once (at most
+  ~130 us early), so the select is on the real chip before the command.
+  Drive B works too. A Gotek works like a drive. `PISTORM_FDD_DEBUG=1`
+  logs each command, status change and DMA read (`[FDD] ...`).
+
+Never: the MMU, MFP or ACIA - the box emulates them (the FDC too, when the
+build has `fdd` images) and the DMA chip, except for a real ACSI device's
+commands and the real floppy's. The real IKBD is read and its
 bytes fed to the box's IKBD model.
 
 ## Timing model
@@ -187,4 +218,5 @@ registers, a loop histogram, MFP, ACIA and exceptions, and saves
 
 ## Not yet
 
-- The real floppy drive (disk images only).
+- The real floppy drives and disk images in the same build: a build with
+  `fdd` images uses only those.

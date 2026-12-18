@@ -106,7 +106,13 @@ run_emulator() {
 			sleep 2
 			if grep -q '\[NF_STDERR\] @END' "$log"; then
 				sleep 1
-				sudo pkill -INT -f -- "--config $cfg --no-setup"
+				# pkill -f takes an extended regex: escape the path, or a
+				# results folder like "6f5035c8+dirty" (a dirty tree) makes
+				# the '+' a quantifier, nothing matches, no SIGINT is sent
+				# and the boot sits there until its time runs out (17 Dec)
+				local pat
+				pat=$(printf '%s' "--config $cfg --no-setup" | sed 's/[][\.*^$+?(){}|]/\\&/g')
+				sudo pkill -INT -f -- "$pat"
 				wait $pid
 				sleep 2                  # let the board settle between boots
 				return 0
@@ -144,6 +150,13 @@ run_suite() {
 		done
 		if [ -n "$missing" ]; then
 			record "$name" setup FAIL "no guest program(s):$missing - run tools/regress/build.sh"
+			continue
+		fi
+		# a missing ROM boots into zeros (pc 0, [PCRING] frozen) - say so
+		local romdir
+		romdir=$(psctrl_paths | awk '$1 == "rom_path" { print $2 }')
+		if [ ! -f "$rom" ] && [ ! -f "${romdir:-.}/$rom" ]; then
+			record "$name" setup FAIL "rom $rom not found (rom_path ${romdir:-unset})"
 			continue
 		fi
 		python3 "$here/mkimg.py" st "$d/boot.st" --pattern PATTERN.DAT=300000 "${args[@]}" ||

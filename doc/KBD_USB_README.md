@@ -160,6 +160,15 @@ window, the ST Box, or hung. The ST keyboard's combination is seen as the
 guest reads the keyboard, so it needs the guest to still be reading it.
 `PISTORM_HOTKEYS=0` turns both off.
 
+### IKBD clock
+
+The IKBD's time-of-day answer (`$1C` -> `$FC yy mm dd hh mm ss`) carries
+the Pi's local time (platforms/atari/ikbd_clock.c). With a real IKBD its
+reply is rewritten byte for byte on the way in; with none (quarantine or
+standalone) the whole reply is injected. A `$1B` from the guest is kept as
+an offset from the Pi's clock. `PISTORM_IKBD_CLOCK=0` turns it off. Host
+test: `make -C tools/ikbd-clock-test && tools/ikbd-clock-test/test`.
+
 ## Build (on the Pi 4)
 
 ```

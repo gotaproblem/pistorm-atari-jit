@@ -320,6 +320,17 @@
 #undef  M68K_EMULATE_EC040
 #define M68K_EMULATE_EC040          M68K_OPT_OFF
 
+/* Illegal-instruction callback, set at run time (m68k_set_illg_instr_callback).
+ * Nothing sets it in the box unless the host asks (stboxmetal with a
+ * `hostfs` line: the NatFeats HOSTDOS needs - stbox_nf.c); with none set,
+ * Musashi's default answers 0 and the 68000 takes its illegal-instruction
+ * exception as before. A build that names its own handler (-D, the
+ * hostdos bench) keeps it. */
+#if M68K_ILLG_HAS_CALLBACK == M68K_OPT_OFF
+#undef  M68K_ILLG_HAS_CALLBACK
+#define M68K_ILLG_HAS_CALLBACK      M68K_OPT_ON
+#endif
+
 /* Trace exceptions. Upstream default is OFF, which silently ignores the
  * T bit: 'ori #$A700,SR / jmp' launchers that rely on the trace exception
  * after the jump to enter the real program simply fall through into

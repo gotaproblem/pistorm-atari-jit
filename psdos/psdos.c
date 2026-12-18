@@ -58,6 +58,7 @@
 #include <unistd.h>
 
 #include "libretro.h"
+#include "psdos_net.h"
 #include "../platforms/atari/dos/psdos_proto.h"
 
 /* --------------------------------------------------------------- state -- */
@@ -326,6 +327,12 @@ static void apply_av_info(const struct retro_system_av_info *av)
 
 static bool RETRO_CALLCONV environment(unsigned cmd, void *data)
 {
+  /* The switch is on the command without its EXPERIMENTAL bit, so a case
+   * for an experimental command must drop the bit too: written plainly
+   * (GET_VFS_INTERFACE = 45 | EXPERIMENTAL) it could never match. The VFS
+   * one never did - DOSBox Pure's system-folder scan had no directory
+   * functions, found no installed OS, and its start menu never offered
+   * "Run Installed Operating System" (Windows 95, 14 Dec 2026). */
   switch (cmd & ~RETRO_ENVIRONMENT_EXPERIMENTAL) {
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
       ((struct retro_log_callback *)data)->log = core_log;
@@ -383,7 +390,10 @@ static bool RETRO_CALLCONV environment(unsigned cmd, void *data)
     case RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK:
       g_kbd_cb = ((const struct retro_keyboard_callback *)data)->callback;
       return true;
-    case RETRO_ENVIRONMENT_GET_VFS_INTERFACE: {
+    case RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE:   /* the NE2000: psdos_net.c */
+      net_set_interface((const struct retro_netpacket_callback *)data);
+      return true;
+    case RETRO_ENVIRONMENT_GET_VFS_INTERFACE & ~RETRO_ENVIRONMENT_EXPERIMENTAL: {
       struct retro_vfs_interface_info *vi = data;
       if (vi->required_interface_version > 3)
         return false;
@@ -402,10 +412,10 @@ static bool RETRO_CALLCONV environment(unsigned cmd, void *data)
     case RETRO_ENVIRONMENT_SHUTDOWN:
       g_core_exit = 1;
       return true;
-    case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+    case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE & ~RETRO_ENVIRONMENT_EXPERIMENTAL:
       *(int *)data = 3;
       return true;
-    case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
+    case RETRO_ENVIRONMENT_GET_FASTFORWARDING & ~RETRO_ENVIRONMENT_EXPERIMENTAL:
       *(bool *)data = false;
       return true;
     case RETRO_ENVIRONMENT_GET_CAN_DUPE:
@@ -596,6 +606,7 @@ static int core_open(void)
 static void core_unload_ex(int deinit)
 {
   if (g_loaded) {
+    net_stop();
     C.unload_game();
     g_loaded = 0;
   }
@@ -645,6 +656,7 @@ static int core_load(const char *path)
   }
   g_loaded = 1;
   g_used = 1;
+  net_start();                          /* the NE2000's frames to the Pi's network */
   /* the core may answer the keyboard only after a game is loaded */
   C.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
   C.set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
@@ -723,6 +735,39 @@ static inline uint32_t src_px(const uint8_t *row, int x)
   return ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
 }
 
+/* the source span a view column/row covers: [a, b), at least one pixel.
+ * Shrinking (a picture bigger than the window - Windows 95 at 800x600 and
+ * up in a 640x480 DOSGEM window) averages the span instead of picking one
+ * pixel from it: picking dropped whole rows and columns, and one-pixel
+ * lines, borders and text strokes broke up or vanished. */
+static inline void span_x(int x, int *a, int *b)
+{
+  *a = V.xmap[x];
+  *b = x + 1 < V.dw ? V.xmap[x + 1] : (int)g_src_w;
+  if (*b <= *a) *b = *a + 1;
+}
+
+static inline void span_y(int y, int *a, int *b)
+{
+  *a = V.ymap[y];
+  *b = y + 1 < V.dh ? V.ymap[y + 1] : (int)g_src_h;
+  if (*b <= *a) *b = *a + 1;
+}
+
+/* the average of the source box [xa, xb) x [ya, yb) */
+static uint32_t box_px(int xa, int xb, int ya, int yb)
+{
+  uint32_t r = 0, g = 0, b = 0, n = 0;
+  for (int y = ya; y < yb; y++) {
+    const uint8_t *row = g_src + (size_t)y * g_src_pitch;
+    for (int x = xa; x < xb; x++, n++) {
+      uint32_t p = src_px(row, x);
+      r += p >> 16; g += (p >> 8) & 255; b += p & 255;
+    }
+  }
+  return ((r + n / 2) / n) << 16 | ((g + n / 2) / n) << 8 | ((b + n / 2) / n);
+}
+
 static int surface_free(void)
 {
   return g_surf && g_surf->consumed == g_surf->serial;
@@ -756,11 +801,14 @@ static void publish(void)
     if (s0 < 0)
       return;                           /* identical: nothing to send */
     y0 = -1; y1 = -1;
-    for (int y = 0; y < V.dh; y++)
-      if (V.ymap[y] >= s0 && V.ymap[y] <= s1) {
+    for (int y = 0; y < V.dh; y++) {
+      int ya, yb;
+      span_y(y, &ya, &yb);
+      if (yb - 1 >= s0 && ya <= s1) {   /* its rows overlap the change */
         if (y0 < 0) y0 = y;
         y1 = y;
       }
+    }
     if (y0 < 0)
       return;
     y0 += V.dy;
@@ -768,14 +816,25 @@ static void publish(void)
   }
 
   double t = now_s();
+  const int shrink = V.dw < (int)g_src_w || V.dh < (int)g_src_h;
   for (int vy = y0; vy <= y1; vy++) {
     int py = vy - V.dy;
     if (py < 0 || py >= V.dh)
       continue;
-    const uint8_t *srow = g_src + (size_t)V.ymap[py] * g_src_pitch;
     uint8_t *d = g_pixels + (size_t)vy * stride + (size_t)V.dx * bytes;
-    for (int x = 0; x < V.dw; x++, d += bytes)
-      put_px(d, src_px(srow, V.xmap[x]), bpp);
+    if (!shrink) {                      /* 1:1 or bigger: each pixel as it is */
+      const uint8_t *srow = g_src + (size_t)V.ymap[py] * g_src_pitch;
+      for (int x = 0; x < V.dw; x++, d += bytes)
+        put_px(d, src_px(srow, V.xmap[x]), bpp);
+      continue;
+    }
+    int ya, yb;
+    span_y(py, &ya, &yb);
+    for (int x = 0; x < V.dw; x++, d += bytes) {
+      int xa, xb;
+      span_x(x, &xa, &xb);
+      put_px(d, box_px(xa, xb, ya, yb), bpp);
+    }
   }
   memcpy(g_prev, g_src, (size_t)g_src_pitch * g_src_h);
   g_prev_w = g_src_w;
@@ -951,6 +1010,14 @@ static void reexec_for_load(const char *path)
 {
   char buf[64];
   int fds[3] = { g_client_fd, g_listen_fd, g_shm_fd };
+  /* Unload the core first, as a normal exit does. exec throws away the
+   * process without running the core's teardown, and DOSBox Pure writes a
+   * disk image through stdio: writes still in the FILE buffer were lost.
+   * Windows 95 on a .vhd found its disk unclean and ran ScanDisk at the
+   * next boot (2 of 4 boots, 14 Dec 2026) whenever another image was
+   * opened, or the PC reset after shutting down, without quitting DOSGEM
+   * in between. */
+  core_unload_ex(1);
   /* everything the core opened (a game's ZIP, an ISO) must NOT ride
    * along into the next game's process; only our three do */
 #ifdef SYS_close_range
@@ -1360,6 +1427,7 @@ static void frame(void)
 {
   double t = now_s();
   C.run();
+  net_tick();
   double t1 = now_s();
   g_core_us = (uint32_t)((t1 - t) * 1e6);
   stats_tick(t, t1);
@@ -1404,6 +1472,7 @@ static int selftest(const char *path, double secs)
   while (now_s() - t0 < secs && !g_quit && !g_core_exit) {
     double t = now_s();
     C.run();
+    net_tick();
     double d = now_s() - t;
     busy += d;
     if (d > worst) worst = d;

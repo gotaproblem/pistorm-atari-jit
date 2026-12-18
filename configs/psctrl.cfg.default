@@ -73,6 +73,7 @@ network_netmask 255.255.255.0
 
 [apj-os]
 cpu 68040
+hbl 0
 fpu
 vga ET4000AX FVDI
 fps 60

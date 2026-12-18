@@ -166,6 +166,36 @@ static int render_boot_key(const char *key, const struct emulator_config *c,
     return 1;
   }
   if (!strcmp(key, "stbox_plane")) { snprintf(out, n, "stbox_plane %d", c->stbox_plane); return 1; }
+  if (!strcmp(key, "stbox_machine")) { snprintf(out, n, "stbox_machine %s", c->stbox_ste ? "ste" : "st"); return 1; }
+  if (!strcmp(key, "stbox_floppy")) {
+    if (!c->stbox_floppy[0])
+      out[0] = '\0';                     /* cleared: the line goes */
+    else
+      snprintf(out, n, "stbox_floppy %s", c->stbox_floppy);
+    return 1;
+  }
+  if (!strncmp(key, "stbox_ide", 9) || !strncmp(key, "stbox_acsi", 10)) {
+    const int ide = key[6] == 'i';
+    const int k = key[strlen(key) - 1] - '0';
+    const char *v;
+    if (k < 0 || k > 1)
+      return 0;
+    v = ide ? c->stbox_ide[k] : c->stbox_acsi[k];
+    if (!v[0])
+      out[0] = '\0';                     /* no disk: no line */
+    else
+      snprintf(out, n, "%s %s", key, v);
+    return 1;
+  }
+  if (!strcmp(key, "stbox_cpu_speed")) {
+    snprintf(out, n, "stbox_cpu_speed %s", c->stbox_16mhz ? "16mhz" : "8mhz");
+    return 1;
+  }
+  if (!strcmp(key, "stbox_hostfs")) {
+    snprintf(out, n, "stbox_hostfs %s",
+             c->stbox_hostfs == 2 ? "rw" : c->stbox_hostfs == 1 ? "ro" : "off");
+    return 1;
+  }
   if (!strcmp(key, "jit_cache")) {
     if (!c->jit_cache_set)
       return 0;
@@ -220,6 +250,8 @@ static int flush_unseen(FILE *out, const struct emulator_config *cfg,
       continue;
     if (!render_key(psctrl_settings_key_at(i), cfg, rendered, sizeof(rendered)))
       continue;
+    if (!rendered[0])
+      continue;                          /* rendered empty: no line at all */
     if (!wrote)
       fprintf(out, "# --- written by PSCTRL ---\n");
     fprintf(out, "%s\n", rendered);
@@ -357,7 +389,8 @@ int config_file_save(const char *path, const struct emulator_config *cfg)
                 dup = 1;
               seen[i] = 1;
             }
-          if (!dup)
+          /* rendered empty = the setting is cleared: its line goes */
+          if (!dup && rendered[0])
             fprintf(out, "%s\n", rendered);
           continue;
         }

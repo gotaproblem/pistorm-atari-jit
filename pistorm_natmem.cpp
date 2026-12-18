@@ -38,6 +38,7 @@
 #include "platforms/atari/audio/ym2149.h"
 #include "platforms/atari/st_blitter.h"
 #include "platforms/atari/kbd_usb.h"
+#include "platforms/atari/ikbd_clock.h"
 #include "platforms/atari/joy_usb.h"
 #include "platforms/atari/psvidel/psvidel.h"
 #include "platforms/atari/falcon/falcon.h"
@@ -3258,6 +3259,7 @@ static inline uae_u32 hw_bus_wget(uaecptr a)
  * shortened the routine's delay. Without a model, or across a counter
  * reload, the read is left as it came. */
 extern "C" int64_t pistorm_gov_read_behind_ns, pistorm_gov_read_behind_at;   /* events.cpp */
+extern "C" void pistorm_gov_sync_read(void);                                 /* events.cpp */
 /* the last 32 reads of the counter's low byte: what the bus gave, what
  * the guest got and why (B = back-dated in a beam-timed handler, P =
  * back-dated in a poll, - = as read). Printed by the CPU_DIAG crash
@@ -3796,8 +3798,9 @@ static inline uae_u8 kbd_acia_data_read(void)
      * The hotkeys watch only FRESH bytes (RDRF set before the read: a
      * guest may read the data register twice and get the same byte), so
      * the status is sampled first - a status read clears nothing. */
-    int fresh = kbd_hotkeys_on() && (ps_acia_kbd_read8(KBD_ACIA_CTRL) & 0x01);
-    uae_u8 v = ps_acia_kbd_read8(KBD_ACIA_DATA);
+    int fresh = (kbd_hotkeys_on() || ikbd_clock_on()) &&
+                (ps_acia_kbd_read8(KBD_ACIA_CTRL) & 0x01);
+    uae_u8 v = ikbd_clock_rx(ps_acia_kbd_read8(KBD_ACIA_DATA), fresh);
     if (kbd_hotkeys_on())
         kbd_hotkey_ikbd_byte(v, fresh);
     return kbd_native_rx_filter(v);
@@ -3868,6 +3871,10 @@ static inline uae_u32 hw_mfp_wget(uaecptr a)
         pistorm_buserr(a, 0, true, sz_word);
         return v;
     }
+    if ((a | 1u) == 0x00FFFA21u && (mfp_hub_tbcr() & 0x0Fu) == 8u) {
+        pistorm_gov_sync_read();           /* see hw_mfp_bget */
+        pistorm_gov_read_behind_ns = 0;
+    }
     {
         uae_u16 v = mfp_read16_retry(a);
         pistorm_buserr(a, 0, true, sz_word);
@@ -3893,6 +3900,17 @@ static inline uae_u32 hw_mfp_bget(uaecptr a)
         uae_u8 v = mfp_gpip_shim(mfp_gpip_read(a));
         pistorm_buserr(a, 0, true, sz_byte);
         return v;
+    }
+    /* Timer B's count in event-count mode is the beam's line count: a
+     * handler polling it for a line (BTOS's Timer B: cmpi.b #$C5,$FA21 /
+     * bge, then the 60 Hz bottom-border switch) must meet the real beam
+     * at each read, as a $FF8209 poll does. Unpaced, the loop ran ~3x
+     * fast inside the handler, the guest got ~140 us ahead, and the
+     * 60 Hz write after it waited that lead out and landed on line 265,
+     * three lines past the GLUE's line-262 decision: no lower border. */
+    if (a == 0x00FFFA21u && (mfp_hub_tbcr() & 0x0Fu) == 8u) {
+        pistorm_gov_sync_read();
+        pistorm_gov_read_behind_ns = 0;    /* back-dating is $FF8209's only */
     }
     {
         uae_u8 v = mfp_read8_retry(a);
@@ -4538,7 +4556,7 @@ static void hw_lput_raw(uaecptr a, uae_u32 v)
                     ((uae_u32)kbd_usb_ctrl_filter((uae_u8)(v >> 24)) << 24);
                 kbd_usb_tx_snoop((uae_u8)(v >> 8));      /* $FFFC02      */
             }
-            else if (a == KBD_ACIA_CTRL && kbd_native_mouse_enabled())
+            else if (a == KBD_ACIA_CTRL && kbd_native_tx_wanted())
                 kbd_native_tx_snoop((uae_u8)(v >> 8));   /* $FFFC02      */
             if (a == KBD_ACIA_CTRL)
                 ps_acia_kbd_ctrl_written((uint8_t)(v >> 24));
@@ -4667,7 +4685,7 @@ static void hw_wput_raw(uaecptr a, uae_u32 v)
                 else if (a == KBD_ACIA_DATA)
                     kbd_usb_tx_snoop((uae_u8)(v >> 8));
             }
-            else if (a == KBD_ACIA_DATA && kbd_native_mouse_enabled())
+            else if (a == KBD_ACIA_DATA && kbd_native_tx_wanted())
                 kbd_native_tx_snoop((uae_u8)(v >> 8));
             if (a == KBD_ACIA_CTRL)
                 ps_acia_kbd_ctrl_written((uint8_t)(v >> 8));
@@ -4790,7 +4808,7 @@ static void hw_bput_raw(uaecptr a, uae_u32 v)
                 else if (a == KBD_ACIA_DATA)
                     kbd_usb_tx_snoop((uae_u8)v);
             }
-            else if (a == KBD_ACIA_DATA && kbd_native_mouse_enabled())
+            else if (a == KBD_ACIA_DATA && kbd_native_tx_wanted())
                 kbd_native_tx_snoop((uae_u8)v);
             if (a == KBD_ACIA_CTRL)
                 ps_acia_kbd_ctrl_written((uint8_t)v);
@@ -6057,6 +6075,43 @@ static addrbank pistorm_vga_io = {
 /* map one 64KB-aligned region into the bank table (mirrors map_banks) */
 /* ------------------------------------------------------------------ */
 
+/* JIT memory-guard table: one byte per 64 KB page, kept in step with
+ * mem_banks[] by jit_grd_set() - the only two writers of mem_banks[] are
+ * the fill loop in the natmem setup and map_region(). bit0 = the bank's
+ * jit_read_flag is non-zero (reads take the handler), bit1 = its
+ * jit_write_flag is (writes do). The JIT keeps its base in x26 and tests
+ * one bit, instead of loading regs.mem_banks, the bank pointer and the
+ * flag. Starts all-handler (0x03) until the map is built. */
+extern "C" { uae_u8 jit_grd_tab[65536]; }
+__attribute__((constructor)) static void jit_grd_tab_init(void)
+{
+    memset(jit_grd_tab, 0x03, sizeof jit_grd_tab);
+}
+/* The JIT tests [jit_fast_base, +jit_fast_len) with sub+cmp before it
+ * touches the table: the contiguous run of all-inline pages starting at
+ * TT_RAM_BASE, set at the end of jit_mem_init(). Any later map change
+ * that puts a handler page in the run drops the run to zero length
+ * (the table alone is then used, still correct). */
+extern "C" { uae_u32 jit_fast_base = 0, jit_fast_len = 0; }
+static inline void jit_grd_set(unsigned page, const addrbank *b)
+{
+    uae_u8 v = (uae_u8)((b->jit_read_flag ? 1 : 0) | (b->jit_write_flag ? 2 : 0));
+    jit_grd_tab[page] = v;
+    if (v && jit_fast_len &&
+        (uae_u32)(page << 16) - jit_fast_base < jit_fast_len)
+        jit_fast_len = 0;
+}
+static void jit_fast_run_compute(void)
+{
+    unsigned p = TT_RAM_BASE >> 16, n = 0;
+    while (p + n < 65536 && jit_grd_tab[p + n] == 0)
+        n++;
+    jit_fast_base = TT_RAM_BASE;
+    jit_fast_len = n << 16;
+    printf("[JIT] inline run: 0x%08x + 0x%08x (%u KB)\n",
+           jit_fast_base, jit_fast_len, jit_fast_len >> 10);
+}
+
 static void map_region(uaecptr start, uint32_t len, addrbank *b)
 {
     /* 24-BIT MIRRORS. A 68000 has 24 address pins: bits 24-31 of any
@@ -6098,6 +6153,7 @@ static void map_region(uaecptr start, uint32_t len, addrbank *b)
         {
             unsigned page = bankindex((uint32_t)a);
             mem_banks[page] = b;
+            jit_grd_set(page, b);
             if (b->baseaddr)
                 baseaddr[page] = b->baseaddr - (start + hi); // host = baseaddr[page] + addr
             else
@@ -6182,9 +6238,164 @@ static void stram_alias_apply_banks(void)
 /* x0 is arg(adr)->result; x19-x28 (incl the JIT's R_MEMSTART=x27 and   */
 /* R_REGSTRUCT=x28) are callee-saved and preserved by the C helper.    */
 /* ------------------------------------------------------------------ */
+/* shifter_mirror.c: is [a, a+len) all in the stram_direct window (writes
+ * neither logged nor on the bus)? Asked on the CPU thread at each VBL. */
+extern "C" int pistorm_stram_unhooked(uint32_t a, uint32_t len)
+{
+    if (!len)
+        return 0;
+    for (uint32_t p = a & ~0xFFFFu; p < a + len; p += 0x10000u)
+        if (mem_banks[bankindex(p)] != &pistorm_lowram_bank)
+            return 0;
+    return 1;
+}
+
 extern "C" uae_u32 pistorm_grd_dispatch_l(uae_u32 adr) { return mem_banks[bankindex(adr)]->lget(adr); }
 extern "C" uae_u32 pistorm_grd_dispatch_w(uae_u32 adr) { return mem_banks[bankindex(adr)]->wget(adr); }
 extern "C" uae_u32 pistorm_grd_dispatch_b(uae_u32 adr) { return mem_banks[bankindex(adr)]->bget(adr); }
+
+/* PISTORM_JIT_GUARD=3 (Emu68 mode): the same idea for writes and for
+ * get_n_addr. Write trampolines preserve x0-x18 and x30 (x0 = adr and
+ * x1 = value are still allocated guest registers in the JIT's view, so
+ * they must come back intact too). The xlate trampoline is x0-in/x0-out
+ * like the read ones. x19-x28 are callee-saved by the C helpers. */
+extern "C" void pistorm_grd_wdispatch_l(uae_u32 adr, uae_u32 v) { mem_banks[bankindex(adr)]->lput(adr, v); }
+extern "C" void pistorm_grd_wdispatch_w(uae_u32 adr, uae_u32 v) { mem_banks[bankindex(adr)]->wput(adr, v); }
+extern "C" void pistorm_grd_wdispatch_b(uae_u32 adr, uae_u32 v) { mem_banks[bankindex(adr)]->bput(adr, v); }
+extern "C" uae_u8 *pistorm_grd_dispatch_x(uae_u32 adr) { return mem_banks[bankindex(adr)]->xlateaddr(adr); }
+
+#define PISTORM_GRD_WTRAMP(name, target)        \
+    ".global " name "\n"                        \
+    name ":\n"                                  \
+    "  sub  sp, sp, #160\n"                     \
+    "  stp  x0,  x1,  [sp, #0]\n"               \
+    "  stp  x2,  x3,  [sp, #16]\n"              \
+    "  stp  x4,  x5,  [sp, #32]\n"              \
+    "  stp  x6,  x7,  [sp, #48]\n"              \
+    "  stp  x8,  x9,  [sp, #64]\n"              \
+    "  stp  x10, x11, [sp, #80]\n"              \
+    "  stp  x12, x13, [sp, #96]\n"              \
+    "  stp  x14, x15, [sp, #112]\n"             \
+    "  stp  x16, x17, [sp, #128]\n"             \
+    "  stp  x18, x30, [sp, #144]\n"             \
+    "  bl   " target "\n"                       \
+    "  ldp  x0,  x1,  [sp, #0]\n"               \
+    "  ldp  x2,  x3,  [sp, #16]\n"              \
+    "  ldp  x4,  x5,  [sp, #32]\n"              \
+    "  ldp  x6,  x7,  [sp, #48]\n"              \
+    "  ldp  x8,  x9,  [sp, #64]\n"              \
+    "  ldp  x10, x11, [sp, #80]\n"              \
+    "  ldp  x12, x13, [sp, #96]\n"              \
+    "  ldp  x14, x15, [sp, #112]\n"             \
+    "  ldp  x16, x17, [sp, #128]\n"             \
+    "  ldp  x18, x30, [sp, #144]\n"             \
+    "  add  sp, sp, #160\n"                     \
+    "  ret\n"
+
+/* PISTORM_JIT_GUARD=4: loads/xlate take the address in x4 and return the
+ * result in x4; stores take the address in x3 and the value in x4 (never
+ * x2: the JIT's call sequence loads the target address into x2). Every
+ * other register, x0 and x1 included, is preserved - guest registers never have to leave
+ * their host registers for a slow access. */
+#define PISTORM_GRD_RTRAMP2(name, target)       \
+    ".global " name "\n"                        \
+    name ":\n"                                  \
+    "  sub  sp, sp, #160\n"                     \
+    "  stp  x0,  x1,  [sp, #0]\n"               \
+    "  stp  x2,  x3,  [sp, #16]\n"              \
+    "  stp  x5,  x6,  [sp, #32]\n"              \
+    "  stp  x7,  x8,  [sp, #48]\n"              \
+    "  stp  x9,  x10, [sp, #64]\n"              \
+    "  stp  x11, x12, [sp, #80]\n"              \
+    "  stp  x13, x14, [sp, #96]\n"              \
+    "  stp  x15, x16, [sp, #112]\n"             \
+    "  stp  x17, x18, [sp, #128]\n"             \
+    "  str  x30,      [sp, #144]\n"             \
+    "  mov  w0, w4\n"                           \
+    "  bl   " target "\n"                       \
+    "  mov  x4, x0\n"                           \
+    "  ldp  x0,  x1,  [sp, #0]\n"               \
+    "  ldp  x2,  x3,  [sp, #16]\n"              \
+    "  ldp  x5,  x6,  [sp, #32]\n"              \
+    "  ldp  x7,  x8,  [sp, #48]\n"              \
+    "  ldp  x9,  x10, [sp, #64]\n"              \
+    "  ldp  x11, x12, [sp, #80]\n"              \
+    "  ldp  x13, x14, [sp, #96]\n"              \
+    "  ldp  x15, x16, [sp, #112]\n"             \
+    "  ldp  x17, x18, [sp, #128]\n"             \
+    "  ldr  x30,      [sp, #144]\n"             \
+    "  add  sp, sp, #160\n"                     \
+    "  ret\n"
+#define PISTORM_GRD_WTRAMP2(name, target)       \
+    ".global " name "\n"                        \
+    name ":\n"                                  \
+    "  sub  sp, sp, #160\n"                     \
+    "  stp  x0,  x1,  [sp, #0]\n"               \
+    "  stp  x2,  x3,  [sp, #16]\n"              \
+    "  stp  x4,  x5,  [sp, #32]\n"              \
+    "  stp  x6,  x7,  [sp, #48]\n"              \
+    "  stp  x8,  x9,  [sp, #64]\n"              \
+    "  stp  x10, x11, [sp, #80]\n"              \
+    "  stp  x12, x13, [sp, #96]\n"              \
+    "  stp  x14, x15, [sp, #112]\n"             \
+    "  stp  x16, x17, [sp, #128]\n"             \
+    "  stp  x18, x30, [sp, #144]\n"             \
+    "  mov  w0, w3\n"                           \
+    "  mov  w1, w4\n"                           \
+    "  bl   " target "\n"                       \
+    "  ldp  x0,  x1,  [sp, #0]\n"               \
+    "  ldp  x2,  x3,  [sp, #16]\n"              \
+    "  ldp  x4,  x5,  [sp, #32]\n"              \
+    "  ldp  x6,  x7,  [sp, #48]\n"              \
+    "  ldp  x8,  x9,  [sp, #64]\n"              \
+    "  ldp  x10, x11, [sp, #80]\n"              \
+    "  ldp  x12, x13, [sp, #96]\n"              \
+    "  ldp  x14, x15, [sp, #112]\n"             \
+    "  ldp  x16, x17, [sp, #128]\n"             \
+    "  ldp  x18, x30, [sp, #144]\n"             \
+    "  add  sp, sp, #160\n"                     \
+    "  ret\n"
+
+__asm__(
+".text\n"
+".p2align 2\n"
+PISTORM_GRD_WTRAMP("pistorm_grd_wslow_l", "pistorm_grd_wdispatch_l")
+PISTORM_GRD_WTRAMP("pistorm_grd_wslow_w", "pistorm_grd_wdispatch_w")
+PISTORM_GRD_WTRAMP("pistorm_grd_wslow_b", "pistorm_grd_wdispatch_b")
+PISTORM_GRD_RTRAMP2("pistorm_grd_slow2_l", "pistorm_grd_dispatch_l")
+PISTORM_GRD_RTRAMP2("pistorm_grd_slow2_w", "pistorm_grd_dispatch_w")
+PISTORM_GRD_RTRAMP2("pistorm_grd_slow2_b", "pistorm_grd_dispatch_b")
+PISTORM_GRD_RTRAMP2("pistorm_grd_slow2_x", "pistorm_grd_dispatch_x")
+PISTORM_GRD_WTRAMP2("pistorm_grd_wslow2_l", "pistorm_grd_wdispatch_l")
+PISTORM_GRD_WTRAMP2("pistorm_grd_wslow2_w", "pistorm_grd_wdispatch_w")
+PISTORM_GRD_WTRAMP2("pistorm_grd_wslow2_b", "pistorm_grd_wdispatch_b")
+".global pistorm_grd_slow_x\n"
+"pistorm_grd_slow_x:\n"
+"  sub  sp, sp, #160\n"
+"  stp  x1,  x2,  [sp, #0]\n"
+"  stp  x3,  x4,  [sp, #16]\n"
+"  stp  x5,  x6,  [sp, #32]\n"
+"  stp  x7,  x8,  [sp, #48]\n"
+"  stp  x9,  x10, [sp, #64]\n"
+"  stp  x11, x12, [sp, #80]\n"
+"  stp  x13, x14, [sp, #96]\n"
+"  stp  x15, x16, [sp, #112]\n"
+"  stp  x17, x18, [sp, #128]\n"
+"  str  x30,      [sp, #144]\n"
+"  bl   pistorm_grd_dispatch_x\n"
+"  ldp  x1,  x2,  [sp, #0]\n"
+"  ldp  x3,  x4,  [sp, #16]\n"
+"  ldp  x5,  x6,  [sp, #32]\n"
+"  ldp  x7,  x8,  [sp, #48]\n"
+"  ldp  x9,  x10, [sp, #64]\n"
+"  ldp  x11, x12, [sp, #80]\n"
+"  ldp  x13, x14, [sp, #96]\n"
+"  ldp  x15, x16, [sp, #112]\n"
+"  ldp  x17, x18, [sp, #128]\n"
+"  ldr  x30,      [sp, #144]\n"
+"  add  sp, sp, #160\n"
+"  ret\n"
+);
 
 __asm__(
 ".text\n"
@@ -6358,8 +6569,10 @@ extern "C" void jit_mem_init(void)
      * (offset 0x6c) on every access, so a NULL slot => SIGSEGV at host 0x6c.
      * Fill the ENTIRE 32-bit space (incl. 32-bit Atari I/O at 0xFFFF8xxx, which
      * is above GUEST_RESERVE) with the dummy bus bank first, then overlay. */
-    for (uint32_t i = 0; i < MEMORY_BANKS; i++)
+    for (uint32_t i = 0; i < MEMORY_BANKS; i++) {
         mem_banks[i] = &pistorm_dummy_bank;
+        jit_grd_set(i, &pistorm_dummy_bank);
+    }
 
     /* Default the whole space to the bus (handler) so any UNDECODED access still
      * reaches real hardware and can take a genuine BERR; then overlay the
@@ -6492,6 +6705,7 @@ extern "C" void jit_mem_init(void)
 
     if (tt_ram_available)
         map_region(TT_RAM_BASE, tt_ram_size, &pistorm_ttram_bank);
+    jit_fast_run_compute();
     // pistorm_bank_profile_init ();
 
     /* Force full-distrust off for direct regions, on for I/O via the bank

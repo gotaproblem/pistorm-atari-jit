@@ -19,6 +19,11 @@ Then add-ons can be developed, such as
 - [x] FDD Emulation [implemented]
 - [x] Host MP3 playback via NatFeats (mixed with ST sound, SDL3) [implemented]
 - [x] A/V screen recording (hardware H.264 + sound, see capmux.sh) [implemented]
+  - press `r` in the emulator's terminal to start, `r` again to stop (stops by
+    itself after 4 hours or with under 512 MB free); then `./capmux.sh --latest`
+    makes the .mkv
+  - `PISTORM_REC_FPS` (25), `PISTORM_REC_VB` (bits/s, 4000000);
+    `PISTORM_REC_MODE=mjpg` or `png` record without the hardware encoder
 - [x] Host VIDEO playback via NatFeats - MP4/MKV/AVI, hardware H.264, own DRM overlay plane (see [doc/VIDEO.md](doc/VIDEO.md)) [implemented]
 - [x] Falcon Videl + SuperVidel on HDMI - Falcon/SV modes, video RAM, SuperBlitter, XBIOS TSR (see [doc/PSVIDEL.md](doc/PSVIDEL.md)) [implemented]
 - [x] Falcon DSP56001 + sound matrix/DMA on HDMI - clean-room 56001 core, host port, SSI, CODEC (see platforms/atari/falcon/README.md) [implemented]
