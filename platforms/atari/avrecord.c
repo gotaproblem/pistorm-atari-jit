@@ -302,9 +302,8 @@ static int enc_open(int w, int h, int fps)
 
     g_vfd = open(dev, O_RDWR | O_NONBLOCK);
     if (g_vfd < 0) {
-        fprintf(stderr, "[AVREC] open %s: %s (no HW encoder? "
-                "set PISTORM_REC_DEV or use PISTORM_RECORD_PNG=1)\n",
-                dev, strerror(errno));
+        fprintf(stderr, "[AVREC] open %s: %s (no hardware H.264 encoder: the Pi 5 has "
+                "none; PISTORM_REC_DEV names another)\n", dev, strerror(errno));
         return -1;
     }
 
