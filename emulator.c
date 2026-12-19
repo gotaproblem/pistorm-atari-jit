@@ -3192,6 +3192,11 @@ int main (int argc, char *argv[])
     return 1;
   }
   emulator_config_set_current(config);
+  /* The board's clock chip, if it has one (Mega ST, or an ST with one at
+   * $FFFC20): TOS/EmuTOS read the date from it, not from the IKBD, so it
+   * is set from the Pi's clock here, before the ST runs (native_probe.c). */
+  np_rtc_set_pi_time ();
+
   /* THE STE SHIFTER ON AN ST BOARD. `shifter ste` (machine ste) gives the
    * guest the STE video registers - fine screen address $FF820D, line
    * width $FF820F, fine scroll $FF8265 - and the HDMI mirror plays them.

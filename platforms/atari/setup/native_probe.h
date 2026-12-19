@@ -68,6 +68,12 @@ int np_board_ste(void);
  * once and remembered, as np_board_ste. */
 int np_board_blitter(void);
 
+/* The board's clock chip (Mega ST RP5C15 at $FFFC21), if it answers: set
+ * from the Pi's local time, so TOS/EmuTOS read the right date. 1 set,
+ * 0 no chip (or PISTORM_RTC_SET=0), -1 it did not read back. Bus needed,
+ * 68k not running. */
+int np_rtc_set_pi_time(void);
+
 /* Copy the real ROM (r->rom_base, r->rom_size) to `path`. 0 or -1. */
 int np_copy_rom(const struct np_result *r, const char *path);
 

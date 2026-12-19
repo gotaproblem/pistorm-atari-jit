@@ -14,6 +14,8 @@
 #include <errno.h>
 #include <unistd.h>
 #include <pwd.h>
+#include <time.h>
+#include <strings.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 
@@ -80,6 +82,74 @@ int np_board_ste(void)
                known ? "STE" : "ST", known ? "answers" : "does not answer");
     }
     return known;
+}
+
+
+/* THE BOARD'S CLOCK CHIP, SET FROM THE PI. A Mega ST (or an ST with a
+ * clock fitted at $FFFC20) has an RP5C15: TOS and EmuTOS find it and take
+ * the date and time from it, never asking the IKBD (so ikbd_clock.c's
+ * answer is not used). Unset, or with a flat battery, it holds nonsense -
+ * 19 Dec 2026, a Pi 5 board answering $FFFC21: EmuTOS showed the wrong
+ * date. The Pi's clock is the network's, so it is written into the chip
+ * here, before the ST runs; a time the Atari sets afterwards (Control
+ * Panel, MiNT date) goes into the chip as usual.
+ *
+ * RP5C15, register n at $FFFC21 + 2n, 4 bits each (Hatari's rtc.c and the
+ * datasheet): bank 0 - 0/1 seconds, 2/3 minutes, 4/5 hours, 6 day of week,
+ * 7/8 day, 9/10 month, 11/12 year since 1980; bank 1 - 10 (A) 12/24-hour
+ * select (1 = 24), 11 (B) leap-year counter (year % 4); 13 (D) mode:
+ * bit 0 bank, bit 3 timer enable. Stopped while written, started at the
+ * Pi's second boundary. Off with PISTORM_RTC_SET=0. */
+#define RTC_REG(n) (0x00FFFC21u + 2u * (n))
+static void rtc_w(int n, int v) { ps_write_8(RTC_REG(n), (uint8_t)(v & 0x0F)); }
+static int  rtc_r(int n)        { return ps_read_8(RTC_REG(n)) & 0x0F; }
+
+int np_rtc_set_pi_time(void)
+{
+    const char *e = getenv("PISTORM_RTC_SET");
+    if (e && (*e == '0' || !strcasecmp(e, "off") || !strcasecmp(e, "false")))
+        return 0;
+    uint8_t old_fc = fc;
+    fc = FC_SUPER_DATA;
+    const int have = answers(REG_MEGARTC);
+    g_buserr = 0;
+    if (!have) { fc = old_fc; return 0; }
+
+    /* wait for the Pi's next second: the chip then starts on it */
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    usleep((useconds_t)((1000000000L - ts.tv_nsec) / 1000L));
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    const int yr = tm.tm_year + 1900 - 1980;          /* the chip's year */
+    if (yr < 0 || yr > 99) { fc = old_fc; return 0; }
+
+    rtc_w(13, 0x1);                 /* bank 1, timer stopped */
+    rtc_w(10, 1);                   /* 24-hour */
+    rtc_w(11, (tm.tm_year + 1900) % 4);
+    rtc_w(13, 0x0);                 /* bank 0, timer stopped */
+    const int v[13] = { tm.tm_sec % 10, tm.tm_sec / 10, tm.tm_min % 10, tm.tm_min / 10,
+                        tm.tm_hour % 10, tm.tm_hour / 10, tm.tm_wday,
+                        tm.tm_mday % 10, tm.tm_mday / 10,
+                        (tm.tm_mon + 1) % 10, (tm.tm_mon + 1) / 10, yr % 10, yr / 10 };
+    for (int n = 0; n < 13; n++)
+        rtc_w(n, v[n]);
+    rtc_w(13, 0x8);                 /* bank 0, timer running */
+
+    /* read it back: date and hours:minutes (seconds may have moved on) */
+    const int d  = rtc_r(8) * 10 + rtc_r(7), mo = rtc_r(10) * 10 + rtc_r(9);
+    const int y  = rtc_r(12) * 10 + rtc_r(11) + 1980;
+    const int h  = rtc_r(5) * 10 + rtc_r(4), mi = rtc_r(3) * 10 + rtc_r(2);
+    const int ok = d == tm.tm_mday && mo == tm.tm_mon + 1 && y == tm.tm_year + 1900 &&
+                   h == tm.tm_hour && mi == tm.tm_min;
+    g_buserr = 0;
+    fc = old_fc;
+    fprintf(stderr, "[RTC] board clock chip ($FFFC21) set from the Pi: %04d-%02d-%02d %02d:%02d:%02d"
+            " - reads back %04d-%02d-%02d %02d:%02d%s (PISTORM_RTC_SET=0: leave it alone)\n",
+            tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+            y, mo, d, h, mi, ok ? "" : " - DIFFERENT: the chip did not take it");
+    return ok ? 1 : -1;
 }
 
 int np_board_blitter(void)
