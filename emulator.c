@@ -3192,6 +3192,26 @@ int main (int argc, char *argv[])
     return 1;
   }
   emulator_config_set_current(config);
+  /* The board's clock chip, if it has one (Mega ST, or an ST with one at
+   * $FFFC20): TOS/EmuTOS read the date from it, not from the IKBD, so it
+   * is set from the Pi's clock here, before the ST runs (native_probe.c). */
+  np_rtc_set_pi_time ();
+  /* EmuTOS reads the TT/Falcon clock at $FF8961, which an ST has not - the
+   * Aranym build reads nothing else (no IKBD $1C), so its date was wrong:
+   * that clock is answered from the Pi's (falcon_tos.c). PISTORM_NVRAM_CLOCK=0
+   * leaves it to the bus. */
+  if (config->rom.rom_ptr && config->rom.rom_size > 0x30 &&
+      !memcmp ((const uint8_t *)config->rom.rom_ptr + 0x2C, "ETOS", 4))
+  {
+    const char *nc = getenv ("PISTORM_NVRAM_CLOCK");
+    if (!(nc && *nc == '0'))
+    {
+      falcon_tos_st_clock (1);
+      fprintf (stderr, "[RTC] EmuTOS: its TT/Falcon clock ($FF8961) answered from the Pi's "
+               "time (PISTORM_NVRAM_CLOCK=0: off)\n");
+    }
+  }
+
   /* THE STE SHIFTER ON AN ST BOARD. `shifter ste` (machine ste) gives the
    * guest the STE video registers - fine screen address $FF820D, line
    * width $FF820F, fine scroll $FF8265 - and the HDMI mirror plays them.

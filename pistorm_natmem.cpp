@@ -3209,9 +3209,30 @@ static inline int hw_mfp_addr(uaecptr a)
     return a >= HW_PAGE_MFP && a < FPU_REG_BASE;
 }
 
+/* CLOCK DIAGNOSTIC (PISTORM_CLOCK_DIAG=1): the first 48 guest accesses to
+ * the Mega ST clock chip ($FFFC20-$FFFC3F) and the TT/Falcon NVRAM clock
+ * ($FF8960-$FF8963), with the value and whether the bus errored - which
+ * clock a TOS reads (19 Dec 2026: EmuTOS's date wrong on a board where
+ * $FFFC21 answers but holds nothing). */
+extern "C" uint32_t pistorm_cur_pc(void);  /* cpu/newcpu.cpp */
+static void clock_diag(uaecptr a, uae_u32 v, int write, int size)
+{
+    static int on = -1, n;
+    a &= 0x00FFFFFFu;
+    if (!((a >= 0x00FFFC20u && a <= 0x00FFFC3Fu) || (a >= 0x00FF8960u && a <= 0x00FF8963u)))
+        return;
+    if (on < 0) { const char *e = getenv("PISTORM_CLOCK_DIAG"); on = e && *e == '1'; }
+    if (!on || n >= 48) return;
+    n++;
+    fprintf(stderr, "[CLOCKDIAG] %s.%c $%06X = $%0*X%s (pc %06X)\n", write ? "W" : "R",
+            size == 1 ? 'b' : size == 2 ? 'w' : 'l', (unsigned)a, size * 2, (unsigned)v,
+            g_buserr ? " BUS ERROR" : "", (unsigned)pistorm_cur_pc());
+}
+
 static inline uae_u32 hw_bus_lget(uaecptr a)
 {
     uae_u32 v = ps_bus_lget(a);
+    clock_diag(a, v, 0, 4);
     pistorm_buserr(a, 0, true, sz_long);
     return v;
 }
@@ -3219,6 +3240,7 @@ static inline uae_u32 hw_bus_lget(uaecptr a)
 static inline uae_u32 hw_bus_wget(uaecptr a)
 {
     uae_u16 v = ps_read_16(a);
+    clock_diag(a, v, 0, 2);
     pistorm_buserr(a, 0, true, sz_word);
     return v;
 }
@@ -3386,6 +3408,7 @@ static inline uae_u32 hw_bus_bget(uaecptr a)
         return v;
     }
     uae_u8 v = ps_read_8(a);
+    clock_diag(a, v, 0, 1);
     pistorm_buserr(a, 0, true, sz_byte);
     return v;
 }
@@ -3449,18 +3472,21 @@ static inline uae_u32 hw_joypad_get(uaecptr a, int size)
 static inline void hw_bus_lput(uaecptr a, uae_u32 v)
 {
     ps_bus_lput(a, v);
+    clock_diag(a, v, 1, 4);
     pistorm_buserr(a, v, false, sz_long);
 }
 
 static inline void hw_bus_wput(uaecptr a, uae_u32 v)
 {
     ps_write_16(a, (uae_u16)v);
+    clock_diag(a, v, 1, 2);
     pistorm_buserr(a, v, false, sz_word);
 }
 
 static inline void hw_bus_bput(uaecptr a, uae_u32 v)
 {
     ps_write_8(a, (uae_u8)v);
+    clock_diag(a, v, 1, 1);
     pistorm_buserr(a, v, false, sz_byte);
 }
 
