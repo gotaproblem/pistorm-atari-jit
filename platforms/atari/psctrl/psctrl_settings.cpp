@@ -78,6 +78,15 @@ static struct emulator_config g_boot;
 static int g_boot_ready = 0;
 static int g_boot_dirty = 0;
 
+/* games_path: PSGAMES's games folder, a host directory. It is APJ-OS's
+ * setting, not the machine's, so it lives here rather than in struct
+ * emulator_config: the .cfg parser hands the key over unrecognised
+ * (psctrl_settings_config_key) and the writer asks for it by name
+ * (psctrl_settings_render_key) - nothing outside this file changes, and
+ * nothing else needs rebuilding. Live: PSGAMES reads it whenever it
+ * scans. "" = not set yet (PSGAMES asks for it). */
+static char g_games_path[PATH_MAX];
+
 static void boot_seed(void)
 {
   const struct emulator_config *cfg;
@@ -854,6 +863,10 @@ LIVE_INT("stbox_slice_cyc", "Admission slice", PS_TAB_STBOX, PS_U_CYC,
          8, 4096, 8, &pst_stbox_slice_cyc, NULL),
 LIVE_BOOL("stbox_telemetry", "Telemetry", PS_TAB_STBOX, &pst_stbox_telemetry, NULL),
 RO_INT("stbox_running", "Box running", PS_TAB_STBOX, PS_U_NONE, sg_running),
+/* the folder PSGAMES (the games launcher) scans for .ST/.MSA images and
+ * their box art; picked with the GEM file selector like the disks */
+ITEM("games_path", "Games folder (PSGAMES)", PS_TAB_STBOX, PS_K_STR, PS_C_LIVE,
+     PS_U_NONE, 0, 0, 0, NULL, 0, PS_F_NEWLINE, NULL, jg_zero, NULL, NULL),
 
 /* ---------------------------------------------------------- Floppy --- */
 ITEM("floppy_a", "Drive A:", PS_TAB_FLOPPY, PS_K_STR, PS_C_LIVE, PS_U_NONE,
@@ -1024,6 +1037,7 @@ void psctrl_apply_pending(void)
 /* ------------------------------------------------------------------ */
 
 static char *box_disk_field(const char *name);   /* below, by the lists */
+static int host_to_gemdos(const char *host, char *out, size_t n);
 
 static const char *item_str(const struct ps_item *it)
 {
@@ -1044,6 +1058,15 @@ static const char *item_str(const struct ps_item *it)
   }
   if (char *d = box_disk_field(it->name)) {
     return d[0] ? d : "(none)";
+  }
+  if (!strcmp(it->name, "games_path")) {
+    /* as the guest sees it (Z:\games\), which is what PSGAMES scans;
+     * the host path if no hostfs drive reaches it (PSGAMES then asks) */
+    if (!g_games_path[0])
+      return "(none)";
+    if (host_to_gemdos(g_games_path, buf, sizeof buf))
+      return buf;
+    return g_games_path;
   }
   if (!strcmp(it->name, "floppy_a") || !strcmp(it->name, "floppy_b")) {
     int drive = it->name[7] == 'b';
@@ -1113,6 +1136,42 @@ static int item_setstr(const struct ps_item *it, const char *s)
     snprintf(g_boot.stbox_tos, sizeof(g_boot.stbox_tos), "%s", s);
     g_boot_dirty = 1;
     return PS_R_BOXBOOT;
+  }
+  if (!strcmp(it->name, "games_path")) {
+    /* the file selector's Z:\games\ (or any file in it) -> the real host
+     * folder; empty or "(none)" clears it */
+    char dir[PATH_MAX];
+    struct stat st;
+    size_t l;
+
+    if (!s || !*s || !strcmp(s, "(none)")) {
+      g_games_path[0] = '\0';
+      g_boot_dirty = 1;
+      return PS_R_OK;
+    }
+    s = setstr_map(s, mapped, sizeof mapped);
+    if (s[0] != '/' || strlen(s) >= sizeof dir)
+      return PS_R_REJECT;              /* not on a hostfs drive */
+    snprintf(dir, sizeof dir, "%s", s);
+    l = strlen(dir);
+    while (l > 1 && dir[l - 1] == '/')
+      dir[--l] = '\0';
+    if (stat(dir, &st) != 0)
+      return PS_R_REJECT;
+    if (!S_ISDIR(st.st_mode)) {        /* a game picked: its folder */
+      char *sl = strrchr(dir, '/');
+      if (!sl)
+        return PS_R_REJECT;
+      if (sl == dir)
+        sl[1] = '\0';
+      else
+        *sl = '\0';
+      if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode))
+        return PS_R_REJECT;
+    }
+    snprintf(g_games_path, sizeof g_games_path, "%s", dir);
+    g_boot_dirty = 1;
+    return PS_R_OK;
   }
   if (!strcmp(it->name, "stbox_floppy")) {
     /* the file selector's Z:\game.st -> the real host path; an empty
@@ -1241,7 +1300,13 @@ static uint32_t start_folder(int32_t row, uint32_t p2, uint32_t p3)
     return (uint32_t)-1;
   std::string dir;
   const char *cur = item_str(it);
-  if (cur && cur[0] == '/') {
+  if (!strcmp(it->name, "games_path")) {
+    /* the folder itself, not its parent; else where the floppies are */
+    const char *base = g_games_path[0] ? g_games_path : emulator_config_fdd_path();
+    if (!base || !*base)
+      return (uint32_t)-1;
+    dir = base;
+  } else if (cur && cur[0] == '/') {
     dir = cur;
     size_t sl = dir.rfind('/');
     dir.erase(sl ? sl : 1);
@@ -1681,7 +1746,7 @@ static int item_is_cfg_tunable(const struct ps_item *it)
 
 extern "C" int psctrl_settings_key_count(void)
 {
-  int i, n = NBOOTKEYS + 1;           /* + the single `debug` line */
+  int i, n = NBOOTKEYS + 2;           /* + the `debug` line, games_path */
 
   table_init();
   for (i = 0; i < NITEMS; i++)
@@ -1700,7 +1765,9 @@ extern "C" const char *psctrl_settings_key_at(int idx)
   idx -= NBOOTKEYS;
   if (idx == 0)
     return "debug";
-  idx--;
+  if (idx == 1)
+    return "games_path";
+  idx -= 2;
   for (i = 0; i < NITEMS; i++)
     if (item_is_cfg_tunable(&g_live[i]) && idx-- == 0)
       return g_live[i].name;
@@ -1713,6 +1780,15 @@ extern "C" int psctrl_settings_render_key(const char *key, char *out,
   int i;
 
   table_init();
+
+  if (!strcmp(key, "games_path")) {
+    /* rendered empty when unset: the writer then drops the line */
+    if (g_games_path[0])
+      snprintf(out, n, "games_path %s", g_games_path);
+    else if (n)
+      out[0] = '\0';
+    return 1;
+  }
 
   if (!strcmp(key, "debug")) {
     unsigned long p = (unsigned long)snprintf(out, n, "debug");
@@ -1768,6 +1844,23 @@ extern "C" int psctrl_settings_config_key(const char *key, const char *value)
   table_init();
   if (!key)
     return 0;
+
+  if (!strcmp(key, "games_path")) {
+    /* the whole rest of the line: folder names have spaces */
+    const char *v = value ? value : "";
+    size_t l;
+
+    while (*v == ' ' || *v == '\t')
+      v++;
+    snprintf(g_games_path, sizeof g_games_path, "%s", v);
+    l = strlen(g_games_path);
+    while (l && (g_games_path[l - 1] == '\n' || g_games_path[l - 1] == '\r' ||
+                 g_games_path[l - 1] == ' ' || g_games_path[l - 1] == '\t'))
+      g_games_path[--l] = '\0';
+    while (l > 1 && g_games_path[l - 1] == '/')
+      g_games_path[--l] = '\0';
+    return 1;
+  }
 
   if (!strcmp(key, "debug")) {
     char buf[256], *p, *tok;
