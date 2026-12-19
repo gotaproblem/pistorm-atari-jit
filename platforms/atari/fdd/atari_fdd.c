@@ -926,6 +926,47 @@ int fdd_next_in_set(const char *path, char *out, size_t outsz)
     return 0;
 }
 
+/* Disk k (1-based) of the set `path` belongs to, by walking the set with
+ * fdd_next_in_set from `path` (its own number from its "(Disk N of M)"
+ * tag or the last number in its name). 1 and `out` set, 0 if there is no
+ * such disk. The ST Box's Ctrl+Alt+F1..F10 (stbox_host.c). */
+static int disk_number(const char *path)
+{
+    const char *name = strrchr(path, '/');
+    int n, m;
+    size_t pos, end;
+    name = name ? name + 1 : path;
+    if (disk_tag(name, &n, &m, &pos, &end))
+        return n;
+    const char *dot = strrchr(name, '.');
+    size_t e = dot ? (size_t)(dot - name) : strlen(name), b;
+    while (e > 0 && !isdigit((unsigned char)name[e - 1]))
+        e--;
+    b = e;
+    while (b > 0 && isdigit((unsigned char)name[b - 1]))
+        b--;
+    return b == e ? 0 : atoi(name + b);
+}
+
+int fdd_nth_in_set(const char *path, int k, char *out, size_t outsz)
+{
+    char cur[512];
+    snprintf(cur, sizeof cur, "%s", path);
+    for (int i = 0; i < 20; i++) {
+        if (disk_number(cur) == k) {
+            if (strlen(cur) >= outsz)
+                return 0;
+            snprintf(out, outsz, "%s", cur);
+            return 1;
+        }
+        char next[512];
+        if (!fdd_next_in_set(cur, next, sizeof next) || !strcmp(next, path))
+            return 0;                   /* no set, or round and back */
+        snprintf(cur, sizeof cur, "%s", next);
+    }
+    return 0;
+}
+
 void fdd_geometry(int drive, int *tracks, int *sides, int *spt)
 {
     if (drive < 0 || drive >= FDD_MAX_DRIVES)

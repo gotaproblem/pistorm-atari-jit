@@ -238,3 +238,20 @@ REAL IKBD (the box's TOS/game configures only the sandbox IKBD model, so a
 real joystick reports through whatever event mode the MAIN guest left the
 real IKBD in - a game that sends $14 to enable joystick events will not
 switch the real controller on).
+
+## Changing disks in the ST Box
+
+While the ST Box has the keyboard (its window on top, input routed to it),
+these keys change the disk in the box's drive A, from the ST keyboard or a
+USB one. They are the emulator's - the box never sees them:
+
+| keys | |
+|---|---|
+| Ctrl+Alt+F1 .. F10 | disk 1 .. 10 of the set |
+| Ctrl+Alt+Insert | the next disk of the set (wraps to disk 1) |
+
+A set is found from the name of the disk in A: TOSEC `(Disk N of M)`, or
+the last number in the name (`game1.st`, `game2.st`) - the rules the
+emulator's own Ctrl+Alt+Insert uses. The console says what went in
+(`[STBOX] drive A: ...`). Outside the box Ctrl+Alt+Insert and
+Ctrl+Alt+Clr/Home act on the emulator's drive A as before.

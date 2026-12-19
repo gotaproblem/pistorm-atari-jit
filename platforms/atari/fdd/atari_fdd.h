@@ -239,6 +239,7 @@ void     fdd_hotkey_next(int drive);
 /* The next disk of a set, as a full path into out. 1 found, 0 not. Pure
  * (reads the folder only), so the host test can call it. */
 int      fdd_next_in_set(const char *path, char *out, size_t outsz);
+int  fdd_nth_in_set(const char *path, int k, char *out, size_t outsz);   /* disk k of the set */
 
 /* the geometry a drive's image was mounted with (host test) */
 void     fdd_geometry(int drive, int *tracks, int *sides, int *spt);
