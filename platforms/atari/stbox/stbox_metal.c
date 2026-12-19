@@ -2099,6 +2099,26 @@ static void m_disk(int i)
 
 int main(int argc, char **argv)
 {
+    /* START ON THE LINUX CORES, AS AN ORDINARY THREAD, however we were
+     * started. The ST reset button restarts stboxmetal by execv() from
+     * the box thread, and execv() keeps the caller's affinity and policy:
+     * the new image began pinned to core 3. m_audio_start() opens SDL
+     * audio before bt_init() pins us so that its thread is born on the
+     * Linux cores - after a reset it was born on core 3 with the box and
+     * took ~1.2 ms from it every time it ran (tester's logs, 18-19 Dec
+     * 2026: after the reset button every 5 s report had the box ~15000
+     * slices behind, a 1.2 ms IKBD poll and ACIA overruns - garbled
+     * keys and joystick; a run started from STL had none of that). */
+    {
+        cpu_set_t cs;
+        CPU_ZERO(&cs);
+        CPU_SET(0, &cs);
+        CPU_SET(1, &cs);
+        if (sched_setaffinity(0, sizeof cs, &cs) != 0) perror("sched_setaffinity (cores 0-1)");
+        struct sched_param sp;
+        memset(&sp, 0, sizeof sp);
+        if (sched_setscheduler(0, SCHED_OTHER, &sp) != 0) perror("sched_setscheduler (SCHED_OTHER)");
+    }
     const char *tos = "/home/pistorm/roms/tos104uk.rom";
     double cal_secs = 5.0;
     int core = 3;
