@@ -673,13 +673,28 @@ static void fdc_geometry(void)
      * look plausible produce shifted sector maps and a loader that jumps
      * into garbage (field case: 820 KB 10-sector image, pc ended at an
      * odd mid-RAM address). Only trust a BPB the file size agrees with. */
-    if (spt < 8 || spt > 12 || sides < 1 || sides > 2 ||
+    /* HD (1.44M, 18 sectors) and extended HD (20/21) too: the box's FDC
+     * reads any sector the map has. 19 Dec 2026: a 1.44M image made in
+     * STL showed garbled names and folders on the TOS 2.06 desktop - the
+     * BPB's 18 was refused, the size fitted 9 x 2 sides x 160 tracks, and
+     * TOS's sectors 10-18 were not there or came from the wrong place. */
+    if (spt < 8 || spt > 21 || sides < 1 || sides > 2 ||
         diska.size % (512u * spt * sides) != 0) {
-        /* bootsector lies (raw game dump): infer from size */
-        static const uint16_t try_spt[] = { 9, 10, 11 };
+        /* bootsector lies (raw game dump): infer from size - the 80-ish
+         * track layouts first, so 1.44M is 18 x 2 x 80, not 9 x 2 x 160 */
+        static const uint16_t try_spt[] = { 9, 10, 11, 18, 20, 21 };
         spt = 0;
+        int best = 99;                  /* tracks away from 80, two sides first */
         for (int si = 2; si >= 1 && !spt; si--)
-            for (unsigned i = 0; i < 3 && !spt; i++)
+            for (unsigned i = 0; i < sizeof try_spt / sizeof try_spt[0]; i++)
+                if (diska.size % (512u * try_spt[i] * si) == 0) {
+                    const int t = (int)(diska.size / (512u * try_spt[i] * si));
+                    const int d = t > 80 ? t - 80 : 80 - t;
+                    if (t <= 86 && d < best) { best = d; spt = try_spt[i]; sides = (uint16_t)si; }
+                }
+        if (!spt)
+            for (int si = 2; si >= 1 && !spt; si--)
+                for (unsigned i = 0; i < 3 && !spt; i++)
                 if (diska.size % (512u * try_spt[i] * si) == 0) {
                     spt = try_spt[i]; sides = (uint16_t)si;
                 }
