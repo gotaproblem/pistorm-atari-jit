@@ -174,6 +174,9 @@ void ikbd_clock_tx(uint8_t v)
     } else if (v == 0x1C) {
         armed = 1;
         armed_us = mono_us();
+        const char *d = getenv("PISTORM_CLOCK_DIAG");
+        if (d && *d == '1')
+            fprintf(stderr, "[CLOCKDIAG] guest sent the IKBD $1C (time-of-day request)\n");
     }
 }
 
