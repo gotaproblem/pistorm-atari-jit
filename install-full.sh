@@ -447,8 +447,10 @@ chmod +x "$HERE/capmux.sh" 2>/dev/null || true
 # *GEM programs are copies of the .PRG/.ACC in gotaproblem/apj-os-tools:
 # refresh configs/gem-binaries from there when one changes. PSBULB and
 # PSMANDEL need a 68020+FPU and a 16/32-bit colour screen (APJ-OS).
+# PSGAMES (the Atari ST Game Launcher) needs STBOX.PRG and APJ-OS.
 GEM_APPS="PSCTRL.ACC PSCTRL.PRG PSMON.ACC PSMON.PRG MP3GEM.PRG VIDGEM.PRG \
           PDFGEM.PRG WEBGEM.PRG DOSGEM.PRG PSCLEAN.PRG PSBULB.PRG PSMANDEL.PRG \
+          PSGAMES.PRG \
           FVDIMODE.PRG FVDIMODE.ACC FVDICON.PRG PSVIDEL.PRG"
 GEM_DEST="$ROOT/atari-share/apj-os/natfeats"
 if [ -d "$HERE/configs/gem-binaries" ]; then
