@@ -84,14 +84,16 @@ extern int write_png_rgb(const char *path, const uint32_t *pixels,
  *  - h264: hardware VPU encode, near-zero CPU, when the system tolerates it.
  * Default fps: mjpg/h264 25, png 10 (PISTORM_REC_FPS overrides). */
 enum { REC_MJPG, REC_PNG, REC_H264 };
+static int g_rec_mode = -1;
 static int rec_mode(void)
 {
-    static int v = -1;
+    int v = g_rec_mode;
     if (v < 0) {
         const char *e = getenv("PISTORM_REC_MODE");
         if (e && strcasecmp(e, "mjpg") == 0)      v = REC_MJPG;
         else if (e && strcasecmp(e, "png") == 0)  v = REC_PNG;
         else                                      v = REC_H264;
+        g_rec_mode = v;
     }
     return v;
 }
@@ -816,6 +818,26 @@ void avrecord_video_frame_ov(const void *fb, int stride_bytes, int w, int h,
         g_png_frame = 0;
         g_was_fitted = 0;
 
+        /* NO HARDWARE H.264 ENCODER (the Pi 5 has none: no bcm2835-codec
+         * /dev/video11): MJPEG instead, as H.264 became the default -
+         * 19 Dec 2026, "h264 recording failed on pi5". Only when H.264 was
+         * the default; an explicit PISTORM_REC_MODE=h264 still fails. */
+        if (mode == REC_H264 && enc_open(w, h, g_fps) != 0) {
+            enc_close();
+            const char *me = getenv("PISTORM_REC_MODE");
+            if (!(me && *me)) {
+                fprintf(stderr, "[AVREC] no hardware H.264 encoder here (%s) - recording MJPEG "
+                        "instead (capmux.sh makes the .mkv the same way)\n",
+                        getenv("PISTORM_REC_DEV") ? getenv("PISTORM_REC_DEV") : "/dev/video11");
+                g_rec_mode = mode = REC_MJPG;
+            } else {
+                fprintf(stderr, "[AVREC] PISTORM_REC_MODE=h264: no hardware H.264 encoder here\n");
+                atomic_store(&g_armed, 0);
+                atomic_store(&g_ok, 0);
+                return;
+            }
+        }
+
         char path[600];
         g_fh264 = NULL;
         g_mjpg = NULL;
@@ -842,8 +864,7 @@ void avrecord_video_frame_ov(const void *fb, int stride_bytes, int w, int h,
         g_wav_bytes = 0;
 
         if ((mode == REC_H264 && !g_fh264) || (mode == REC_MJPG && !g_mjpg) ||
-            !g_fwav || !g_latest ||
-            (mode == REC_H264 && enc_open(w, h, g_fps) != 0)) {
+            !g_fwav || !g_latest) {
             fprintf(stderr, "[AVREC] recorder init failed\n");
             if (g_fh264) { fclose(g_fh264); g_fh264 = NULL; }
             if (g_mjpg)  { fclose(g_mjpg);  g_mjpg = NULL; }
