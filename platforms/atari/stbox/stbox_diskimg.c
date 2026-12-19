@@ -87,7 +87,7 @@ uint8_t *stbox_disk_load(const char *path, uint32_t *out_size)
     uint16_t tend   = (uint16_t)((raw[8] << 8) | raw[9]);
     uint32_t tlen   = 512u * spt;
     uint32_t total  = tlen * sides * (uint32_t)(tend - tstart + 1);
-    if (!spt || spt > 12 || sides > 2 || tend < tstart || total > 2048u * 1024) {
+    if (!spt || spt > 21 || sides > 2 || tend < tstart || total > 2048u * 1024) {
         fprintf(stderr, "[DISK] %s: bad MSA header\n", path);
         free(raw); return NULL;
     }
