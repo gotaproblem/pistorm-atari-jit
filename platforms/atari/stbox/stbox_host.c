@@ -41,6 +41,7 @@
 #include "stbox_render.h"
 #include "stbox_nf.h"
 #include "stbox_disks.h"
+#include "../fdd/atari_fdd.h"            /* fdd_next_in_set / fdd_nth_in_set */
 #include "platforms/atari/psctrl/psctrl_tunables.h"   /* pst_dbg_hostfs */
 
 /* config_file.h can't be included here: its M68K_CPU_TYPE_* enum (the
@@ -999,6 +1000,37 @@ int stbox_disk_insert_path(const char *path)
     g_disk_cur = img;
     snprintf(g_disk_path_cur, sizeof g_disk_path_cur, "%s", path);
     fprintf(stderr, "[STBOX] drive A: %s (%u KB)\n", path, size / 1024);
+    return 0;
+}
+
+/* Ctrl+Alt+F1..F10 / Ctrl+Alt+Insert while the box has the keyboard
+ * (kbd_usb.c): disk n of the set the disk in A: belongs to, 0 = the next
+ * one ("(Disk 1 of 3)" -> "(Disk 2 of 3)", game1.st -> game2.st) - the
+ * same set rules as the emulator's own drive (atari_fdd.c). */
+int stbox_disk_key(int n)
+{
+    char want[512];
+    if (!stbox_running())
+        return -1;
+    if (!g_disk_path_cur[0]) {
+        fprintf(stderr, "[STBOX] drive A: no disk in it yet - nothing to change\n");
+        return -1;
+    }
+    const int found = n ? fdd_nth_in_set(g_disk_path_cur, n, want, sizeof want)
+                        : fdd_next_in_set(g_disk_path_cur, want, sizeof want);
+    if (!found) {
+        if (n) fprintf(stderr, "[STBOX] drive A: no disk %d in the set of %s\n", n, g_disk_path_cur);
+        else   fprintf(stderr, "[STBOX] drive A: no next disk after %s\n", g_disk_path_cur);
+        return -1;
+    }
+    if (!strcmp(want, g_disk_path_cur)) {
+        fprintf(stderr, "[STBOX] drive A: disk %d is already in\n", n);
+        return 0;
+    }
+    if (stbox_disk_insert_path(want) != 0) {
+        fprintf(stderr, "[STBOX] drive A: could not load %s\n", want);
+        return -1;
+    }
     return 0;
 }
 

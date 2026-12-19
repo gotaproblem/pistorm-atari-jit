@@ -50,6 +50,11 @@
 
 /* real-IKBD -> STBOX divert, defined with the routing block further down */
 static int stbox_divert_real_byte(uint8_t v);
+/* the ST keyboard: a key byte the hotkeys took (hk_key), for the divert to
+ * drop rather than hand to the ST Box (kbd_hotkey_ikbd_byte sets it) */
+static int hk_drop_pending = -1;
+/* USB injection: the shims watched this byte's hotkeys before the divert */
+static int hk_watched;
 static void send_key_main(uint8_t scan, int pressed);
 static int raw_main_pending;     /* defined, = -1, with the STBOX/PSDOS routing */
 static int stbox_divert_next(void);
@@ -1273,6 +1278,7 @@ static int stbox_divert_real_byte(uint8_t v)
     }
     raw_resync();
     raw_last_us = now_us();
+    int is_key = 0;
     if (stbox_raw_left == 0)
     {
         if (v == 0x01 && stbox_running() && stbox_get_focus() &&
@@ -1293,6 +1299,7 @@ static int stbox_divert_real_byte(uint8_t v)
             stbox_raw_to_box = 2;
         if (stbox_raw_left == 0)
         {
+            is_key = 1;
             /* a key: its break goes wherever its make went, so a key held
              * across a capture change is never left down on either side */
             uint8_t sc = v & 0x7F;
@@ -1312,6 +1319,12 @@ static int stbox_divert_real_byte(uint8_t v)
     else
         stbox_raw_left--;
 
+    if (hk_drop_pending >= 0) {
+        const int d = hk_drop_pending;
+        hk_drop_pending = -1;
+        if (d == v && is_key && stbox_raw_to_box == 1)
+            return 1;                   /* a hotkey's own key: not the box's */
+    }
     if (!stbox_raw_to_box)
         return 0;
     if (stbox_raw_to_box == 2)
@@ -1332,6 +1345,9 @@ static int stbox_divert_real_byte(uint8_t v)
  *   Ctrl + Alt + Clr/Home      eject the disk in A:
  *   Ctrl + Alt + Insert        put the next disk of the set in A:
  *                              ("(Disk 1 of 2)" -> "(Disk 2 of 2)")
+ *   ...while the ST Box has the keyboard, its drive A instead:
+ *   Ctrl + Alt + F1..F10       disk 1..10 of the set (stbox_disk_key)
+ *   Ctrl + Alt + Insert        the next disk; the keys never reach the box
  *   Ctrl + Alt + Help          HDMI screen dump to screendumps/screendumpN.png
  *                              (as kill -USR1; Help is PgUp on a USB
  *                              keyboard, and there the key never reaches
@@ -1350,7 +1366,16 @@ static int stbox_divert_real_byte(uint8_t v)
 extern void pistorm_request_exit(int mode);   /* emulator.c: 1 restart, 0 stop, 2 halt */
 extern void display_request_screendump(void); /* et4000.c: HDMI screen dump */
 
-struct hk_state { uint8_t ctrl, alt, lsh, rsh, help_eaten; };
+struct hk_state { uint8_t ctrl, alt, lsh, rsh, help_eaten; uint8_t eat[128]; };
+
+/* THE ST BOX'S DRIVE A (stbox_host.c): while the box has the keyboard,
+ * Ctrl+Alt+F1..F10 puts disk 1..10 of the set in its drive A and
+ * Ctrl+Alt+Insert the next one - as stboxmetal does. The key itself (make
+ * and break) never reaches the box. 19 Dec 2026: a multi-disk game in the
+ * APJ-OS ST Box had no way to change disk. */
+extern int stbox_disk_key(int n);           /* 0 next, 1..10 disk n */
+static int box_has_keys(void) { return raw_sink_wanted() == 1; }
+
 
 /* returns 1 when the key was the hotkey's own and the USB path should
  * keep it from the guest (only Help: the others always went through) */
@@ -1362,6 +1387,20 @@ static int hk_key(struct hk_state *h, uint8_t sc, int down, const char *src)
         case 0x2A: h->lsh  = (uint8_t)down; return 0; /* Left Shift  */
         case 0x36: h->rsh  = (uint8_t)down; return 0; /* Right Shift */
         default:   break;
+    }
+    if (!down && h->eat[sc]) {                        /* an eaten key's break */
+        h->eat[sc] = 0;
+        return 1;
+    }
+    if (down && h->ctrl && h->alt && box_has_keys() &&
+        ((sc >= 0x3B && sc <= 0x44) || sc == 0x52)) {  /* F1..F10, Insert */
+        const int n = sc == 0x52 ? 0 : sc - 0x3B + 1;
+        printf("[KBD] Ctrl+Alt+%s%.0d on the %s keyboard - ST Box drive A\n",
+               n ? "F" : "Insert", n, src);
+        stbox_disk_key(n);
+        fflush(stdout);
+        h->eat[sc] = 1;
+        return 1;
     }
     if (sc == 0x62) {                                 /* Help        */
         if (down && h->ctrl && h->alt) {
@@ -1379,7 +1418,7 @@ static int hk_key(struct hk_state *h, uint8_t sc, int down, const char *src)
     }
     /* floppy A: inside any game: Clr/Home ejects, Insert puts in the
      * next disk of the set (atari_fdd.c) */
-    if (sc == 0x47 && down && h->ctrl && h->alt) {  /* Clr/Home    */
+    if (sc == 0x47 && down && h->ctrl && h->alt && !box_has_keys()) {  /* Clr/Home */
         fdd_hotkey_eject(0);
         fflush(stdout);
         return 0;
@@ -1412,7 +1451,8 @@ int kbd_hotkeys_on(void)
         if (on)
             printf("[KBD] hotkeys: Ctrl+Alt+Undo restarts, Ctrl+Alt+Shift+Undo "
                    "shuts Linux down, Ctrl+Alt+Clr/Home ejects A:, "
-                   "Ctrl+Alt+Insert inserts the next disk, Ctrl+Alt+Help "
+                   "Ctrl+Alt+Insert inserts the next disk (in the ST Box: Ctrl+Alt+F1..F10 "
+                   "disk 1..10, Insert the next), Ctrl+Alt+Help "
                    "takes a screen dump (PISTORM_HOTKEYS=0 turns them off%s)\n",
                    hk_trace ? "; =2 tracing" : "");
     }
@@ -1445,8 +1485,8 @@ void kbd_hotkey_ikbd_byte(uint8_t v, int fresh)
         return;
     }
     left = stbox_raw_pkt_len(v);
-    if (left == 0)
-        hk_key(&st, v & 0x7F, !(v & 0x80), "ST");
+    if (left == 0 && hk_key(&st, v & 0x7F, !(v & 0x80), "ST"))
+        hk_drop_pending = v;            /* not for the box: see stbox_divert_real_byte */
 }
 
 /* natmem / emulator.c: shadow the ACIA data register for the divert even
@@ -1530,6 +1570,7 @@ static uint8_t status_shim_inner(uint8_t real)
         uint8_t v = ikbd_clock_rx(ps_acia_kbd_read8(KBD_ACIA_DATA_ADDR), 1);
         real_byte_consumed(real);
         kbd_usb_note_real_rx();
+        kbd_hotkey_ikbd_byte(v, 1);     /* before the box takes it */
         if (stbox_divert_real_byte(v))
             real &= (uint8_t)~(ACIA_RDRF | ACIA_ERRS | ACIA_IRQ);
         else
@@ -1584,7 +1625,8 @@ uint8_t kbd_usb_acia_data_shim(void)
     if (fresh)
     {
         acia_last = v;
-        kbd_hotkey_ikbd_byte(v, 1);
+        if (!hk_watched)                /* real bytes were watched above */
+            kbd_hotkey_ikbd_byte(v, 1);
     }
     else
     {
@@ -1592,6 +1634,7 @@ uint8_t kbd_usb_acia_data_shim(void)
         acc_src = "held";
         kbd_hotkey_ikbd_byte(v, 0);
     }
+    hk_watched = 0;
     acc_note('D', v);
     return v;
 }
@@ -1610,6 +1653,7 @@ static uint8_t data_shim_inner(int *fresh)
     {
         uint8_t v = (uint8_t)raw_main_pending;   /* popped by the status shim */
         raw_main_pending = -1;
+        hk_watched = 1;                          /* ... which watched it */
         return joy_usb_real_rx_filter(mouse_scale_byte(v));
     }
     if (kbd_usb_rx_priority())
@@ -1634,6 +1678,8 @@ static uint8_t data_shim_inner(int *fresh)
         atomic_fetch_add(&real_rx_passed, 1);
         real_byte_consumed(rs);
         kbd_usb_note_real_rx();
+        kbd_hotkey_ikbd_byte(v, 1);     /* before the box takes it */
+        hk_watched = 1;
         if (stbox_divert_real_byte(v))  /* raw, for the sandbox */
         {
             if (kbd_usb_rx_ready())

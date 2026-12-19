@@ -293,6 +293,35 @@ int main(void)
 		}
 	}
 
+	/* 7b. disk k of a set (the ST Box's Ctrl+Alt+F1..F10) */
+	{
+		char dir[] = "/tmp/fdcnthXXXXXX", p[512], out[512];
+		const char *f[] = { "Quest (1990)(Ace)(Disk 1 of 3).st", "Quest (1990)(Ace)(Disk 2 of 3).st",
+		                    "Quest (1990)(Ace)(Disk 3 of 3).st", "game1.st", "game2.st", "solo.st" };
+		if (!mkdtemp(dir)) { CHECK(0, "nth: mkdtemp"); }
+		else {
+			for (unsigned k = 0; k < sizeof f / sizeof f[0]; k++) {
+				snprintf(p, sizeof p, "%s/%s", dir, f[k]);
+				FILE *h = fopen(p, "w"); if (h) fclose(h);
+			}
+			const struct { int from, k, to; } t[] = {
+				{ 0, 1, 0 }, { 0, 2, 1 }, { 0, 3, 2 }, { 2, 1, 0 }, { 1, 3, 2 }, { 0, 4, -1 },
+				{ 3, 2, 4 }, { 4, 1, 3 }, { 3, 3, -1 }, { 5, 2, -1 } };
+			for (unsigned k = 0; k < sizeof t / sizeof t[0]; k++) {
+				snprintf(p, sizeof p, "%s/%s", dir, f[t[k].from]);
+				int got = fdd_nth_in_set(p, t[k].k, out, sizeof out);
+				if (t[k].to < 0)
+					CHECK(!got, "nth: %s disk %d should be none, got %s", f[t[k].from], t[k].k, out);
+				else
+					CHECK(got && !strcmp(strrchr(out, '/') + 1, f[t[k].to]),
+					      "nth: %s disk %d -> %s, wanted %s", f[t[k].from], t[k].k,
+					      got ? strrchr(out, '/') + 1 : "(none)", f[t[k].to]);
+			}
+			snprintf(p, sizeof p, "rm -rf '%s'", dir);
+			if (system(p)) {}
+		}
+	}
+
 	/* 8. no BPB: the geometry is the one the size is exactly */
 	{
 		const struct { int t, s, n; } g[] = {
