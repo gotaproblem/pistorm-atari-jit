@@ -30,6 +30,8 @@ extern "C" {
 int      emulator_falcon_tos(void);         /* emulator.c                */
 
 int      falcon_tos_owns(uint32_t a);
+/* EmuTOS on an ST/STE: emulate only the MC146818 clock at $FF8961/3 */
+void     falcon_tos_st_clock(int on);
 uint32_t falcon_tos_read(uint32_t a, int size);
 void     falcon_tos_write(uint32_t a, uint32_t v, int size);
 void     falcon_tos_snoop(uint32_t a, uint32_t v, int size); /* hw writes */

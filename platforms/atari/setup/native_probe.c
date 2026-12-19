@@ -114,6 +114,18 @@ int np_rtc_set_pi_time(void)
     const int have = answers(REG_MEGARTC);
     g_buserr = 0;
     if (!have) { fc = old_fc; return 0; }
+    /* does it hold a value? A plain ST's GLUE answers $FFFC20-$FFFC3F with
+     * no chip there (Hatari: "no bus error here"): every register then
+     * reads $F (19 Dec 2026, a Pi 5 board) - nothing to set */
+    rtc_w(13, 0x1);                 /* bank 1 */
+    rtc_w(10, 1);                   /* 24-hour select */
+    const int holds = rtc_r(10) == 1 && rtc_r(13) == 1;
+    if (!holds) {
+        g_buserr = 0;
+        fc = old_fc;
+        fprintf(stderr, "[RTC] $FFFC21 answers but holds nothing - no clock chip on this board\n");
+        return 0;
+    }
 
     /* wait for the Pi's next second: the chip then starts on it */
     struct timespec ts;

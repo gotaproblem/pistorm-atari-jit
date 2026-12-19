@@ -22,6 +22,7 @@
 static uint8_t  g_rtc[64];
 static uint8_t  g_idx;
 static int      g_loaded;
+static int      g_st_clock;        /* EmuTOS on an ST: see falcon_tos_st_clock */
 static long     g_offset;          /* guest time - host time, seconds  */
 static uint8_t  g_set[10];         /* time fields written under SET    */
 
@@ -32,6 +33,10 @@ static const char *nv_path(void)
     if (emulator_tt()) {
         const char *e = getenv("PISTORM_TT_NVRAM");
         return (e && *e) ? e : "tt_nvram.bin";
+    }
+    if (g_st_clock && !emulator_falcon_tos()) {
+        const char *e = getenv("PISTORM_ST_NVRAM");
+        return (e && *e) ? e : "st_nvram.bin";
     }
     const char *e = getenv("PISTORM_FALCON_NVRAM");
     return (e && *e) ? e : "falcon_nvram.bin";
@@ -343,6 +348,20 @@ static void scsi_note(void)
     }
 }
 
+/* EMUTOS'S CLOCK ON AN ST. The Aranym build of EmuTOS (the 1024K
+ * emutos-aranym.rom) takes the date only from the TT/Falcon MC146818 at
+ * $FF8961/$FF8963; on an ST that bus-errors and it never asks the IKBD,
+ * so ikbd_clock.c never runs and the date is wrong (19 Dec 2026,
+ * PISTORM_CLOCK_DIAG: one read of $FF8961, bus error, nothing else).
+ * Emulated here, the clock reads the Pi's time; a time the guest sets is
+ * kept as an offset, the NVRAM bytes in st_nvram.bin (PISTORM_ST_NVRAM).
+ * emulator.c switches it on for an EmuTOS ROM (PISTORM_NVRAM_CLOCK=0:
+ * off) - TOS 1.x/2.x on an ST never look there. */
+void falcon_tos_st_clock(int on)
+{
+    g_st_clock = on;
+}
+
 /* ------------------------------------------------------------------ */
 int falcon_tos_owns(uint32_t a)
 {
@@ -357,8 +376,12 @@ int falcon_tos_owns(uint32_t a)
                (a >= 0xFF8780u && a < 0xFF8790u) ||
                (a == 0xFF860Eu || a == 0xFF860Fu);
     }
-    if (!emulator_falcon_tos())
-        return 0;
+    if (!emulator_falcon_tos()) {
+        /* EmuTOS ON AN ST/STE: the clock chip only, on its own - see
+         * falcon_tos_st_clock() */
+        a &= 0x00FFFFFFu;
+        return g_st_clock && a >= 0xFF8960u && a < 0xFF8964u;
+    }
     a &= 0x00FFFFFFu;
     return (a >= 0xFF8960u && a < 0xFF8964u) ||
            (a >= 0xFF8C80u && a < 0xFF8C88u) ||
