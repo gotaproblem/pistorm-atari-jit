@@ -39,11 +39,11 @@ extern "C" {
 
 struct np_result {
     uint32_t bank0, bank1;      /* bytes; 0 = absent                      */
-    int ste_shifter;            /* $FF8265 answered                        */
+    int ste_shifter;            /* = dma_sound: an STE                      */
     int dma_sound;              /* $FF8901 answered (STE/MSTE)             */
     int blitter;                /* $FF8A00 answered                        */
     int mste_ctrl;              /* $FF8E21 answered (Mega STE)             */
-    int mega_rtc;               /* $FFFC21 answered (Mega ST / Mega STE)   */
+    int mega_rtc;               /* $FFFC21 keeps a value: a clock chip     */
     int tt_shifter;             /* $FF8400 answered (TT)                   */
     uint32_t rom_base;          /* 0 = no TOS header found                 */
     uint32_t rom_size;          /* 192K / 256K / 512K                      */
