@@ -424,8 +424,7 @@ static void draw_machine(void)
     int h = 11 + 6 * ROW_H + 6 + 16, x = (AW - PANEL_W) / 2, y = (STRIP_Y - h) / 2;
     const char *name = "-";
     if (hw.ok)
-        name = hw.np.mste_ctrl ? "Atari Mega STE" :
-               !strcmp(hw.np.machine, "ste") ? "Atari STE" :
+        name = !strcmp(hw.np.machine, "ste") ? "Atari STE" :
                !strcmp(hw.np.machine, "megast") ? "Atari Mega ST" : "Atari ST";
     if (hw.ok && hw.np.rom_base)
         snprintf(l[0], sizeof l[0], "Machine %s, TOS %X.%02X", name,

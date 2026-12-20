@@ -42,9 +42,7 @@ struct np_result {
     int ste_shifter;            /* = dma_sound: an STE                      */
     int dma_sound;              /* $FF8901 answered (STE/MSTE)             */
     int blitter;                /* $FF8A00 answered                        */
-    int mste_ctrl;              /* $FF8E21 answered (Mega STE)             */
     int mega_rtc;               /* $FFFC21 keeps a value: a clock chip     */
-    int tt_shifter;             /* $FF8400 answered (TT)                   */
     uint32_t rom_base;          /* 0 = no TOS header found                 */
     uint32_t rom_size;          /* 192K / 256K / 512K                      */
     uint16_t tos_version;       /* header +2, e.g. 0x0104                  */

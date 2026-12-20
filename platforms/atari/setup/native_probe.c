@@ -31,9 +31,7 @@ uint8_t ps_read_8_quiet(uint32_t addr, uint8_t fc_value, uint8_t *berr_out);
 #define REG_MEMCFG   0x00FF8001u
 #define REG_DMASND   0x00FF8901u   /* STE DMA sound control             */
 #define REG_BLITTER  0x00FF8A00u   /* BLiTTER halftone RAM              */
-#define REG_MSTE     0x00FF8E21u   /* Mega STE cache/speed control      */
 #define REG_MEGARTC  0x00FFFC21u   /* RP5C15 clock (Mega ST, add-ons)   */
-#define REG_TTSHIFT  0x00FF8400u   /* TT palette                        */
 
 #define FC_SUPER_DATA 0x5
 
@@ -212,22 +210,19 @@ int np_probe(struct np_result *r)
      * its DMA sound chip, the clock by whether it keeps a value */
     r->dma_sound   = answers(REG_DMASND);
     r->blitter     = answers(REG_BLITTER);
-    r->mste_ctrl   = answers(REG_MSTE);
-    r->tt_shifter  = answers(REG_TTSHIFT);
     g_buserr = 0;
     r->mega_rtc    = rtc_holds();
     printf("[NATIVE] chips: $FF8901 DMA sound (STE) %s, $FF8A00 blitter %s, "
-           "$FF8E21 MSTE-ctrl %s, $FF8400 TT-shifter %s, $FFFC21 clock chip %s\n",
-           r->dma_sound ? "yes" : "no",
-           r->blitter ? "yes" : "no", r->mste_ctrl ? "yes" : "no",
-           r->tt_shifter ? "yes" : "no", r->mega_rtc ? "yes" : "no");
+           "$FFFC21 clock chip %s\n",
+           r->dma_sound ? "yes" : "no", r->blitter ? "yes" : "no",
+           r->mega_rtc ? "yes" : "no");
 
     /* `machine` takes st / ste / megast (falcon is an experiment, never a
      * probe result). STE = the DMA sound chip answers ($FF8901), the test
      * TOS makes: a plain ST with TOS 2.06 answered $FF8265 (the GLUE
      * decodes the whole shifter page), so the scroll register says
-     * nothing and is only logged. A Mega STE is an STE to the emulator; a
-     * TT would be too, and is logged so it is not mistaken for one. */
+     * nothing. No Mega STE or TT test: the PiStorm fits only a 68000
+     * DIP socket, which neither has. */
     r->ste_shifter = r->dma_sound;     /* STE shifter = an STE */
     if (r->dma_sound)
         strcpy(r->machine, "ste");
