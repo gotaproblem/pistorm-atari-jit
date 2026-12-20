@@ -2913,6 +2913,24 @@ static inline void metal_hw(uint32_t a, uint32_t v, int size)
     stbox_metal_hw(abs, a, v, size, line, (int)(fc - ls));
 }
 
+/* The RESET instruction: the 68000 drives the ST's RESET line, and the
+ * GLUE comes out of it in 60 Hz (sync bit 1 clear). TOS executes RESET at
+ * the top of every boot and writes 50 Hz only when its header says PAL
+ * (os_conf bit 0 at $1D: TOS 2.06 "btst #0,$e0001d" then "move.b #2,
+ * $ff820a"), so a US ROM relies on this to run at 60 Hz. The emulator
+ * engine pulses the board's real RESET line (cpu_pulse_reset); the box
+ * kept its 50 Hz and so did the real GLUE under metal, which only gets
+ * the box's writes - a tester's Tos206us.img ran at 50 Hz on metal and
+ * 60 Hz on the JIT engine (20 Dec 2026). So the line's effect on the
+ * sync register is made a write at this cycle: the box's own GLUE and,
+ * under metal, the real one. */
+static void box_reset_line(void)
+{
+    metal_hw(0xFF820A, 0, 1);
+    g_sync = 0;
+    vev_push(VK_SYNC, 0, g_sync);
+}
+
 static inline int rom_hit(uint32_t a)
 {
     return a >= g_rom_base && a < g_rom_base + g_rom_size;
@@ -3225,6 +3243,7 @@ int stbox_core_setup(uint8_t *ram, uint32_t ram_size,
     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
     m68k_set_int_ack_callback(stbox_int_ack);
     m68k_set_illg_instr_callback(stbox_illg_fn);   /* NULL = plain 68000 */
+    m68k_set_reset_instr_callback(box_reset_line);
     g_reset_req = 1;
     return 0;
 }
