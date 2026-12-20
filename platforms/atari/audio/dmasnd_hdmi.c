@@ -92,6 +92,67 @@ static void alsa_silence_errors(void)
     /* keep the handle open: the handler must outlive us anyway */
 }
 
+/* Which ALSA device to play on. ALSA's "default" is whatever the user's
+ * .asoundrc or the system says - and run under sudo that may not be the
+ * screen's HDMI port: a tester's Pi (20 Dec 2026) failed with "Unknown
+ * error 524", which is the vc4 HDMI port with nothing on it (vc4hdmi1;
+ * the TV was on HDMI 0). So:
+ *   PISTORM_AUDIO_DEV=<alsa name>  only that device (e.g. sysdefault:CARD=vc4hdmi0)
+ *   otherwise each HDMI port that has a screen connected first
+ *   (/sys/class/drm/card*-HDMI-A-<n> status, n-1 = vc4hdmi card index),
+ *   then "default", then the headphone jack. "default" is not first:
+ *   under sudo HOME is /root, so a user's ~/.asoundrc is not read and
+ *   ALSA's default is card 0 - on a Pi 4 the headphone jack, which opens
+ *   fine and plays to nothing (the same tester, 20 Dec 2026).
+ * The device opened is printed. Names go to SDL through its ALSA default
+ * device hint, which it reads at each open. */
+static SDL_AudioDeviceID try_playback(const char *name, const SDL_AudioSpec *want,
+                                      const char *why)
+{
+    SDL_SetHint(SDL_HINT_AUDIO_ALSA_DEFAULT_PLAYBACK_DEVICE, name);
+    SDL_AudioDeviceID d = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, want);
+    if (d)
+        fprintf(stderr, "[dmasnd] playing on ALSA '%s'%s\n", name, why);
+    else
+        fprintf(stderr, "[dmasnd] ALSA '%s' would not open: %s\n", name, SDL_GetError());
+    return d;
+}
+
+static int hdmi_connected(int port)          /* port 1 or 2 */
+{
+    char path[96], st[16];
+    for (int card = 0; card < 4; card++) {
+        snprintf(path, sizeof path, "/sys/class/drm/card%d-HDMI-A-%d/status", card, port);
+        FILE *f = fopen(path, "r");
+        if (!f)
+            continue;
+        const int ok = fgets(st, sizeof st, f) && !strncmp(st, "connected", 9);
+        fclose(f);
+        return ok;
+    }
+    return 0;
+}
+
+static SDL_AudioDeviceID open_playback(const SDL_AudioSpec *want)
+{
+    const char *force = getenv("PISTORM_AUDIO_DEV");
+    if (force && *force)
+        return try_playback(force, want, " (PISTORM_AUDIO_DEV)");
+    SDL_AudioDeviceID d = 0;
+    for (int port = 1; port <= 2 && !d; port++) {
+        if (!hdmi_connected(port))
+            continue;
+        char name[48];
+        snprintf(name, sizeof name, "sysdefault:CARD=vc4hdmi%d", port - 1);
+        d = try_playback(name, want, " (the HDMI port with a screen on it)");
+    }
+    if (!d)
+        d = try_playback("default", want, "");
+    if (!d)
+        d = try_playback("sysdefault:CARD=Headphones", want, " (the headphone jack)");
+    return d;
+}
+
 int dmasnd_init(const char *device)
 {
     (void)device;
@@ -128,11 +189,9 @@ int dmasnd_init(const char *device)
     want.format   = SDL_AUDIO_S16LE;
     want.channels = 2;
     want.freq     = 48000;
-    g_dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want);
-    if (!g_dev) {
-        fprintf(stderr, "[dmasnd] SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
+    g_dev = open_playback(&want);
+    if (!g_dev)
         return -1;
-    }
     if (!SDL_GetAudioDeviceFormat(g_dev, &g_devspec, NULL)) {
         g_devspec.format = SDL_AUDIO_S16LE; g_devspec.channels = 2; g_devspec.freq = 48000;
     }
