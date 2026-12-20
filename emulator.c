@@ -1368,23 +1368,31 @@ static void *ipl_task(void *)
     unsigned long su = se ? strtoul(se, NULL, 10) : 25ul;
     stall_ticks = (uint64_t)su * psctrl_cntfrq / 1000000ull;
   }
-  /* FAST TIMER C WATCHDOG: PISTORM_MFP_WD_FAST=1, off by default. See the
-   * MFP in-service orphan watchdog in the loop below: it samples once a
-   * second and acts on two samples, so a Timer C wedge holds hz200 (and
-   * with it AES timers, MiNT, every game clock) still for 1-2 s - three
-   * such freezes in 106 s of PSCROWD on the Pi 5, each with its
-   * [MFP-WD] ch5 line. This extra check looks at Timer C alone, every
-   * 125 ms by the ARM counter (the same on every board), with the same
-   * two-sample rule, so the wedge clears in 125-250 ms. Every other
-   * channel keeps the once-a-second rule untouched. */
-  int wd_fast = 0;
+  /* FAST TIMER C WATCHDOG: on by default, PISTORM_MFP_WD_FAST=0 turns it
+   * off. See the MFP in-service orphan watchdog in the loop below: it
+   * samples once a second and acts on two samples, so a Timer C wedge
+   * (garbled IACK) holds hz200 - and with it AES timers, MiNT, every game
+   * clock - still for 1-2 s. This extra check looks at Timer C alone,
+   * every 125 ms by the ARM counter (the same on every board), with the
+   * same two-sample rule, so such a wedge would clear in 125-250 ms.
+   *
+   * Measured on the Pi 5 (PSCROWD, Dec 2026): with this check off, 5
+   * Timer C wedges in 168 s of play, each a 2-3 s freeze; with it on, 0
+   * in 272 s - and over 1,280 checks Timer C was never once caught in
+   * service AND pending, the wedge's first sign: it did not form at all,
+   * so the check never had to clear anything. Why its two reads 8 times a
+   * second prevent the wedge is not known (MFP register reads have no
+   * side effects; bus timing is the likely route). Every other channel
+   * keeps the once-a-second rule untouched. */
+  int wd_fast = 1;
   const uint64_t wdf_step = (psctrl_cntfrq ? psctrl_cntfrq : 54000000ULL) / 8u;
   {
     const char *e = getenv("PISTORM_MFP_WD_FAST");
-    wd_fast = e && *e && *e != '0';
-    if (wd_fast)
-      fprintf(stderr, "[MFP-WD] fast Timer C check on: every 125 ms, two samples "
-              "to act (PISTORM_MFP_WD_FAST=1)\n");
+    if (e && *e == '0')
+    {
+      wd_fast = 0;
+      fprintf(stderr, "[MFP-WD] fast Timer C check off (PISTORM_MFP_WD_FAST=0)\n");
+    }
   }
   const uint64_t dlv_late_ticks   = psctrl_cntfrq / 1000u;        /* 1 ms  */
   /* KEYBOARD ACIA RESCUE. A level 6 pending and unmasked this long has
@@ -1694,7 +1702,8 @@ static void *ipl_task(void *)
       }
     }
 
-    /* Fast Timer C check (PISTORM_MFP_WD_FAST=1, set up before the loop).
+    /* Fast Timer C check (on unless PISTORM_MFP_WD_FAST=0; set up before
+     * the loop).
      * Two register reads, 8 times a second; same signature, same sanity
      * gate and same host-side EOI as the watchdog above, for channel 5
      * (Timer C: ISRB/IPRB bit 5) only. Admission: bounded bus work, no
@@ -1703,7 +1712,6 @@ static void *ipl_task(void *)
     {
       static uint64_t wdf_next;
       static uint8_t wdf_prev;
-      static uint32_t wdf_n, wdf_isr, wdf_ipr;   /* DIAGNOSTIC (temporary) */
       uint64_t wdf_now;
       __asm__ volatile("mrs %0, cntvct_el0" : "=r"(wdf_now));
       if (wdf_now >= wdf_next)
@@ -1714,14 +1722,6 @@ static void *ipl_task(void *)
         uint8_t iprb = ps_read_8_quiet(0x00FFFA0Du, 5, &eb);
         wb |= eb;
         wdf_next = wdf_now + wdf_step;
-        /* DIAGNOSTIC (temporary): every 80 checks (10 s), how often Timer C
-         * was caught in service, and pending, at all */
-        wdf_n++;
-        if (!wb && (isrb & 0x20u)) wdf_isr++;
-        if (!wb && (iprb & 0x20u)) wdf_ipr++;
-        if (wdf_n % 80u == 0)
-          fprintf(stderr, "[MFP-WD] fast: %u checks, Timer C in service on %u, "
-                  "pending on %u\n", wdf_n, wdf_isr, wdf_ipr);
         if (wb || isrb == 0xFFu || iprb == 0xFFu)
           wdf_prev = 0;                      /* invalid: distrust, don't act */
         else
@@ -1735,19 +1735,7 @@ static void *ipl_task(void *)
             wdf_prev = 0;
           }
           else
-          {
-            /* DIAGNOSTIC (temporary): with this check on, the Timer C wedge
-             * stopped happening altogether. These two lines show whether
-             * the wedge still starts - seen on one check - and then clears
-             * itself before the next, or never starts at all. */
-            if (orph && !wdf_prev)
-              fprintf(stderr, "[MFP-WD] fast: Timer C in-service + pending on one "
-                      "check (isrb=%02X iprb=%02X)\n", isrb, iprb);
-            else if (!orph && wdf_prev)
-              fprintf(stderr, "[MFP-WD] fast: ...gone by the next check, 125 ms later "
-                      "(isrb=%02X iprb=%02X)\n", isrb, iprb);
             wdf_prev = orph;
-          }
         }
       }
     }
