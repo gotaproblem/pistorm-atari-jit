@@ -64,6 +64,7 @@ extern "C"
     void ps_write_16(uint32_t address, uint16_t data);
     void ps_write_32(uint32_t address, uint32_t data);
 #include "platforms/atari/stram_wb.h"   /* PISTORM_WRBEHIND */
+#include "platforms/atari/setup/shifter_setup.h"   /* ss_memconf */
 
     uint8_t et4000_io_read8(ET4000State *, uint32_t);
     uint16_t et4000_io_read16(ET4000State *, uint32_t);
@@ -519,9 +520,10 @@ extern "C" void pistorm_stram_memcfg_snoop(unsigned int a, unsigned int v,
     stram_memcfg_snoop((uaecptr)(a & 0x00FFFFFFu), (uae_u32)v, size);
 }
 
-/* Probe one PHYSICAL DRAM bank over the real bus - EmuTOS memory.S,
- * which is TOS 1.6's algorithm, kept because it is the one PROVEN on
- * real MMUs of both flavours.
+/* The PHYSICAL DRAM banks, probed over the real bus by ss_memconf()
+ * (shifter_setup.c) - EmuTOS's memconf, which is TOS 1.6's algorithm,
+ * the one PROVEN on real MMUs of both flavours. It also leaves $FF8001
+ * set to the banks found, as TOS does.
  *
  * Two things the first version of this probe got wrong (field case: a
  * Mega ST with 512K+512K probed as 2048K+2048K):
@@ -541,36 +543,6 @@ extern "C" void pistorm_stram_memcfg_snoop(unsigned int a, unsigned int v,
  *    An arithmetic pattern of ~250 words (+0xFA54 per step) is written
  *    at base+8..base+0x1FF and every check verifies the WHOLE pattern
  *    at the alias offset. */
-static int stram_pattern_present(uint32_t addr)
-{
-    uint16_t v = 0;
-    for (uint32_t a = addr; a < addr + 0x1F8; a += 2) {
-        if (ps_read_16(a) != v)
-            return 0;
-        v = (uint16_t)(v + 0xFA54);
-    }
-    return 1;
-}
-
-static uint32_t stram_probe_bank(uint32_t base)
-{
-    uint16_t v = 0;
-    for (uint32_t a = base + 0x008; a < base + 0x200; a += 2) {
-        ps_write_16(a, v);
-        v = (uint16_t)(v + 0xFA54);
-    }
-    /* order matters: a 128K chip also folds at the 512K offsets */
-    if (stram_pattern_present(base + 0x40008) ||   /* STE fold */
-        stram_pattern_present(base + 0x00208))     /* ST fold  */
-        return 128u << 10;
-    if (stram_pattern_present(base + 0x80008) ||   /* STE fold */
-        stram_pattern_present(base + 0x00408))     /* ST fold  */
-        return 512u << 10;
-    if (stram_pattern_present(base + 0x008))       /* intact = real 2M */
-        return 2048u << 10;
-    return 0;                                      /* absent           */
-}
-
 static void stram_alias_init(void)
 {
     uint32_t want = emulator_config_stram_size();
@@ -585,9 +557,8 @@ static void stram_alias_init(void)
      * sees nothing at all (field-reported: bank0 0K on a live board). */
     uint8_t old_fc = fc;
     fc = 0x5;                                  /* supervisor data     */
-    ps_write_8(0xFF8001u, 0x0A);               /* 2M|2M while probing */
-    uint32_t phys0 = stram_probe_bank(0x000000u);
-    uint32_t phys1 = stram_probe_bank(0x200000u);
+    uint32_t phys0 = 0, phys1 = 0;             /* EmuTOS's memconf    */
+    ss_memconf(&phys0, &phys1, NULL);
     fc = old_fc;
     g_buserr = 0;                              /* no latched surprise */
     PS_INFO("[STRAM] physical DRAM probed: bank0 %uK, bank1 %uK "
@@ -786,9 +757,7 @@ extern "C" void pistorm_stram_phys_init(void)
     }
 
     fc = 0x5;                                  /* supervisor data      */
-    ps_write_8(0xFF8001u, 0x0A);               /* 2M|2M while probing  */
-    p0 = stram_probe_bank(0x000000u);
-    p1 = stram_probe_bank(0x200000u);
+    ss_memconf(&p0, &p1, NULL);                /* EmuTOS's memconf     */
     fc = old_fc;
     g_buserr = 0;
 

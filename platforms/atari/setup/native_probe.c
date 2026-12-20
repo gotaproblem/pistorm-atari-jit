@@ -28,13 +28,9 @@ extern uint8_t fc;                        /* gpio/ps_protocol.c */
 extern volatile uint8_t g_buserr;         /* the CPU thread's sticky flag */
 uint8_t ps_read_8_quiet(uint32_t addr, uint8_t fc_value, uint8_t *berr_out);
 
-#define REG_MEMCFG   0x00FF8001u
-#define REG_HSCROLL  0x00FF8265u   /* STE shifter                       */
 #define REG_DMASND   0x00FF8901u   /* STE DMA sound control             */
 #define REG_BLITTER  0x00FF8A00u   /* BLiTTER halftone RAM              */
-#define REG_MSTE     0x00FF8E21u   /* Mega STE cache/speed control      */
-#define REG_MEGARTC  0x00FFFC21u   /* MC146818 RTC (Mega ST, Mega STE)  */
-#define REG_TTSHIFT  0x00FF8400u   /* TT palette                        */
+#define REG_MEGARTC  0x00FFFC21u   /* RP5C15 clock (Mega ST, add-ons)   */
 
 #define FC_SUPER_DATA 0x5
 
@@ -44,13 +40,6 @@ static int answers(uint32_t a)
     uint8_t berr = 0;
     (void)ps_read_8_quiet(a, FC_SUPER_DATA, &berr);
     return !berr;
-}
-
-static uint8_t bank_bits(uint32_t size)
-{
-    if (size >= (2048u << 10)) return 2;
-    if (size >= (512u << 10))  return 1;
-    return 0;
 }
 
 /* A TOS header: bra.s at +0, version at +2, os_beg (its own base) at +8. */
@@ -104,6 +93,23 @@ int np_board_ste(void)
 static void rtc_w(int n, int v) { ps_write_8(RTC_REG(n), (uint8_t)(v & 0x0F)); }
 static int  rtc_r(int n)        { return ps_read_8(RTC_REG(n)) & 0x0F; }
 
+/* a real RP5C15 keeps what is written to it; a plain ST's GLUE answers
+ * $FFFC20-$FFFC3F with no chip there and every register reads $F. So
+ * "answers" is no test: this is. Bank 1 register 10 (12/24-hour) set to 1
+ * and the bank select read back. */
+static int rtc_holds(void)
+{
+    if (!answers(REG_MEGARTC)) { g_buserr = 0; return 0; }
+    const int mode = rtc_r(13);
+    rtc_w(13, 0x1);                 /* bank 1 */
+    rtc_w(10, 1);                   /* 24-hour select (what TOS sets) */
+    const int h = rtc_r(10) == 1 && rtc_r(13) == 1;
+    if (h)
+        rtc_w(13, mode);            /* its bank and timer as they were */
+    g_buserr = 0;
+    return h;
+}
+
 int np_rtc_set_pi_time(void)
 {
     const char *e = getenv("PISTORM_RTC_SET");
@@ -111,19 +117,9 @@ int np_rtc_set_pi_time(void)
         return 0;
     uint8_t old_fc = fc;
     fc = FC_SUPER_DATA;
-    const int have = answers(REG_MEGARTC);
-    g_buserr = 0;
-    if (!have) { fc = old_fc; return 0; }
-    /* does it hold a value? A plain ST's GLUE answers $FFFC20-$FFFC3F with
-     * no chip there (Hatari: "no bus error here"): every register then
-     * reads $F (19 Dec 2026, a Pi 5 board) - nothing to set */
-    rtc_w(13, 0x1);                 /* bank 1 */
-    rtc_w(10, 1);                   /* 24-hour select */
-    const int holds = rtc_r(10) == 1 && rtc_r(13) == 1;
-    if (!holds) {
-        g_buserr = 0;
+    if (!rtc_holds()) {             /* 19 Dec 2026, a Pi 5 board: reads $F */
         fc = old_fc;
-        fprintf(stderr, "[RTC] $FFFC21 answers but holds nothing - no clock chip on this board\n");
+        fprintf(stderr, "[RTC] no clock chip on this board ($FFFC21 holds nothing)\n");
         return 0;
     }
 
@@ -185,14 +181,11 @@ int np_probe(struct np_result *r)
     uint8_t old_fc = fc;
     fc = FC_SUPER_DATA;                    /* the GLUE ignores FC 0 */
 
-    ps_write_8(REG_MEMCFG, 0x0A);          /* 2M|2M while probing */
-    r->bank0 = ss_probe_bank(0x000000u);
-    r->bank1 = ss_probe_bank(0x200000u);
-    if (r->bank0)
-        ps_write_8(REG_MEMCFG, (uint8_t)((bank_bits(r->bank0) << 2) |
-                                         bank_bits(r->bank1)));
-    printf("[NATIVE] ST-RAM: bank0 %uK bank1 %uK\n",
-           r->bank0 >> 10, r->bank1 >> 10);
+    uint32_t total = 0;
+    const uint8_t cfg = ss_memconf(&r->bank0, &r->bank1, &total);
+    printf("[NATIVE] ST-RAM: bank0 %uK bank1 %uK, $FF8001 $%02X, %uK usable "
+           "(EmuTOS's memconf)\n",
+           r->bank0 >> 10, r->bank1 >> 10, cfg, total >> 10);
     if (!r->bank0) {
         fc = old_fc;
         g_buserr = 0;
@@ -200,32 +193,31 @@ int np_probe(struct np_result *r)
         return -1;
     }
 
-    r->ste_shifter = answers(REG_HSCROLL);
+    /* only tests that tell machines apart: a plain ST's GLUE answers the
+     * whole shifter page ($FF8265 included, TOS 2.06 ST, 2026) and
+     * $FFFC20-3F, so "answers" there says nothing - the STE is told by
+     * its DMA sound chip, the clock by whether it keeps a value */
     r->dma_sound   = answers(REG_DMASND);
     r->blitter     = answers(REG_BLITTER);
-    r->mste_ctrl   = answers(REG_MSTE);
-    r->mega_rtc    = answers(REG_MEGARTC);
-    r->tt_shifter  = answers(REG_TTSHIFT);
-    printf("[NATIVE] chips: $FF8265 STE-shifter %s, $FF8901 DMA-sound %s, "
-           "$FF8A00 blitter %s, $FF8E21 MSTE-ctrl %s, $FFFC21 RTC %s, "
-           "$FF8400 TT-shifter %s\n",
-           r->ste_shifter ? "yes" : "no", r->dma_sound ? "yes" : "no",
-           r->blitter ? "yes" : "no", r->mste_ctrl ? "yes" : "no",
-           r->mega_rtc ? "yes" : "no", r->tt_shifter ? "yes" : "no");
+    g_buserr = 0;
+    r->mega_rtc    = rtc_holds();
+    printf("[NATIVE] chips: $FF8901 DMA sound (STE) %s, $FF8A00 blitter %s, "
+           "$FFFC21 clock chip %s\n",
+           r->dma_sound ? "yes" : "no", r->blitter ? "yes" : "no",
+           r->mega_rtc ? "yes" : "no");
 
     /* `machine` takes st / ste / megast (falcon is an experiment, never a
      * probe result). STE = the DMA sound chip answers ($FF8901), the test
      * TOS makes: a plain ST with TOS 2.06 answered $FF8265 (the GLUE
      * decodes the whole shifter page), so the scroll register says
-     * nothing and is only logged. A Mega STE is an STE to the emulator; a
-     * TT would be too, and is logged so it is not mistaken for one. */
-    r->ste_shifter = r->dma_sound;
+     * nothing. No Mega STE or TT test: the PiStorm fits only a 68000
+     * DIP socket, which neither has. */
+    r->ste_shifter = r->dma_sound;     /* STE shifter = an STE */
     if (r->dma_sound)
         strcpy(r->machine, "ste");
-    else if (r->blitter)           /* Mega ST: a blitter in an ST. $FFFC21
-                                    * answered on a plain ST too (GLUE
-                                    * decodes the page) so the RTC is not
-                                    * a test, only logged */
+    else if (r->blitter)           /* Mega ST: a blitter in an ST (a
+                                    * clock chip can be fitted to any ST,
+                                    * so it is not a test) */
         strcpy(r->machine, "megast");
     else
         strcpy(r->machine, "st");

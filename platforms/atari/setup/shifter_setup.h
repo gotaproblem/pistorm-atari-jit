@@ -48,11 +48,12 @@ struct ss_screen {
  * bus. The HDMI mirror (setup_hdmi.c) is then the only output. */
 int  ss_bringup(struct ss_screen *ss, enum ss_mode force, int hz50);
 
-/* The DRAM probe ss_bringup uses: bytes in the bank at `base` (0, 128K,
- * 512K, 2M), found by writing a pattern and looking for its folds. The
- * caller programs $FF8001 (2M|2M, 0x0A) and sets fc to supervisor
- * first. Also used by native_probe.c. */
-uint32_t ss_probe_bank(uint32_t base);
+/* The ST-RAM probe: EmuTOS's memconf (see shifter_setup.c). Sizes both
+ * banks (0, 128K, 512K or 2M each), programs $FF8001 with them and
+ * returns that value; *total is the usable ST-RAM after EmuTOS's
+ * write-back check (any pointer may be NULL). fc must be supervisor.
+ * Used by ss_bringup, native_probe.c and the emulator's ST-RAM model. */
+uint8_t ss_memconf(uint32_t *bank0, uint32_t *bank1, uint32_t *total);
 
 /* 4 colours, ST 0x0RGB (3 bits a gun). Mono uses bit 0 of colour 0. */
 void ss_palette(const uint16_t pal[4]);

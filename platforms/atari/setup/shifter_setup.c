@@ -21,10 +21,28 @@ extern uint8_t fc;                        /* gpio/ps_protocol.c */
 #define REG_REZ      0x00FF8260u
 #define REG_GPIP     0x00FFFA01u
 
-/* --- RAM probe: the same method as stram_alias_init() in
- * pistorm_natmem.cpp (both ST and STE fold offsets, ~250-word pattern),
- * duplicated because that one is static and runs inside the emulator. */
-static int pattern_present(uint32_t addr)
+/* --- RAM probe: EmuTOS's memconf (bios/memory.S, the ST MMU part), step
+ * for step - the algorithm TOS 1.6 introduced, kept by TOS 2.06.
+ *
+ *  1. $FF8001 = $0A (2M|2M).
+ *  2. One loop writes the same pattern into BOTH banks, word by word,
+ *     alternately: 252 words from +8 (0, then +$FA54 each), bank 0 at
+ *     $000008, bank 1 at $200008. A single word is no proof - a floating
+ *     bus with no SIMM can echo one back (TOS 1.6 comment).
+ *  3. Bank 1 is sized, then bank 0, each by looking for the whole pattern
+ *     at a fold offset, in this order:
+ *       +$40008 (STE) or +$208 (ST)  found -> 128K
+ *       +$80008 (STE) or +$408 (ST)  found -> 512K
+ *       +$8 (not moved)              found -> 2M, else no RAM
+ *  4. $FF8001 = the sizes found (bank 0 in bits 3-2, bank 1 in 1-0:
+ *     0 128K / none, 1 512K, 2 2M).
+ *  5. Sanity: the last long below the total must keep a value written to
+ *     it, else the total drops by 512K until one does ("some emulators do
+ *     not emulate the behaviour of memory banks").
+ * EmuTOS's extra ST-RAM above 4M (Magnum-style boards, read test at
+ * 5M-1, 6M-1, ...) is not done: the emulator's ST-RAM model stops at 4M.
+ * fc must be a supervisor function code (the GLUE ignores FC 0). */
+static int pattern_at(uint32_t addr)
 {
     uint16_t v = 0;
     for (uint32_t a = addr; a < addr + 0x1F8; a += 2) {
@@ -35,20 +53,43 @@ static int pattern_present(uint32_t addr)
     return 1;
 }
 
-uint32_t ss_probe_bank(uint32_t base)
+static uint32_t bank_size(uint32_t base)
 {
+    if (pattern_at(base + 0x40008) || pattern_at(base + 0x208)) return 128u << 10;
+    if (pattern_at(base + 0x80008) || pattern_at(base + 0x408)) return 512u << 10;
+    if (pattern_at(base + 0x008))                               return 2048u << 10;
+    return 0;
+}
+
+static uint8_t bank_bits(uint32_t size);
+
+uint8_t ss_memconf(uint32_t *bank0, uint32_t *bank1, uint32_t *total)
+{
+    ps_write_8(REG_MEMCFG, 0x0A);
     uint16_t v = 0;
-    for (uint32_t a = base + 0x008; a < base + 0x200; a += 2) {
-        ps_write_16(a, v);
+    for (uint32_t o = 0x008; o < 0x200; o += 2) {
+        ps_write_16(0x000000u + o, v);
+        ps_write_16(0x200000u + o, v);
         v = (uint16_t)(v + 0xFA54);
     }
-    if (pattern_present(base + 0x40008) || pattern_present(base + 0x00208))
-        return 128u << 10;
-    if (pattern_present(base + 0x80008) || pattern_present(base + 0x00408))
-        return 512u << 10;
-    if (pattern_present(base + 0x008))
-        return 2048u << 10;
-    return 0;
+    const uint32_t b1 = bank_size(0x200000u);
+    const uint32_t b0 = bank_size(0x000000u);
+    const uint8_t cfg = (uint8_t)((bank_bits(b0) << 2) | bank_bits(b1));
+    ps_write_8(REG_MEMCFG, cfg);
+
+    uint32_t t = b0 + b1;
+    while (t >= (512u << 10)) {
+        const uint32_t a = t - 4;
+        ps_write_16(a, 0xFF00);
+        ps_write_16(a + 2, 0x55AA);
+        if (ps_read_16(a) == 0xFF00 && ps_read_16(a + 2) == 0x55AA)
+            break;
+        t -= 512u << 10;
+    }
+    if (bank0) *bank0 = b0;
+    if (bank1) *bank1 = b1;
+    if (total) *total = t;
+    return cfg;
 }
 
 /* $FF8001: bank 0 in bits 3-2, bank 1 in bits 1-0; 00 128K, 01 512K, 10 2M */
@@ -70,15 +111,8 @@ int ss_bringup(struct ss_screen *ss, enum ss_mode force, int hz50)
     memset(ss, 0, sizeof *ss);
     fc = 0x5;                              /* supervisor data: GLUE ignores FC 0 */
 
-    ps_write_8(REG_MEMCFG, 0x0A);          /* 2M|2M while probing */
-    ss->bank0 = ss_probe_bank(0x000000u);
-    ss->bank1 = ss_probe_bank(0x200000u);
+    ss->memcfg = ss_memconf(&ss->bank0, &ss->bank1, NULL);
     ss->shifter = ss->bank0 != 0;
-    if (ss->shifter) {
-        ss->memcfg = (uint8_t)((bank_bits(ss->bank0) << 2) |
-                               bank_bits(ss->bank1));
-        ps_write_8(REG_MEMCFG, ss->memcfg);
-    }
 
     ss->gpip7 = ss->shifter ? (ps_read_8(REG_GPIP) >> 7) & 1 : 1;
     if (force == SS_MODE_AUTO)
