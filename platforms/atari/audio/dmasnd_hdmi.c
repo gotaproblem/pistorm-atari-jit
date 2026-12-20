@@ -98,9 +98,12 @@ static void alsa_silence_errors(void)
  * error 524", which is the vc4 HDMI port with nothing on it (vc4hdmi1;
  * the TV was on HDMI 0). So:
  *   PISTORM_AUDIO_DEV=<alsa name>  only that device (e.g. sysdefault:CARD=vc4hdmi0)
- *   otherwise "default" first, then each HDMI port that has a screen
- *   connected (/sys/class/drm/card*-HDMI-A-<n> status, n-1 = vc4hdmi
- *   card index), then the headphone jack.
+ *   otherwise each HDMI port that has a screen connected first
+ *   (/sys/class/drm/card*-HDMI-A-<n> status, n-1 = vc4hdmi card index),
+ *   then "default", then the headphone jack. "default" is not first:
+ *   under sudo HOME is /root, so a user's ~/.asoundrc is not read and
+ *   ALSA's default is card 0 - on a Pi 4 the headphone jack, which opens
+ *   fine and plays to nothing (the same tester, 20 Dec 2026).
  * The device opened is printed. Names go to SDL through its ALSA default
  * device hint, which it reads at each open. */
 static SDL_AudioDeviceID try_playback(const char *name, const SDL_AudioSpec *want,
@@ -135,9 +138,7 @@ static SDL_AudioDeviceID open_playback(const SDL_AudioSpec *want)
     const char *force = getenv("PISTORM_AUDIO_DEV");
     if (force && *force)
         return try_playback(force, want, " (PISTORM_AUDIO_DEV)");
-    SDL_AudioDeviceID d = try_playback("default", want, "");
-    if (d)
-        return d;
+    SDL_AudioDeviceID d = 0;
     for (int port = 1; port <= 2 && !d; port++) {
         if (!hdmi_connected(port))
             continue;
@@ -145,6 +146,8 @@ static SDL_AudioDeviceID open_playback(const SDL_AudioSpec *want)
         snprintf(name, sizeof name, "sysdefault:CARD=vc4hdmi%d", port - 1);
         d = try_playback(name, want, " (the HDMI port with a screen on it)");
     }
+    if (!d)
+        d = try_playback("default", want, "");
     if (!d)
         d = try_playback("sysdefault:CARD=Headphones", want, " (the headphone jack)");
     return d;
