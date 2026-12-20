@@ -28,7 +28,6 @@ extern uint8_t fc;                        /* gpio/ps_protocol.c */
 extern volatile uint8_t g_buserr;         /* the CPU thread's sticky flag */
 uint8_t ps_read_8_quiet(uint32_t addr, uint8_t fc_value, uint8_t *berr_out);
 
-#define REG_MEMCFG   0x00FF8001u
 #define REG_DMASND   0x00FF8901u   /* STE DMA sound control             */
 #define REG_BLITTER  0x00FF8A00u   /* BLiTTER halftone RAM              */
 #define REG_MEGARTC  0x00FFFC21u   /* RP5C15 clock (Mega ST, add-ons)   */
@@ -41,13 +40,6 @@ static int answers(uint32_t a)
     uint8_t berr = 0;
     (void)ps_read_8_quiet(a, FC_SUPER_DATA, &berr);
     return !berr;
-}
-
-static uint8_t bank_bits(uint32_t size)
-{
-    if (size >= (2048u << 10)) return 2;
-    if (size >= (512u << 10))  return 1;
-    return 0;
 }
 
 /* A TOS header: bra.s at +0, version at +2, os_beg (its own base) at +8. */
@@ -189,14 +181,11 @@ int np_probe(struct np_result *r)
     uint8_t old_fc = fc;
     fc = FC_SUPER_DATA;                    /* the GLUE ignores FC 0 */
 
-    ps_write_8(REG_MEMCFG, 0x0A);          /* 2M|2M while probing */
-    r->bank0 = ss_probe_bank(0x000000u);
-    r->bank1 = ss_probe_bank(0x200000u);
-    if (r->bank0)
-        ps_write_8(REG_MEMCFG, (uint8_t)((bank_bits(r->bank0) << 2) |
-                                         bank_bits(r->bank1)));
-    printf("[NATIVE] ST-RAM: bank0 %uK bank1 %uK\n",
-           r->bank0 >> 10, r->bank1 >> 10);
+    uint32_t total = 0;
+    const uint8_t cfg = ss_memconf(&r->bank0, &r->bank1, &total);
+    printf("[NATIVE] ST-RAM: bank0 %uK bank1 %uK, $FF8001 $%02X, %uK usable "
+           "(EmuTOS's memconf)\n",
+           r->bank0 >> 10, r->bank1 >> 10, cfg, total >> 10);
     if (!r->bank0) {
         fc = old_fc;
         g_buserr = 0;
