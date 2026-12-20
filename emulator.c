@@ -1703,6 +1703,7 @@ static void *ipl_task(void *)
     {
       static uint64_t wdf_next;
       static uint8_t wdf_prev;
+      static uint32_t wdf_n, wdf_isr, wdf_ipr;   /* DIAGNOSTIC (temporary) */
       uint64_t wdf_now;
       __asm__ volatile("mrs %0, cntvct_el0" : "=r"(wdf_now));
       if (wdf_now >= wdf_next)
@@ -1713,6 +1714,14 @@ static void *ipl_task(void *)
         uint8_t iprb = ps_read_8_quiet(0x00FFFA0Du, 5, &eb);
         wb |= eb;
         wdf_next = wdf_now + wdf_step;
+        /* DIAGNOSTIC (temporary): every 80 checks (10 s), how often Timer C
+         * was caught in service, and pending, at all */
+        wdf_n++;
+        if (!wb && (isrb & 0x20u)) wdf_isr++;
+        if (!wb && (iprb & 0x20u)) wdf_ipr++;
+        if (wdf_n % 80u == 0)
+          fprintf(stderr, "[MFP-WD] fast: %u checks, Timer C in service on %u, "
+                  "pending on %u\n", wdf_n, wdf_isr, wdf_ipr);
         if (wb || isrb == 0xFFu || iprb == 0xFFu)
           wdf_prev = 0;                      /* invalid: distrust, don't act */
         else
@@ -1726,7 +1735,19 @@ static void *ipl_task(void *)
             wdf_prev = 0;
           }
           else
+          {
+            /* DIAGNOSTIC (temporary): with this check on, the Timer C wedge
+             * stopped happening altogether. These two lines show whether
+             * the wedge still starts - seen on one check - and then clears
+             * itself before the next, or never starts at all. */
+            if (orph && !wdf_prev)
+              fprintf(stderr, "[MFP-WD] fast: Timer C in-service + pending on one "
+                      "check (isrb=%02X iprb=%02X)\n", isrb, iprb);
+            else if (!orph && wdf_prev)
+              fprintf(stderr, "[MFP-WD] fast: ...gone by the next check, 125 ms later "
+                      "(isrb=%02X iprb=%02X)\n", isrb, iprb);
             wdf_prev = orph;
+          }
         }
       }
     }
