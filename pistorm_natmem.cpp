@@ -65,6 +65,7 @@ extern "C"
     void ps_write_32(uint32_t address, uint32_t data);
 #include "platforms/atari/stram_wb.h"   /* PISTORM_WRBEHIND */
 #include "platforms/atari/setup/shifter_setup.h"   /* ss_memconf */
+extern "C" void pistorm_linef_dump(void);           /* cpu/newcpu.cpp */
 
     uint8_t et4000_io_read8(ET4000State *, uint32_t);
     uint16_t et4000_io_read16(ET4000State *, uint32_t);
@@ -1254,6 +1255,30 @@ extern "C" void pistorm_crash_dump_guest(void)
             stram_be32(0x420), natmem_offset[0x424], stram_be32(0x42E),
             (unsigned)((natmem_offset[0x43E] << 8) | natmem_offset[0x43F]),
             stram_be32(0x44E), stram_be32(0x4BA));
+    /* TOS's crash record: what it saves before drawing bombs. $380
+     * proc_lives ($12345678 = valid), $384 D0-D7, $3A4 A0-A7 (A7 = the
+     * supervisor stack), $3C4 proc_enum (top byte = exception number =
+     * bombs), $3C8 USP, $3CC the top 16 words of the supervisor stack
+     * (the exception frame: SR, PC, ...). */
+    {
+        pistorm_linef_dump();
+        const uae_u32 lives = stram_be32(0x380);
+        fprintf(stderr, "[GUEST] TOS crash record ($380): %s", lives == 0x12345678u
+                ? "valid" : "none (proc_lives not $12345678)");
+        if (lives == 0x12345678u) {
+            fprintf(stderr, ", exception %u (%u bombs), usp %08X\n[GUEST]   D:",
+                    (unsigned)natmem_offset[0x3C4], (unsigned)natmem_offset[0x3C4],
+                    stram_be32(0x3C8));
+            for (int r = 0; r < 8; r++) fprintf(stderr, " %08X", stram_be32(0x384 + 4 * r));
+            fprintf(stderr, "\n[GUEST]   A:");
+            for (int r = 0; r < 8; r++) fprintf(stderr, " %08X", stram_be32(0x3A4 + 4 * r));
+            fprintf(stderr, "\n[GUEST]   stack:");
+            for (int w = 0; w < 16; w++)
+                fprintf(stderr, " %04X", (unsigned)((natmem_offset[0x3CC + 2 * w] << 8) |
+                                                    natmem_offset[0x3CD + 2 * w]));
+        }
+        fprintf(stderr, "\n");
+    }
     /* TOS BIOS/XBIOS trap dispatcher state. The dispatcher saves the
      * caller's registers through savptr ($4A2), a pointer that walks DOWN a
      * small area as calls nest, and restores them from it on the way out.

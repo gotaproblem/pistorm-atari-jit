@@ -5393,8 +5393,33 @@ extern "C" int pistorm_tl_enabled(void);       /* emulator.c */
 extern "C" void pistorm_tl_cpu(uint8_t k, uint8_t a, uint8_t b, uint8_t c, uint32_t d);
 #include "platforms/atari/video/shifter_mirror.h"
 
+/* The last Line F exceptions (vector 11, TOS's 11 bombs): pc and opcode,
+ * printed by the halt dump (pistorm_natmem.cpp). Not logged as they
+ * happen: TOS 1.x and FPU emulators trap through Line F all the time. */
+static struct { uae_u32 pc; uae_u16 op; uae_u16 sr; } linef_ring[8];
+static unsigned linef_n;
+extern "C" void pistorm_linef_dump(void)
+{
+	if (!linef_n) {
+		fprintf(stderr, "[GUEST] Line F (vector 11): none taken\n");
+		return;
+	}
+	fprintf(stderr, "[GUEST] Line F (vector 11): %u taken, the last %u (oldest first):",
+		linef_n, linef_n < 8 ? linef_n : 8u);
+	for (unsigned i = linef_n < 8 ? 0 : linef_n - 8; i < linef_n; i++)
+		fprintf(stderr, " %04X at %08X (sr %04X)", (unsigned)linef_ring[i & 7].op,
+			(unsigned)linef_ring[i & 7].pc, (unsigned)linef_ring[i & 7].sr);
+	fprintf(stderr, "\n");
+}
+
 void REGPARAM2 Exception(int nr)
 {
+	if (nr == 11) {
+		const unsigned i = linef_n++ & 7;
+		linef_ring[i].pc = regs.instruction_pc ? regs.instruction_pc : m68k_getpc();
+		linef_ring[i].op = (uae_u16)regs.opcode;
+		linef_ring[i].sr = (uae_u16)regs.sr;
+	}
 	/* level-4 autovector taken: emulator.c ipl_task, VBL PRE-EMPTED */
 	if (nr == 28) {
 		pistorm_vbl_taken++;
