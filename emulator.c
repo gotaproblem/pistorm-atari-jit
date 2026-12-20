@@ -1368,6 +1368,24 @@ static void *ipl_task(void *)
     unsigned long su = se ? strtoul(se, NULL, 10) : 25ul;
     stall_ticks = (uint64_t)su * psctrl_cntfrq / 1000000ull;
   }
+  /* FAST TIMER C WATCHDOG: PISTORM_MFP_WD_FAST=1, off by default. See the
+   * MFP in-service orphan watchdog in the loop below: it samples once a
+   * second and acts on two samples, so a Timer C wedge holds hz200 (and
+   * with it AES timers, MiNT, every game clock) still for 1-2 s - three
+   * such freezes in 106 s of PSCROWD on the Pi 5, each with its
+   * [MFP-WD] ch5 line. This extra check looks at Timer C alone, every
+   * 125 ms by the ARM counter (the same on every board), with the same
+   * two-sample rule, so the wedge clears in 125-250 ms. Every other
+   * channel keeps the once-a-second rule untouched. */
+  int wd_fast = 0;
+  const uint64_t wdf_step = (psctrl_cntfrq ? psctrl_cntfrq : 54000000ULL) / 8u;
+  {
+    const char *e = getenv("PISTORM_MFP_WD_FAST");
+    wd_fast = e && *e && *e != '0';
+    if (wd_fast)
+      fprintf(stderr, "[MFP-WD] fast Timer C check on: every 125 ms, two samples "
+              "to act (PISTORM_MFP_WD_FAST=1)\n");
+  }
   const uint64_t dlv_late_ticks   = psctrl_cntfrq / 1000u;        /* 1 ms  */
   /* KEYBOARD ACIA RESCUE. A level 6 pending and unmasked this long has
    * not been taken because the CPU thread is somewhere it cannot take
@@ -1672,6 +1690,43 @@ static void *ipl_task(void *)
             }
             wd_prev = 0;
           }
+        }
+      }
+    }
+
+    /* Fast Timer C check (PISTORM_MFP_WD_FAST=1, set up before the loop).
+     * Two register reads, 8 times a second; same signature, same sanity
+     * gate and same host-side EOI as the watchdog above, for channel 5
+     * (Timer C: ISRB/IPRB bit 5) only. Admission: bounded bus work, no
+     * syscalls or locks; the fprintf is only on a recovery, as above. */
+    if (wd_fast)
+    {
+      static uint64_t wdf_next;
+      static uint8_t wdf_prev;
+      uint64_t wdf_now;
+      __asm__ volatile("mrs %0, cntvct_el0" : "=r"(wdf_now));
+      if (wdf_now >= wdf_next)
+      {
+        uint8_t wb = 0, eb = 0;
+        uint8_t isrb = ps_read_8_quiet(0x00FFFA11u, 5, &eb);
+        wb |= eb;
+        uint8_t iprb = ps_read_8_quiet(0x00FFFA0Du, 5, &eb);
+        wb |= eb;
+        wdf_next = wdf_now + wdf_step;
+        if (wb || isrb == 0xFFu || iprb == 0xFFu)
+          wdf_prev = 0;                      /* invalid: distrust, don't act */
+        else
+        {
+          uint8_t orph = isrb & iprb & 0x20u; /* Timer C in-service + re-pending */
+          if (orph & wdf_prev)
+          {
+            ps_write_8_quiet(0x00FFFA11u, (uint8_t)~0x20u, 5, &eb);
+            fprintf(stderr, "[MFP-WD] Timer C (ch5) orphaned in-service cleared by "
+                    "the fast check (isrb=%02X iprb=%02X)\n", isrb, iprb);
+            wdf_prev = 0;
+          }
+          else
+            wdf_prev = orph;
         }
       }
     }
