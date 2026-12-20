@@ -5396,7 +5396,7 @@ extern "C" void pistorm_tl_cpu(uint8_t k, uint8_t a, uint8_t b, uint8_t c, uint3
 /* The last Line F exceptions (vector 11, TOS's 11 bombs): pc and opcode,
  * printed by the halt dump (pistorm_natmem.cpp). Not logged as they
  * happen: TOS 1.x and FPU emulators trap through Line F all the time. */
-static struct { uae_u32 pc; uae_u16 op; uae_u16 sr; } linef_ring[8];
+static struct { uae_u32 pc; uae_u16 op; uae_u16 sr; uae_u8 mem[8]; int have; } linef_ring[8];
 static unsigned linef_n;
 extern "C" void pistorm_linef_dump(void)
 {
@@ -5407,8 +5407,20 @@ extern "C" void pistorm_linef_dump(void)
 	fprintf(stderr, "[GUEST] Line F (vector 11): %u taken, the last %u (oldest first):",
 		linef_n, linef_n < 8 ? linef_n : 8u);
 	for (unsigned i = linef_n < 8 ? 0 : linef_n - 8; i < linef_n; i++)
-		fprintf(stderr, " %04X at %08X (sr %04X)", (unsigned)linef_ring[i & 7].op,
-			(unsigned)linef_ring[i & 7].pc, (unsigned)linef_ring[i & 7].sr);
+	{
+		const unsigned j = i & 7;
+		fprintf(stderr, "\n[GUEST]   %04X at %08X (sr %04X)", (unsigned)linef_ring[j].op,
+			(unsigned)linef_ring[j].pc, (unsigned)linef_ring[j].sr);
+		if (linef_ring[j].have) {
+			/* the opcode the CPU ran against what RAM held there then:
+			 * different = a stale translation or cache, not the program */
+			fprintf(stderr, ", RAM there then:");
+			for (int b = 0; b < 8; b += 2)
+				fprintf(stderr, " %02X%02X", linef_ring[j].mem[b], linef_ring[j].mem[b + 1]);
+			const unsigned w = (linef_ring[j].mem[0] << 8) | linef_ring[j].mem[1];
+			fprintf(stderr, "%s", w == linef_ring[j].op ? " (same)" : " - DIFFERENT from what ran");
+		}
+	}
 	fprintf(stderr, "\n");
 }
 
@@ -5419,6 +5431,11 @@ void REGPARAM2 Exception(int nr)
 		linef_ring[i].pc = regs.instruction_pc ? regs.instruction_pc : m68k_getpc();
 		linef_ring[i].op = (uae_u16)regs.opcode;
 		linef_ring[i].sr = (uae_u16)regs.sr;
+		extern uae_u8 *natmem_offset;
+		const uae_u32 a = linef_ring[i].pc;     /* ST-RAM and ROM only */
+		linef_ring[i].have = natmem_offset && a < 0x00FFFFF8u;
+		if (linef_ring[i].have)
+			memcpy(linef_ring[i].mem, natmem_offset + a, 8);
 	}
 	/* level-4 autovector taken: emulator.c ipl_task, VBL PRE-EMPTED */
 	if (nr == 28) {
