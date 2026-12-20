@@ -1255,6 +1255,13 @@ extern "C" void pistorm_crash_dump_guest(void)
             stram_be32(0x420), natmem_offset[0x424], stram_be32(0x42E),
             (unsigned)((natmem_offset[0x43E] << 8) | natmem_offset[0x43F]),
             stram_be32(0x44E), stram_be32(0x4BA));
+    /* the memory TOS gives GEMDOS: membot ($432) .. memtop ($436), with
+     * end_os ($4FA, membot's source), _dskbufp ($4C6), and TT-RAM's
+     * ramtop ($5A4) / ramvalid ($5A8, $1357BD13) */
+    fprintf(stderr, "[GUEST] membot=%08X memtop=%08X end_os=%08X dskbufp=%08X "
+            "ramtop=%08X ramvalid=%08X\n",
+            stram_be32(0x432), stram_be32(0x436), stram_be32(0x4FA),
+            stram_be32(0x4C6), stram_be32(0x5A4), stram_be32(0x5A8));
     /* TOS's crash record: what it saves before drawing bombs. $380
      * proc_lives ($12345678 = valid), $384 D0-D7, $3A4 A0-A7 (A7 = the
      * supervisor stack), $3C4 proc_enum (top byte = exception number =
