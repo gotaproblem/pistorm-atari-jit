@@ -1369,6 +1369,12 @@ static void raw_in(uint8_t v)
     g_rawpkt[g_rawn++] = v;
     if (g_rawn < g_rawneed)
         return;
+    if (ikbd_dbg() && (g_rawpkt[0] == 0xFE || g_rawpkt[0] == 0xFF || g_rawpkt[0] == 0xFD)) {
+        fprintf(stderr, "[STBOX-IKBD] real IKBD ->");
+        for (int i = 0; i < g_rawn; i++)
+            fprintf(stderr, " $%02X", g_rawpkt[i]);
+        fprintf(stderr, " (passed to the box as is)\n");
+    }
     if (g_rawpkt[0] >= 0xF8 && g_rawpkt[0] <= 0xFB)
         mouse_in((int8_t)g_rawpkt[1], (int8_t)g_rawpkt[2], g_rawpkt[0] & 3);
     else
