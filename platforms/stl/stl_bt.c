@@ -144,12 +144,12 @@ static void *job_main(void *arg)
     pthread_mutex_unlock(&mu);
 
     switch (j) {
-    case J_LIST:  snprintf(cmd, sizeof cmd, "%s/stl-bt.sh list 2>&1", tools()); break;
-    case J_SCAN:  snprintf(cmd, sizeof cmd, "%s/stl-bt.sh scan %d 2>&1", tools(), SCAN_S); break;
-    case J_PAIR:  snprintf(cmd, sizeof cmd, "%s/pair-gamepad.sh %s 2>&1", tools(), mac); break;
-    case J_CONNECT:    snprintf(cmd, sizeof cmd, "%s/stl-bt.sh connect %s 2>&1", tools(), mac); break;
-    case J_DISCONNECT: snprintf(cmd, sizeof cmd, "%s/stl-bt.sh disconnect %s 2>&1", tools(), mac); break;
-    default:           snprintf(cmd, sizeof cmd, "%s/stl-bt.sh remove %s 2>&1", tools(), mac); break;
+    case J_LIST:  snprintf(cmd, sizeof cmd, "bash %s/stl-bt.sh list 2>&1", tools()); break;
+    case J_SCAN:  snprintf(cmd, sizeof cmd, "bash %s/stl-bt.sh scan %d 2>&1", tools(), SCAN_S); break;
+    case J_PAIR:  snprintf(cmd, sizeof cmd, "bash %s/pair-gamepad.sh %s 2>&1", tools(), mac); break;
+    case J_CONNECT:    snprintf(cmd, sizeof cmd, "bash %s/stl-bt.sh connect %s 2>&1", tools(), mac); break;
+    case J_DISCONNECT: snprintf(cmd, sizeof cmd, "bash %s/stl-bt.sh disconnect %s 2>&1", tools(), mac); break;
+    default:           snprintf(cmd, sizeof cmd, "bash %s/stl-bt.sh remove %s 2>&1", tools(), mac); break;
     }
     printf("[STL] bluetooth: %s\n", cmd);
     struct dev got[MAX_DEV];
