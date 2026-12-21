@@ -1148,8 +1148,28 @@ static uint8_t ikbd_cmd_len(uint8_t c)
 
 static void joy_resend(void);
 
+/* PISTORM_STBOX_IKBD_DEBUG=1: the box's IKBD on stderr - every command
+ * the guest sends, every joystick state the host hands in, and what goes
+ * on the wire for it ($FE/$FF packets, fire as the right mouse button).
+ * Changes only, so an idle pad prints nothing. */
+static int g_ikbd_dbg = -1;
+static int ikbd_dbg(void)
+{
+    if (g_ikbd_dbg < 0) {
+        const char *e = getenv("PISTORM_STBOX_IKBD_DEBUG");
+        g_ikbd_dbg = e && *e && *e != '0';
+    }
+    return g_ikbd_dbg;
+}
+
 static void ikbd_command(void)      /* complete command in acia.cmd */
 {
+    if (ikbd_dbg()) {
+        fprintf(stderr, "[STBOX-IKBD] cmd");
+        for (unsigned i = 0; i < acia.cmdlen; i++)
+            fprintf(stderr, " $%02X", acia.cmd[i]);
+        fprintf(stderr, "  (mouse mode %u, joy events %u)\n", acia.mouse_mode, acia.joy_event);
+    }
     if (stbox_metal_ikbd)          /* the real IKBD follows the mode */
         stbox_metal_ikbd(acia.cmd, acia.cmdlen);
 #ifdef STBOX_IKBD_DEBUG
@@ -1238,6 +1258,8 @@ static void ikbd_command(void)      /* complete command in acia.cmd */
         case 0x10: acia.abs_ybottom = 0; break;   /* Y origin at the top    */
         case 0x16:                       /* joystick interrogate */
             ikbd_tx(0xFD); ikbd_tx(acia.joy[0]); ikbd_tx(acia.joy[1]);
+            if (ikbd_dbg())
+                fprintf(stderr, "[STBOX-IKBD]   answered $FD $%02X $%02X\n", acia.joy[0], acia.joy[1]);
             break;
         case 0x1C:                       /* read clock: BCD zeros */
             ikbd_tx(0xFC);
@@ -1275,15 +1297,25 @@ static void joy_emit(int port)
                 ikbd_tx(0xF8 | (acia.mouse_buttons & 3) | rb);
                 ikbd_tx(0); ikbd_tx(0);
             }
+            if (ikbd_dbg())
+                fprintf(stderr, "[STBOX-IKBD]   fire as right button %s%s\n", rb ? "down" : "up",
+                        acia.mouse_mode == 0 ? " ($F8 packet)" : " (mouse not relative: not sent)");
         }
         if (mouse_on) st &= (uint8_t)~STJOY_FIRE;
     }
-    if (!acia.joy_event) return;
+    if (!acia.joy_event) {
+        if (ikbd_dbg())
+            fprintf(stderr, "[STBOX-IKBD]   joystick %d $%02X not sent: joystick events off\n", port, st);
+        return;
+    }
     if (port == 0 && mouse_on && !acia.both) return;  /* mouse owns port 0 */
     if (st == acia.joy_sent[port]) return;      /* only changes go out */
     acia.joy_sent[port] = st;
     g_joy_pkts[port & 1]++;
     ikbd_tx(0xFE + port); ikbd_tx(st);
+    if (ikbd_dbg())
+        fprintf(stderr, "[STBOX-IKBD]   sent $%02X $%02X (mouse mode %u)\n", 0xFE + port, st,
+                acia.mouse_mode);
 }
 
 static void joy_resend(void)
@@ -1358,6 +1390,10 @@ static void input_drain(void)
         } else if (type == 1) {                   /* mouse relative */
             mouse_in((int8_t)a, (int8_t)b, c);
         } else if (type == 2) {                   /* joystick state */
+            if (ikbd_dbg() && (acia.joy[a & 1] != b || acia.pad[a & 1] != c))
+                fprintf(stderr, "[STBOX-IKBD] pad -> joystick %d $%02X (%s%s%s%s%s) buttons $%02X\n",
+                        a & 1, b, b & 1 ? "up " : "", b & 2 ? "down " : "", b & 4 ? "left " : "",
+                        b & 8 ? "right " : "", b & 0x80 ? "fire" : "", c);
             acia.joy[a & 1] = b;
             acia.pad[a & 1] = c;
             joy_emit(a & 1);
@@ -1380,6 +1416,9 @@ static void acia_pump(void)
      * 16-byte buffer: the mouse packets held back for it all came at once,
      * the buffer filled, and the game stopped itself ($DEADCA00, bra *). */
     if (acia.sr & 0x01) {
+        if (ikbd_dbg())
+            fprintf(stderr, "[STBOX-IKBD] byte $%02X lost: the guest had not read the last one (%u lost)\n",
+                    acia.fifo[acia.fh & (sizeof acia.fifo - 1)], g_acia_lost + 1);
         acia.fh++;
         g_acia_lost++;
         acia.sr |= 0x20;                          /* OVRN */
