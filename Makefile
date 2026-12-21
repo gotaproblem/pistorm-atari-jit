@@ -543,13 +543,13 @@ beamtest: tools/beamtest/beamtest.c platforms/atari/setup/shifter_setup.c gpio/p
 STL_COMMON = platforms/stl/stl.c platforms/stl/stl_gfx.c \
                platforms/stl/stl_env.c platforms/stl/stl_sys.c \
                platforms/stl/stl_input.c platforms/stl/stl_settings.c \
-               platforms/stl/stl_status.c platforms/stl/stl_files.c platforms/stl/stl_fat.c platforms/stl/stl_view.c platforms/stl/stl_net.c platforms/stl/stl_prefs.c platforms/stl/stl_zip.c \
+               platforms/stl/stl_status.c platforms/stl/stl_files.c platforms/stl/stl_fat.c platforms/stl/stl_view.c platforms/stl/stl_net.c platforms/stl/stl_prefs.c platforms/stl/stl_zip.c platforms/stl/stl_bt.c \
                platforms/atari/setup/setup_cfg.c \
                platforms/atari/setup/setup_input.c platforms/atari/setup/shifter_setup.c \
                platforms/atari/setup/setup_page.c platforms/atari/setup/setup_enums.c
 STL_SRC = $(STL_COMMON) platforms/stl/stl_hw.c platforms/atari/setup/setup_hdmi.c \
             platforms/atari/setup/native_probe.c gpio/ps_protocol.c gpio/bus_lock.c
-STL_HDR = platforms/stl/stl.h platforms/stl/stl_input.h platforms/stl/stl_settings.h platforms/stl/stl_files.h platforms/stl/stl_fat.h platforms/stl/stl_view.h platforms/stl/stl_net.h platforms/stl/stl_prefs.h platforms/stl/stl_zip.h
+STL_HDR = platforms/stl/stl.h platforms/stl/stl_input.h platforms/stl/stl_settings.h platforms/stl/stl_files.h platforms/stl/stl_fat.h platforms/stl/stl_view.h platforms/stl/stl_net.h platforms/stl/stl_prefs.h platforms/stl/stl_zip.h platforms/stl/stl_bt.h
 STL_OWN = $(filter platforms/stl/%,$(STL_SRC))
 STL_OBJ = $(STL_OWN:%.c=obj/stl/%.o) $(patsubst %.c,%.o,$(filter-out $(STL_OWN),$(STL_SRC)))
 obj/stl/%.o: %.c

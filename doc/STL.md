@@ -127,6 +127,7 @@ vanish. Each shows in the journal (`journalctl -u pistorm`) as
 | F5, or *Pi status…* | the Pi's status window |
 | F8, or *My Machine…* | the real machine: what it is, TOS, ST-RAM, blitter, IDE, ACSI, monitor |
 | F6, or *HDMI display* | HDMI on / off (the menu shows on, off, or *only* with `hdmi_only`) |
+| F9, or *Bluetooth…* | Bluetooth controllers: scan, pair, connect, disconnect, forget (see *Bluetooth* below) |
 | F7, or *STL settings…* | STL's own settings: what starts at power-on and after how long, the build floppies play on, the USB/Bluetooth mouse speed |
 | F10, or *Shut down…* | shut the Pi down, after a confirm |
 | wheel of a USB mouse on the Pi | scrolls what is under the pointer: a Files pane or place list, the settings list or a drop-down, the events log (three rows a notch). The ST's own mouse port has no wheel line, so a wheel on an adapter there cannot reach STL; in a launched build a USB wheel gives Up/Down arrow keys, as an Eiffel does |
@@ -179,6 +180,27 @@ the last 200 lines past 1000):
 
 A warning or error also shows as a toast above the taskbar for 10 seconds.
 Esc or the right button closes the window.
+
+## Bluetooth
+
+*Bluetooth…* (F9) lists the Bluetooth game controllers, keyboards and mice
+BlueZ knows - connected first, then paired, then ones a scan found -
+with their state and address. Speakers, phones and computers are left out.
+
+| key | |
+|---|---|
+| S, *Scan* | 12 s of discovery: put the controller in pairing mode first (Xbox: hold the small pair button until the logo flashes fast) |
+| Enter | a new one: pair, trust and connect it; a paired one: connect; a connected one: disconnect |
+| Delete, twice | forget it (BlueZ `remove`) |
+| Esc, F9, right-click | close |
+
+Pairing is `tools/pair-gamepad.sh <mac>` - the same script as from the
+shell (one bluetoothctl session with a NoInputNoOutput agent, three tries,
+the stale-key check); its progress shows under the list. Everything else
+goes through `tools/stl-bt.sh`. Both run in a thread, so the screen never
+waits on them. A paired, trusted controller reconnects by itself when it
+is switched on and builds pick it up by hotplug; nothing is written to
+psctrl.cfg. `STL_BT_TOOLS` names another folder for the two scripts.
 
 ## Files
 
@@ -427,6 +449,7 @@ nothing installed beyond gcc.
 | `platforms/stl/stl_files.c` | the file manager: places, two panes, copy / move / rename / new folder / delete to `.trash` |
 | `platforms/stl/stl_sys.c` | Pi temperature, clock |
 | `platforms/stl/stl_status.c` | the *Pi status* window and the events log |
+| `platforms/stl/stl_bt.c` | the Bluetooth window (F9); `tools/stl-bt.sh`, `tools/pair-gamepad.sh` do the BlueZ work |
 | `platforms/stl/stl_hw.c` | what the real machine is, for *My Machine* (F8) |
 | `platforms/stl/stl_net.c` | SMB network shares for *Files…* |
 | `platforms/stl/stl_host_stub.c` | the no-board stubs for `stl-host` |
