@@ -117,6 +117,11 @@ uint8_t joy_usb_state(int st_port);
 int joy_usb_describe(int pad, char *buf, int n);    /* diagnostic line */
 /* Number of pads attached (for status displays). */
 int     joy_usb_count(void);
+/* A pad as a program reads it (PSCTRL PS_PAD0/PS_PAD1): buttons in the
+ * high word (JOYB_A..JOYB_DRIGHT bits 0-11, trigger 12, LT 13, RT 14,
+ * bit 15 present), the left stick's X in the low word, signed 16-bit.
+ * 0 = no pad. */
+uint32_t joy_usb_read_pad(int pad);
 
 /* Real-IKBD byte on its way to the main guest: merge pad state into a
  * joystick-interrogation reply ($FD j0 j1) or a monitoring report. Keeps

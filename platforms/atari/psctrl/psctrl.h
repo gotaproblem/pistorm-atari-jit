@@ -108,8 +108,16 @@ enum psctrl_stat_index {
                                  * connected, 3 a view is live          */
   PS_WEB_FPS_X10        = 82,   /* frames fetched per second, tenths    */
   PS_WEB_KBPS           = 83,   /* KB/s copied into TT-RAM by FETCH     */
-  PS_WEB_RSS_MB         = 84    /* resident memory of psweb and its
+  PS_WEB_RSS_MB         = 84,   /* resident memory of psweb and its
                                  * WebKit processes, MB                 */
+  /* The USB/Bluetooth pads, for a program that reads them itself (the
+   * Atari also gets them as joysticks over the IKBD as before): high
+   * word buttons (Xbox A B X Y LB RB Start Back, D-pad up down left
+   * right as bits 0-11, classic trigger 12, LT 13, RT 14, bit 15 = a
+   * pad is there), low word the left stick's X, signed -32768..32767.
+   * 0 = no pad. Pad 0 = ST joystick 1 (game port), pad 1 = joystick 0. */
+  PS_PAD0               = 85,
+  PS_PAD1               = 86
 };
 
 /* Idempotent; spawns the sampler thread on first use (called lazily from

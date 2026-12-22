@@ -27,6 +27,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "platforms/atari/kbd_usb.h"
+#include "platforms/atari/joy_usb.h"
 #include "platforms/atari/web/psweb_client.h"
 #include <stdlib.h>
 #include <string.h>
@@ -684,6 +685,10 @@ uint32_t psctrl_getint(uint32_t index)
       return g_snap.web_kbps;
     case PS_WEB_RSS_MB:
       return g_snap.web_rss_mb;
+    case PS_PAD0:
+      return joy_usb_read_pad(0);
+    case PS_PAD1:
+      return joy_usb_read_pad(1);
 
     /* Pi wall clock, computed on demand (the Pi is NTP-synced; the
      * Atari has no battery RTC, so the guest can set its GEMDOS clock

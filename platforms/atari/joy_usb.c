@@ -395,6 +395,28 @@ static int16_t an_norm(const joypad *p, int a)
 }
 
 /*
+ * A program that reads the pad itself (PSCTRL PS_PAD0 / PS_PAD1): high
+ * word the buttons - JOYB_A..JOYB_DRIGHT as bits 0-11, the classic
+ * trigger 12, the triggers LT 13 and RT 14, bit 15 = a pad is there -
+ * and low word the left stick's X, -32768 (left) .. 32767 (right), signed.
+ * 0 = no pad in that slot. CPU thread; the fields are the input thread's,
+ * read whole (a word or an int), so at worst a tick stale.
+ */
+uint32_t joy_usb_read_pad(int pad)
+{
+    if (!JOY_USB_enabled || pad < 0 || pad >= JOY_USB_MAX_PADS)
+        return 0;
+    const joypad *p = &pads[pad];
+    if (p->fd < 0)
+        return 0;
+    const unsigned b = p->btn;
+    const uint32_t hi = (b & 0x0FFFu) | ((b & B_TRIG) ? 0x1000u : 0) |
+                        ((b & B_LT) ? 0x2000u : 0) | ((b & B_RT) ? 0x4000u : 0) |
+                        0x8000u;
+    return (hi << 16) | (uint16_t)an_norm(p, AX_LX);
+}
+
+/*
  * The DOS window owns the pads while it is on top (no capture needed: a
  * pad cannot steer the desktop). On the way in, whatever the Atari was
  * holding is released; on the way out, the Atari is sent the pad as it is

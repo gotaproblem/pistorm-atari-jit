@@ -106,6 +106,15 @@ mouse, palette and resolution handling run host-side into the framebuffer the
 DRM/ET4000 display path presents. 8/16/32-bit modes; the 16bpp path is
 NEON-optimised. `PISTORM_FVDI_OFFSCREEN_PIXELS` tunes offscreen buffer size.
 
+Beyond the driver's sub-ops, 21 `FVDI_SCALE2_TO_SCREEN` is for programs: a
+picture drawn at half size in TT-RAM (or Pi-side RAM) is put on the screen
+with each pixel as a 2x2 block, at host speed. Arguments: the picture's
+address, its row stride in bytes, its width and height, where its top-left
+lands on the screen (x, y), one clip rectangle (x, y, w, h - the caller walks
+its window's rectangle list) and its depth (16 or 32, the screen's). Returns
+1 done (an empty clip is a probe), 0 cannot; an older emulator answers
+`TOS_ENOSYS`. Crowd Runner (PSCROWD) uses it for its half-size frame.
+
 ### MP3PLAY
 Host MP3 playback: the Pi decodes the file and mixes it into the HDMI audio
 alongside ST/STE DMA sound, taking the whole decode load off the 68k.
@@ -198,7 +207,13 @@ is attached, bit2 a mouse, bit3 the real IKBD is present, bits 8-15 seconds
 since the last forwarded event), 81 `PS_WEB_STATE` (0 no psweb, 1 socket,
 2 connected, 3 a view is live), 82 `PS_WEB_FPS_X10`, 83 `PS_WEB_KBPS`
 (frames and KB per second the guest fetched), 84 `PS_WEB_RSS_MB` (resident
-memory of psweb and its WebKit processes). TeraDesk hands 78 and 80 to
+memory of psweb and its WebKit processes); 85/86 `PS_PAD0`/`PS_PAD1`, the
+USB/Bluetooth pads for a program that reads them itself (Crowd Runner):
+high word the buttons (Xbox A B X Y LB RB Start Back, D-pad up down left
+right as bits 0-11, the classic trigger 12, LT 13, RT 14, bit 15 = a pad
+is there), low word the left stick's X, signed -32768..32767; 0 = no pad.
+Pad 0 is ST joystick 1, pad 1 joystick 0, as over the IKBD, which still
+gets them too. TeraDesk hands 78 and 80 to
 XaAES every tick (`appl_control` opcode 122), which draws the network and
 USB icons left of the menu-bar clock from `apjglyphs.bin`.
 
