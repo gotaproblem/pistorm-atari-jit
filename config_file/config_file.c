@@ -1740,7 +1740,7 @@ struct emulator_config *load_config_file_section(char *filename,
         if (!strcasecmp(cur_cmd, "jit_power")) {
           /* jit_power 0 is "JIT off" and it means it from boot: the
            * interpreter is chosen by jit_cpu_init() from cfg->jit, so
-           * set that here. 1..6 is JIT on with that chain budget (the
+           * set that here. 1..8 is JIT on with that chain budget (the
            * budget itself is the PSCTRL tunable below). */
           cfg->jit = strtol(parse_line + str_pos, NULL, 0) != 0;
           printf ("[CFG] JIT %s (jit_power)\n", cfg->jit ? "enabled" : "disabled");
@@ -1773,7 +1773,7 @@ struct emulator_config *load_config_file_section(char *filename,
           /* Redundant: another key does the job now. Ignored, loudly, so
            * the line can be taken out of the file. */
           static const struct { const char *key, *by; } redundant[] = {
-            { "jit",                  "jit_power (0 = off, 1-6 = on)" },
+            { "jit",                  "jit_power (0 = off, 1-8 = on)" },
             { "m68k_speed",           "cpu_speed" },
             { "cpu_clock_multiplier", "cpu_speed" },
           };

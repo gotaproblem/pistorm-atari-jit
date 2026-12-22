@@ -105,7 +105,7 @@ image picker lists.
 |---|---|---|
 | `cpu` | `68000` `68010` `68020` `68030` `68040` `68060` | the CPU the guest sees. 68000/010 are 24-bit and cannot have TT-RAM or the JIT; 68030 is the Falcon/TT baseline; 68040 is the fastest with the JIT. No key: a 68000 |
 | `fpu` | boolean | an FPU, where the CPU can have one (68020 and up) |
-| `jit` | - | redundant: `jit_power` does it (0 = the interpreter, 1-6 = the JIT). Ignored with a console line saying so |
+| `jit` | - | redundant: `jit_power` does it (0 = the interpreter, 1-8 = the JIT). Ignored with a console line saying so |
 | `jit_cache` | size, default 8192 (KB) | the translation cache. 16384 for big applications (APJ-OS ships with it). Means nothing with the JIT off: the setup page removes it when `jit_power` is unticked or set to 0 |
 | `mmu` | boolean | full MMU emulation, model from the `cpu` line (68030/040/060). Needed by guests that program real translation tables: Basilisk II, MagiCMac, MiNT memory protection. Interpreter only - forces the JIT off, expect half interpreter speed. A 68000/010/020 has no MMU and the key is ignored with a warning. Env: `PISTORM_MMU=1/0` overrides, `PISTORM_MMU_DEBUG=1` traces |
 | `cpu_compatible` | boolean | the prefetch-accurate 68000 core, whose bus-error frames carry the exact faulting PC and access address. For software that virtualises hardware through bus-error traps (Spectre GCR's Mac world-switch). Only honoured with `cpu 68000` and the JIT off. The setup page sets `jit_power 0` (dropping `jit_cache`) and `cpu_speed 8mhz` when it is ticked, and drops it again if the JIT is turned back on. Env: `PISTORM_CPU_COMPAT=1` |

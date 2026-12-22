@@ -107,8 +107,11 @@ session; CoreMark itself fits in 8 MB and will not move.
 
 `jit_power N` in the cfg (replaces both the old `jit enabled/disabled`
 switch and the `PISTORM_PISSOFF` environment variable). `0` disables the JIT;
-`1`..`6` enable it with a compiled-chain budget of 256 << (N-1) cycle-units:
-1=256 (default), 2=512, 3=1024, 4=2048, 5=4096, 6=8192.
+`1`..`8` enable it with a compiled-chain budget of 256 << (N-1) cycle-units:
+1=256, 2=512, 3=1024 (default), 4=2048, 5=4096, 6=8192, 7=16384, 8=32768.
+7 and 8 are there to measure past 8192 (added 22 Dec 2026): the budget is
+how long translated code runs before the CPU looks at interrupts and
+events, so expect the late-break symptoms below sooner.
 1024 keeps 98% of the measured gain with twice the interrupt-fallback margin
 of 2048, which is the measured plateau. If the keyboard starts beeping under
 MiNT or the mouse gets erratic, a chain break was late: step `jit_power` down.
