@@ -895,7 +895,7 @@ static void hostop_name(uint32_t op, char *nm, size_t len)
     "FILL_AREA", "BLIT_AREA", "LINE", "FILL_POLYGON", "GET_HWCOLOR",
     "SET_COLOR", "GET_FBADDR", "SET_RESOLUTION", "GET_WIDTH",
     "GET_HEIGHT", "OPENWK", "CLOSEWK", "GETBPP", "EVENT", "TEXT_AREA",
-    "GETCOMPONENT"
+    "GETCOMPONENT", "SCALE2_TO_SCREEN"
   };
   if (op & HOSTOP_NF)
   {

@@ -290,7 +290,8 @@ enum fvdi_ops {
   FVDI_GETBPP,
   FVDI_EVENT,
   FVDI_TEXT_AREA,
-  FVDI_GETCOMPONENT
+  FVDI_GETCOMPONENT,
+  FVDI_SCALE2_TO_SCREEN		/* a program's picture, doubled, to the screen */
 };
 
 static const char *nf_feature_names[NF_FEATURE_COUNT] = {
@@ -4207,6 +4208,123 @@ static void fvdi_dest_end(void)
   g_fvdi_dest_h = 0;
 }
 
+/*
+ * FVDI_SCALE2_TO_SCREEN: a program that draws its picture at half size in
+ * its own memory (TT-RAM or Pi-side RAM) hands it here, and each of its
+ * pixels lands on the screen as a 2x2 block - the doubling done at host
+ * speed instead of by the 68k, and in the same pass as the copy that a
+ * vro_cpyfm() would have made (Crowd Runner, PSCROWD: about 5 ms a frame
+ * of 68k doubling at 1920x1080 saved).
+ *
+ *   0 src     guest address of the picture's top-left pixel
+ *   1 stride  bytes from one of its rows to the next
+ *   2 w, 3 h  its size in pixels
+ *   4 x, 5 y  where its top-left lands on the screen (doubled from there)
+ *   6..9      the clip rectangle on the screen, x y w h (one rectangle of
+ *             the window's list: the caller walks the list)
+ *  10 bpp     the picture's depth: must be the screen's (16 or 32)
+ *
+ * Returns 1 when done (an empty clip included: a program can probe for
+ * the call with clip w 0), 0 when it cannot (depth, memory) - the program
+ * then doubles and blits itself. An emulator without the call answers
+ * TOS_ENOSYS.
+ */
+static uae_u32 fvdi_scale2_to_screen(uaecptr params)
+{
+  const uaecptr src = nf_get_param(params, 0);
+  const int32_t stride = (int32_t)nf_get_param(params, 1);
+  const int32_t sw = (int32_t)nf_get_param(params, 2);
+  const int32_t sh = (int32_t)nf_get_param(params, 3);
+  const int32_t ox = (int32_t)nf_get_param(params, 4);
+  const int32_t oy = (int32_t)nf_get_param(params, 5);
+  int32_t cx0 = (int32_t)nf_get_param(params, 6);
+  int32_t cy0 = (int32_t)nf_get_param(params, 7);
+  int32_t cx1 = cx0 + (int32_t)nf_get_param(params, 8);
+  int32_t cy1 = cy0 + (int32_t)nf_get_param(params, 9);
+  const uint32_t bpp = nf_get_param(params, 10);
+  const uint32_t bytes = fvdi_bytes_per_pixel();
+
+  if (cx1 <= cx0 || cy1 <= cy0)
+    return 1;                           /* nothing to do: a probe */
+  if ((bpp != 16 && bpp != 32) || bytes != bpp / 8 || sw <= 0 || sh <= 0 ||
+      stride < sw * (int32_t)bytes)
+    return 0;
+  if (src < NF_ST_RAM_SIZE)
+    return 0;                           /* the board's RAM: not ours to read */
+
+  /* the doubled picture, the clip and the screen, intersected */
+  if (cx0 < ox) cx0 = ox;
+  if (cy0 < oy) cy0 = oy;
+  if (cx1 > ox + 2 * sw) cx1 = ox + 2 * sw;
+  if (cy1 > oy + 2 * sh) cy1 = oy + 2 * sh;
+  if (cx0 < 0) cx0 = 0;
+  if (cy0 < 0) cy0 = 0;
+  if (cx1 > (int32_t)pistorm_fvdi_width()) cx1 = (int32_t)pistorm_fvdi_width();
+  if (cy1 > (int32_t)pistorm_fvdi_height()) cy1 = (int32_t)pistorm_fvdi_height();
+  if (cx1 <= cx0 || cy1 <= cy0)
+    return 1;
+
+  /* the source rows this needs must all be Pi memory */
+  const int32_t sy0 = (cy0 - oy) >> 1, sy1 = (cy1 - 1 - oy) >> 1;
+  uae_u8 *sbase;
+  if (!nf_host_ram_ptr(src + (uaecptr)(sy0 * stride),
+                       (uint32_t)((sy1 - sy0) * stride + sw * (int32_t)bytes), &sbase))
+    return 0;
+
+  const int32_t w = cx1 - cx0;
+  const bool m = fvdi_mouse_obscure_rect(cx0, cy0, w, cy1 - cy0);
+
+  for (int32_t y = cy0; y < cy1; y++) {
+    uint8_t *dp = fvdi_screen_span_ptr(cx0, y, w);
+    if (!dp)
+      continue;
+    const int32_t sy = (y - oy) >> 1;
+    /* the odd line of a pair is the even one again */
+    if (y > cy0 && ((y - oy) & 1)) {
+      memcpy(dp, dp - (size_t)pistorm_fvdi_width() * bytes, (size_t)w * bytes);
+      fvdi_note_screen_span(cx0, y, w);
+      continue;
+    }
+    const uae_u8 *sp = sbase + (size_t)(sy - sy0) * (size_t)stride;
+    int32_t dx = cx0 - ox;              /* in doubled pixels */
+    int32_t n = w;
+    if (bytes == 4) {
+      const uint32_t *s4 = (const uint32_t *)sp + (dx >> 1);
+      uint32_t *d4 = (uint32_t *)dp;
+      if (dx & 1) {                     /* starts on a block's right half */
+        *d4++ = *s4++;
+        n--;
+      }
+      for (; n >= 2; n -= 2) {
+        const uint32_t p = *s4++;
+        d4[0] = p;
+        d4[1] = p;
+        d4 += 2;
+      }
+      if (n)
+        *d4 = *s4;
+    } else {
+      const uint16_t *s2 = (const uint16_t *)sp + (dx >> 1);
+      uint16_t *d2 = (uint16_t *)dp;
+      if (dx & 1) {
+        *d2++ = *s2++;
+        n--;
+      }
+      for (; n >= 2; n -= 2) {
+        const uint16_t p = *s2++;
+        d2[0] = p;
+        d2[1] = p;
+        d2 += 2;
+      }
+      if (n)
+        *d2 = *s2;
+    }
+    fvdi_note_screen_span(cx0, y, w);
+  }
+  fvdi_mouse_unobscure(m);
+  return 1;
+}
+
 static uae_u32 nf_call_fvdi_inner(uae_u32 subid, uaecptr params)
 {
   switch (subid) {
@@ -4550,6 +4668,9 @@ static uae_u32 nf_call_fvdi_inner(uae_u32 subid, uaecptr params)
 
     case FVDI_GETCOMPONENT:
       return 0;
+
+    case FVDI_SCALE2_TO_SCREEN:
+      return fvdi_scale2_to_screen(params);
   }
 
   return TOS_ENOSYS;
