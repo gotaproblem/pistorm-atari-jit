@@ -13,6 +13,7 @@
 #include "platforms/atari/pdf/pspdf.h"
 #include "platforms/atari/web/psweb_proto.h"
 #include "platforms/atari/web/psweb_client.h"
+#include "platforms/atari/ps3d/ps3d_client.h"
 #include "platforms/atari/dos/psdos_proto.h"
 #include "platforms/atari/dos/psdos_client.h"
 #include "platforms/atari/psvidel/psvidel.h"
@@ -131,6 +132,7 @@ enum nf_feature_index {
   NF_FEATURE_PSVIDEL,
   NF_FEATURE_PSDOS,
   NF_FEATURE_HOSTDOS,
+  NF_FEATURE_PS3D,
   NF_FEATURE_COUNT
 };
 
@@ -311,7 +313,8 @@ static const char *nf_feature_names[NF_FEATURE_COUNT] = {
   "FVDICON",
   "PSVIDEL",
   "PSDOS",
-  "HOSTDOS"
+  "HOSTDOS",
+  "PS3D"
 };
 
 extern "C" uint32_t pistorm_fvdi_fb_base(void);
@@ -4325,6 +4328,115 @@ static uae_u32 fvdi_scale2_to_screen(uaecptr params)
   return 1;
 }
 
+/*
+ * PS3D: a program's frames drawn on the Pi's GPU by the ps3d renderer
+ * (platforms/atari/ps3d/ps3d_client.c, ps3d/ps3d.c, doc/PS3D.md). FRAME
+ * puts the last finished picture into the program's window - its work
+ * area at (x, y), through each of its visible rectangles, as
+ * FVDI_SCALE2_TO_SCREEN does - then hands ps3d the new list. The picture
+ * on the screen is one frame behind the list: the GPU draws while the 68k
+ * works out the next one.
+ */
+static bool mp3_gemdos_to_host(const char *gem_in, char *out, size_t outsz);
+
+static uae_u32 ps3d_frame(uaecptr params)
+{
+  const uaecptr list = nf_get_param(params, 0);
+  const uint32_t bytes = nf_get_param(params, 1);
+  const int32_t ox = (int32_t)nf_get_param(params, 2);
+  const int32_t oy = (int32_t)nf_get_param(params, 3);
+  const uaecptr clips = nf_get_param(params, 4);
+  int32_t nclip = (int32_t)nf_get_param(params, 5);
+  uae_u32 res = 0;
+  int fw, fh;
+  const uint8_t *pic = ps3d_take(&fw, &fh);
+
+  if (!pic && (nf_get_param(params, 6) & 1))
+    pic = ps3d_last(&fw, &fh);
+
+  if (nclip > 64)
+    nclip = 64;
+  if (pic && fvdi_bytes_per_pixel() == 4 && nclip > 0) {
+    uae_u8 *cp;
+    if (nf_host_ram_ptr(clips, (uint32_t)nclip * 16, &cp)) {
+      for (int32_t k = 0; k < nclip; k++) {
+        const uae_u8 *c = cp + k * 16;
+        int32_t cx0 = (int32_t)((uint32_t)c[0] << 24 | c[1] << 16 | c[2] << 8 | c[3]);
+        int32_t cy0 = (int32_t)((uint32_t)c[4] << 24 | c[5] << 16 | c[6] << 8 | c[7]);
+        int32_t cx1 = cx0 + (int32_t)((uint32_t)c[8] << 24 | c[9] << 16 | c[10] << 8 | c[11]);
+        int32_t cy1 = cy0 + (int32_t)((uint32_t)c[12] << 24 | c[13] << 16 | c[14] << 8 | c[15]);
+        /* the picture, the clip and the screen, intersected */
+        if (cx0 < ox) cx0 = ox;
+        if (cy0 < oy) cy0 = oy;
+        if (cx1 > ox + fw) cx1 = ox + fw;
+        if (cy1 > oy + fh) cy1 = oy + fh;
+        if (cx0 < 0) cx0 = 0;
+        if (cy0 < 0) cy0 = 0;
+        if (cx1 > (int32_t)pistorm_fvdi_width()) cx1 = (int32_t)pistorm_fvdi_width();
+        if (cy1 > (int32_t)pistorm_fvdi_height()) cy1 = (int32_t)pistorm_fvdi_height();
+        if (cx1 <= cx0 || cy1 <= cy0)
+          continue;
+        const int32_t w = cx1 - cx0;
+        const bool m = fvdi_mouse_obscure_rect(cx0, cy0, w, cy1 - cy0);
+        for (int32_t y = cy0; y < cy1; y++) {
+          uint8_t *dp = fvdi_screen_span_ptr(cx0, y, w);
+          if (!dp)
+            continue;
+          memcpy(dp, pic + ((size_t)(y - oy) * (size_t)fw + (size_t)(cx0 - ox)) * 4, (size_t)w * 4);
+          fvdi_note_screen_span(cx0, y, w);
+        }
+        fvdi_mouse_unobscure(m);
+      }
+      res |= 2;
+    }
+  }
+  uae_u8 *lp;
+  if (bytes >= 12 && bytes <= 512u * 1024u && nf_host_ram_ptr(list, bytes, &lp) &&
+      ps3d_submit(lp, bytes) == 1)
+    res |= 1;
+  return res;
+}
+
+static uae_u32 nf_call_ps3d(uae_u32 subid, uaecptr params)
+{
+  switch (subid) {
+    case PS3D_NF_VERSION:
+      return PS3D_API_VERSION;
+    case PS3D_NF_OPEN: {
+      char gem[512], host[512];
+      nf_read_string(nf_get_param(params, 0), gem, sizeof gem);
+      if (!mp3_gemdos_to_host(gem, host, sizeof host)) {
+        printf("[PS3D] %s is not on a HOSTFS drive\n", gem);
+        return 0;
+      }
+      return (uae_u32)ps3d_open(host);
+    }
+    case PS3D_NF_STATUS:
+      return (uae_u32)ps3d_state();
+    case PS3D_NF_FRAME:
+      return ps3d_frame(params);
+    case PS3D_NF_CLOSE:
+      ps3d_close();
+      return 0;
+    case PS3D_NF_STATS: {
+      uint32_t d, r, f;
+      uae_u8 *p;
+      ps3d_stats(&d, &r, &f);
+      if (!nf_host_ram_ptr(nf_get_param(params, 0), 16, &p))
+        return 0;
+      const uint32_t v[4] = { d, r, f, (uint32_t)ps3d_state() };
+      for (int i = 0; i < 4; i++) {
+        p[i * 4] = (uae_u8)(v[i] >> 24);
+        p[i * 4 + 1] = (uae_u8)(v[i] >> 16);
+        p[i * 4 + 2] = (uae_u8)(v[i] >> 8);
+        p[i * 4 + 3] = (uae_u8)v[i];
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static uae_u32 nf_call_fvdi_inner(uae_u32 subid, uaecptr params)
 {
   switch (subid) {
@@ -7288,6 +7400,8 @@ static uae_u32 nf_call(uaecptr stack)
       return nf_call_psdos(subid, params);
     case NF_FEATURE_HOSTDOS:
       return nf_call_hostdos(subid, params);
+    case NF_FEATURE_PS3D:
+      return nf_call_ps3d(subid, params);
   }
 
   return 0;

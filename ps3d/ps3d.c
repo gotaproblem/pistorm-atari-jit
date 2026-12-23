@@ -1,0 +1,1070 @@
+/*
+ * ps3d - Crowd Runner's frames drawn on the Pi's GPU (doc/PS3D.md).
+ *
+ * A process of its own, started by the emulator (platforms/atari/ps3d/
+ * ps3d_client.c) when a program first asks for PS3D, pinned to core 1.
+ * It owns a GLES 3 context on the V3D render node (no display), and for
+ * each display list the program sends (ps3d_list.h, through the shared
+ * memory of ps3d_proto.h) it draws the frame and reads it back in the
+ * fVDI 32bpp layout for the emulator to copy into the program's window.
+ *
+ *   ps3d --shm NAME --fd N --pak FILE     as the emulator starts it
+ *   ps3d --test LIST PAK OUT.ppm [N]      draw a saved list N times (timed)
+ *
+ * The drawing, in order: the sky (a gradient), the horizon (hills,
+ * volcanoes...), then with depth the element round the track (water,
+ * clouds, earth, lava, below the track's level), the track (road, belts,
+ * kerbs), boxes (gates, walls, portal), the castle, figures (instanced,
+ * animated in the vertex shader), sprites, text in the world, then the
+ * 2D rectangles over it all (the HUD). Haze by distance as the 68k game
+ * had it. Then one pass puts the channels in fVDI order (00 RR GG BB) for
+ * a plain copy out.
+ */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <math.h>
+#include <time.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sched.h>
+#include <errno.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <zlib.h>
+
+#include <gbm.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
+
+#include "ps3d_list.h"
+#include "ps3d_proto.h"
+
+static double now_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
+static struct ps3d_shm *g_shm;
+
+static void fail(const char *m)
+{
+	fprintf(stderr, "ps3d: %s\n", m);
+	if (g_shm) {
+		snprintf(g_shm->error, sizeof g_shm->error, "%s", m);
+		__sync_synchronize();
+		g_shm->state = PS3D_ST_FAILED;
+	}
+	exit(1);
+}
+
+/* ------------------------------------------------------- GL context ---- */
+static void gl_init(void)
+{
+	const char *node = getenv("PS3D_DRI");
+	const char *nodes[] = { node, "/dev/dri/renderD128", "/dev/dri/card0" };
+	EGLDisplay dpy;
+	int fd = -1;
+
+	for (unsigned i = 0; i < 3 && fd < 0; i++)
+		if (nodes[i] && *nodes[i])
+			fd = open(nodes[i], O_RDWR | O_CLOEXEC);
+	PFNEGLGETPLATFORMDISPLAYEXTPROC getdpy =
+		(PFNEGLGETPLATFORMDISPLAYEXTPROC) eglGetProcAddress("eglGetPlatformDisplayEXT");
+	if (!getdpy)
+		fail("no eglGetPlatformDisplayEXT");
+	if (fd >= 0) {
+		struct gbm_device *gbm = gbm_create_device(fd);
+		if (!gbm)
+			fail("gbm_create_device failed");
+		dpy = getdpy(EGL_PLATFORM_GBM_KHR, gbm, NULL);
+	} else
+		dpy = getdpy(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+	EGLint maj, min;
+	if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, &maj, &min))
+		fail("eglInitialize failed");
+	if (!eglBindAPI(EGL_OPENGL_ES_API))
+		fail("eglBindAPI failed");
+	static const EGLint ctx_attr[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE };
+	EGLContext ctx = eglCreateContext(dpy, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, ctx_attr);
+	if (ctx == EGL_NO_CONTEXT)
+		fail("no GLES 3 context");
+	if (!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx))
+		fail("eglMakeCurrent failed");
+	fprintf(stderr, "ps3d: %s / %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+}
+
+static GLuint shader(GLenum type, const char *src)
+{
+	GLuint s = glCreateShader(type);
+	GLint ok;
+
+	glShaderSource(s, 1, &src, NULL);
+	glCompileShader(s);
+	glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+	if (!ok) {
+		char log[2048];
+		glGetShaderInfoLog(s, sizeof log, NULL, log);
+		fprintf(stderr, "%s\n", log);
+		fail("shader compile failed");
+	}
+	return s;
+}
+
+static GLuint program(const char *vs, const char *fs)
+{
+	GLuint p = glCreateProgram();
+	GLint ok;
+
+	glAttachShader(p, shader(GL_VERTEX_SHADER, vs));
+	glAttachShader(p, shader(GL_FRAGMENT_SHADER, fs));
+	glLinkProgram(p);
+	glGetProgramiv(p, GL_LINK_STATUS, &ok);
+	if (!ok)
+		fail("program link failed");
+	return p;
+}
+
+/* ------------------------------------------------------------- pack ---- */
+static GLuint g_tex[P3T_N];
+static int g_tw[P3T_N], g_th[P3T_N], g_talpha[P3T_N];
+static short g_tm[P3T_N][4];             /* the castles' bridge metrics */
+static float g_aniso;
+
+static void pak_load(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	long len;
+	unsigned char *d;
+
+	if (!f) {
+		char m[200];
+		snprintf(m, sizeof m, "cannot open the pack %s", path);
+		fail(m);
+	}
+	fseek(f, 0, SEEK_END);
+	len = ftell(f);
+	rewind(f);
+	d = malloc((size_t) len);
+	if (!d || fread(d, 1, (size_t) len, f) != (size_t) len)
+		fail("cannot read the pack");
+	fclose(f);
+	if (len < 12 || memcmp(d, "C3DP", 4) || P3_GET32(d + 4) != 1)
+		fail("not a CROWD3D.PAK");
+	unsigned n = (unsigned) P3_GET32(d + 8);
+	if (strstr((const char *) glGetString(GL_EXTENSIONS), "GL_EXT_texture_filter_anisotropic"))
+		g_aniso = 4.0f;
+	for (unsigned i = 0; i < n; i++) {
+		const unsigned char *e = d + 12 + 28 * i;
+		unsigned id = P3_GET16(e), w = P3_GET16(e + 2), h = P3_GET16(e + 4), fl = P3_GET16(e + 6);
+		unsigned long off = P3_GET32(e + 16), zb = P3_GET32(e + 20), raw = P3_GET32(e + 24);
+		if (id >= P3T_N || off + zb > (unsigned long) len || raw != (unsigned long) w * h * 4)
+			continue;
+		unsigned char *px = malloc(raw);
+		uLongf out = raw;
+		if (!px || uncompress(px, &out, d + off, zb) != Z_OK || out != raw) {
+			free(px);
+			continue;
+		}
+		for (int k = 0; k < 4; k++)
+			g_tm[id][k] = (short) P3_GET16(e + 8 + 2 * k);
+		glGenTextures(1, &g_tex[id]);
+		glBindTexture(GL_TEXTURE_2D, g_tex[id]);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei) w, (GLsizei) h, 0, GL_RGBA,
+		             GL_UNSIGNED_BYTE, px);
+		glGenerateMipmap(GL_TEXTURE_2D);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, fl & 2 ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, fl & 2 ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+		if (g_aniso > 0 && (fl & 2))
+			glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, g_aniso);
+		g_tw[id] = (int) w;
+		g_th[id] = (int) h;
+		g_talpha[id] = fl & 1;
+		free(px);
+	}
+	free(d);
+	/* anything missing draws as plain white, tinted */
+	if (!g_tex[P3T_NONE]) {
+		static const unsigned char white[4] = { 255, 255, 255, 255 };
+		glGenTextures(1, &g_tex[P3T_NONE]);
+		glBindTexture(GL_TEXTURE_2D, g_tex[P3T_NONE]);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	}
+	for (int i = 0; i < P3T_N; i++)
+		if (!g_tex[i])
+			g_tex[i] = g_tex[P3T_NONE];
+}
+
+/* ---------------------------------------------------------- shaders ---- */
+/* the world: position, uv, colour (rgba), aux.x light (1 = as is),
+ * aux.y the haze: 0 full, 1 at most 110/256 (the earth), 2 none */
+static const char *VS_W =
+	"#version 300 es\n"
+	"layout(location=0) in vec3 p; layout(location=1) in vec2 uv;\n"
+	"layout(location=2) in vec4 c; layout(location=3) in vec2 aux;\n"
+	"uniform mat4 M; uniform float camz;\n"
+	"out vec2 v_uv; out vec4 v_c; out float v_d; out float v_fm;\n"
+	"void main() { gl_Position = M * vec4(p, 1.0); v_uv = uv;\n"
+	"  v_c = vec4(c.rgb * aux.x, c.a); v_d = p.z - camz; v_fm = aux.y; }\n";
+
+#define FOG_FN \
+	"uniform vec3 haze; uniform float fogz;\n" \
+	"vec3 fog(vec3 c, float d, float m) {\n" \
+	"  if (m > 1.5) return c;\n" \
+	"  float f = d * 16.0 / (15.0 * fogz); f = clamp(f * f, 0.0, m > 0.5 ? 0.43 : 1.0);\n" \
+	"  return mix(c, haze, f); }\n"
+
+static const char *FS_W =
+	"#version 300 es\n"
+	"precision mediump float;\n"
+	"in vec2 v_uv; in vec4 v_c; in float v_d; in float v_fm;\n"
+	"uniform sampler2D tex; uniform float atest;\n"
+	FOG_FN
+	"out vec4 o;\n"
+	"void main() { vec4 t = texture(tex, v_uv) * v_c;\n"
+	"  if (t.a < atest) discard;\n"
+	"  o = vec4(fog(t.rgb, v_d, v_fm), t.a); }\n";
+
+/* figures: one instanced box model, limbs swung in the shader */
+static const char *VS_F =
+	"#version 300 es\n"
+	"layout(location=0) in vec3 p; layout(location=1) in vec3 nrm;\n"
+	"layout(location=2) in float bone;\n"
+	"layout(location=3) in vec4 i0;   /* x y z scale */\n"
+	"layout(location=4) in vec4 i1;   /* phase(0..1) facing(rad) anim param(0..1) */\n"
+	"layout(location=5) in vec4 i2;   /* tint rgb, flash */\n"
+	"layout(location=6) in vec4 i3;   /* squash, widen, -, - */\n"
+	"uniform mat4 M; uniform float camz;\n"
+	"out vec3 v_c; out float v_d;\n"
+	"vec3 rx(vec3 q, float a) { float c = cos(a), s = sin(a);\n"
+	"  return vec3(q.x, c * q.y - s * q.z, s * q.y + c * q.z); }\n"
+	"void main() {\n"
+	"  float ph = i1.x * 6.2831853, anim = i1.z, par = i1.w;\n"
+	"  float sw = 0.0, arm = 0.0, bob = 0.0, legL = 0.0, legR = 0.0;\n"
+	"  if (anim == 1.0 || anim == 2.0) {                /* walk, run */\n"
+	"    sw = sin(ph) * (anim == 2.0 ? 0.85 : 0.55); bob = abs(sin(ph)) * (anim == 2.0 ? 0.12 : 0.06);\n"
+	"    legL = sw; legR = -sw; arm = -sw;\n"
+	"  } else if (anim == 3.0) {                         /* stomp: the left boot up */\n"
+	"    legL = -par * 1.3; legR = 0.0; arm = 0.0;\n"
+	"  }\n"
+	"  vec3 q = p * vec3(i3.y, 1.0, i3.y); vec3 n = nrm;\n"
+	"  if (bone >= 3.0) {                                /* legs from the hip */\n"
+	"    float a = bone == 3.0 ? legL : legR;\n"
+	"    q.y -= 0.9; q = rx(q, a); q.y += 0.9; n = rx(n, a);\n"
+	"  } else if (bone >= 1.0) {                         /* arms from the shoulder */\n"
+	"    float a = anim == 0.0 ? -1.45 : (bone == 1.0 ? arm : -arm);\n"
+	"    q.y -= 1.75; q = rx(q, a); q.y += 1.75; n = rx(n, a);\n"
+	"  }\n"
+	"  q.y += bob;\n"
+	"  if (anim == 4.0) {                                /* falling back */\n"
+	"    float a = -min(par * 2.4, 1.5); q = rx(q, a); n = rx(n, a); q.y -= par * 0.6; }\n"
+	"  q.y *= i3.x;\n"
+	"  float c = cos(i1.y), s = sin(i1.y);\n"
+	"  q = vec3(c * q.x + s * q.z, q.y, -s * q.x + c * q.z);\n"
+	"  n = vec3(c * n.x + s * n.z, n.y, -s * n.x + c * n.z);\n"
+	"  vec3 w = q * i0.w + i0.xyz;\n"
+	"  gl_Position = M * vec4(w, 1.0); v_d = w.z - camz;\n"
+	"  float l = 0.42 + 0.58 * max(dot(n, normalize(vec3(-0.4, 0.8, -0.45))), 0.0);\n"
+	"  v_c = mix(i2.rgb * l, vec3(1.0), i2.a);\n"
+	"}\n";
+
+static const char *FS_F =
+	"#version 300 es\n"
+	"precision mediump float;\n"
+	"in vec3 v_c; in float v_d;\n"
+	FOG_FN
+	"out vec4 o;\n"
+	"void main() { o = vec4(fog(v_c, v_d, 0.0), 1.0); }\n";
+
+/* 2D: pixels, top-left origin */
+static const char *VS_2 =
+	"#version 300 es\n"
+	"layout(location=0) in vec3 p; layout(location=1) in vec2 uv;\n"
+	"layout(location=2) in vec4 c;\n"
+	"uniform vec2 scr;\n"
+	"out vec2 v_uv; out vec4 v_c;\n"
+	"void main() { gl_Position = vec4(p.x * 2.0 / scr.x - 1.0, p.y * 2.0 / scr.y - 1.0, 0.0, 1.0);\n"
+	"  v_uv = uv; v_c = c; }\n";
+static const char *FS_2 =
+	"#version 300 es\n"
+	"precision mediump float;\n"
+	"in vec2 v_uv; in vec4 v_c; uniform sampler2D tex; out vec4 o;\n"
+	"void main() { o = texture(tex, v_uv) * v_c; }\n";
+
+/* the last pass: channels to fVDI's 00 RR GG BB */
+static const char *VS_Q =
+	"#version 300 es\n"
+	"layout(location=0) in vec2 p; out vec2 v;\n"
+	"void main() { gl_Position = vec4(p, 0.0, 1.0); v = p * 0.5 + 0.5; }\n";
+static const char *FS_Q =
+	"#version 300 es\n"
+	"precision mediump float; in vec2 v; uniform sampler2D tex; out vec4 o;\n"
+	"void main() { vec3 c = texture(tex, v).rgb; o = vec4(0.0, c.r, c.g, c.b); }\n";
+
+static GLuint p_w, p_f, p_2, p_q;
+
+/* ---------------------------------------------------------- batches ---- */
+typedef struct { float p[3], uv[2], c[4], aux[2]; } WV;
+
+typedef struct {
+	WV *v;
+	int n, cap;
+} BATCH;
+
+static BATCH b_world[P3T_N];      /* opaque, or cut out by alpha */
+static BATCH b_add[P3T_N];        /* added: glows */
+static BATCH b_2d;                /* the HUD: rectangles */
+
+static WV *bat_add(BATCH *b, int n)
+{
+	if (b->n + n > b->cap) {
+		b->cap = (b->n + n) * 2 + 256;
+		b->v = realloc(b->v, sizeof(WV) * (size_t) b->cap);
+		if (!b->v)
+			fail("out of memory");
+	}
+	b->n += n;
+	return b->v + b->n - n;
+}
+
+static void rgbf(unsigned long rgb, float a, float *c)
+{
+	c[0] = (float) ((rgb >> 16) & 255) / 255.0f;
+	c[1] = (float) ((rgb >> 8) & 255) / 255.0f;
+	c[2] = (float) (rgb & 255) / 255.0f;
+	c[3] = a;
+}
+
+/* a quad (two triangles), corners in order round it */
+static void quad(BATCH *b, const float P[4][3], const float UV[4][2], unsigned long rgb, float a,
+                 float light, float fogm)
+{
+	static const int o[6] = { 0, 1, 2, 0, 2, 3 };
+	WV *v = bat_add(b, 6);
+	float c[4];
+
+	rgbf(rgb, a, c);
+	for (int i = 0; i < 6; i++) {
+		memcpy(v[i].p, P[o[i]], sizeof v[i].p);
+		memcpy(v[i].uv, UV[o[i]], sizeof v[i].uv);
+		memcpy(v[i].c, c, sizeof c);
+		v[i].aux[0] = light;
+		v[i].aux[1] = fogm;
+	}
+}
+
+/* a flat rectangle on the ground (y), x0..x1, z0..z1, uv = (x, z) / (us, vs)
+ * shifted by (uo, vo) */
+static void ground(int tex, float y, float x0, float x1, float z0, float z1, float us, float vs,
+                   float uo, float vo, unsigned long rgb, float fogm)
+{
+	if (x1 <= x0 || z1 <= z0)
+		return;
+	const float P[4][3] = { { x0, y, z0 }, { x1, y, z0 }, { x1, y, z1 }, { x0, y, z1 } };
+	/* v runs down the texture as z comes towards us */
+	const float UV[4][2] = { { (x0 - uo) / us, (z0 - vo) / vs }, { (x1 - uo) / us, (z0 - vo) / vs },
+	                         { (x1 - uo) / us, (z1 - vo) / vs }, { (x0 - uo) / us, (z1 - vo) / vs } };
+	quad(&b_world[tex], P, UV, rgb, 1.0f, 1.0f, fogm);
+}
+
+/* ------------------------------------------------------------- font ---- */
+/* the game's own 5 x 7 font (crowd.c) */
+static const unsigned char font_digits[10][7] = {
+	{0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},
+	{0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}, {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E},
+	{0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}, {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E},
+	{0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}, {0x1F,0x01,0x02,0x04,0x08,0x08,0x08},
+	{0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}, {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C} };
+static const unsigned char g_plus[7]  = {0x00,0x04,0x04,0x1F,0x04,0x04,0x00};
+static const unsigned char g_minus[7] = {0x00,0x00,0x00,0x1F,0x00,0x00,0x00};
+static const unsigned char g_times[7] = {0x00,0x11,0x0A,0x04,0x0A,0x11,0x00};
+static const unsigned char g_slash[7] = {0x01,0x01,0x02,0x04,0x08,0x10,0x10};
+
+static const unsigned char *glyph(char ch)
+{
+	if (ch >= '0' && ch <= '9') return font_digits[ch - '0'];
+	switch (ch) {
+	case '+': return g_plus;
+	case '-': return g_minus;
+	case '*': return g_times;
+	case '/': return g_slash;
+	}
+	return NULL;
+}
+
+/* text standing at z, centred on x, its foot at y, h tall */
+static void text3d(const char *s, int n, float x, float y, float z, float h, unsigned long col,
+                   unsigned long outline)
+{
+	float px = h / 7.0f, w = (float) (n * 6 - 1) * px;
+	static const float UV[4][2] = { {0, 0}, {0, 0}, {0, 0}, {0, 0} };
+
+	for (int pass = 0; pass < 2; pass++) {
+		float off = pass ? 0 : px * 0.45f, dz = pass ? -4.0f : -2.0f;
+		for (int i = 0; i < n; i++) {
+			const unsigned char *g = glyph(s[i]);
+			if (!g)
+				continue;
+			for (int r = 0; r < 7; r++)
+				for (int c = 0; c < 5; c++) {
+					if (!(g[r] & (0x10 >> c)))
+						continue;
+					float x0 = x - w / 2 + ((float) (i * 6 + c)) * px + off;
+					float y1 = y + h - (float) r * px - off;
+					const float P[4][3] = { { x0, y1 - px, z + dz }, { x0 + px, y1 - px, z + dz },
+					                        { x0 + px, y1, z + dz }, { x0, y1, z + dz } };
+					quad(&b_world[P3T_NONE], P, UV, pass ? col : outline, 1.0f, 1.0f, 0.0f);
+				}
+		}
+	}
+}
+
+/* ----------------------------------------------------------- models ---- */
+typedef struct { float p[3], n[3], bone; } FV;
+
+static int add_box(FV *v, float x0, float y0, float z0, float x1, float y1, float z1, float bone)
+{
+	static const int f[6][4] = { {0,1,3,2}, {4,6,7,5}, {0,4,5,1}, {2,3,7,6}, {0,2,6,4}, {1,5,7,3} };
+	static const float nn[6][3] = { {-1,0,0}, {1,0,0}, {0,-1,0}, {0,1,0}, {0,0,-1}, {0,0,1} };
+	static const int tri[6] = { 0, 1, 2, 0, 2, 3 };
+	int k = 0;
+
+	for (int s = 0; s < 6; s++)
+		for (int t = 0; t < 6; t++) {
+			int i = f[s][tri[t]];
+			FV *q = &v[k++];
+			q->p[0] = i & 4 ? x1 : x0;
+			q->p[1] = i & 2 ? y1 : y0;
+			q->p[2] = i & 1 ? z1 : z0;
+			memcpy(q->n, nn[s], sizeof q->n);
+			q->bone = bone;
+		}
+	return k;
+}
+
+/* the placeholder figure: 2.35 tall, front +z; bones 0 body, 1/2 arms, 3/4 legs */
+static int figure(FV *v)
+{
+	int n = 0;
+	n += add_box(v + n, -0.35f, 1.0f, -0.2f, 0.35f, 1.8f, 0.2f, 0);
+	n += add_box(v + n, -0.2f, 1.85f, -0.2f, 0.2f, 2.25f, 0.2f, 0);
+	n += add_box(v + n, -0.25f, 2.2f, -0.25f, 0.25f, 2.35f, 0.25f, 0);
+	n += add_box(v + n, -0.38f, 0.85f, -0.22f, 0.38f, 1.0f, 0.22f, 0);
+	n += add_box(v + n, -0.6f, 1.0f, -0.12f, -0.4f, 1.75f, 0.12f, 1);
+	n += add_box(v + n, 0.4f, 1.0f, -0.12f, 0.6f, 1.75f, 0.12f, 2);
+	n += add_box(v + n, -0.3f, 0.0f, -0.14f, -0.05f, 0.9f, 0.14f, 3);
+	n += add_box(v + n, 0.05f, 0.0f, -0.14f, 0.3f, 0.9f, 0.14f, 4);
+	n += add_box(v + n, -0.32f, 0.0f, -0.05f, -0.03f, 0.12f, 0.3f, 3);
+	n += add_box(v + n, 0.03f, 0.0f, -0.05f, 0.32f, 0.12f, 0.3f, 4);
+	return n;
+}
+
+static GLuint vao_fig, vbo_fig, vbo_inst, vao_w, vbo_w, vao_q, vbo_q;
+static int n_fig;
+static float *g_inst;
+static int g_ninst, g_capinst;
+
+static void inst_add(float x, float y, float z, float scale, float phase, float facing, float anim,
+                     float param, unsigned long tint, float flash, float squash, float widen)
+{
+	if (g_ninst >= g_capinst) {
+		g_capinst = g_capinst * 2 + 256;
+		g_inst = realloc(g_inst, sizeof(float) * 16 * (size_t) g_capinst);
+		if (!g_inst)
+			fail("out of memory");
+	}
+	float *q = g_inst + 16 * g_ninst++;
+	q[0] = x; q[1] = y; q[2] = z; q[3] = scale;
+	q[4] = phase; q[5] = facing; q[6] = anim; q[7] = param;
+	rgbf(tint, flash, q + 8);
+	q[12] = squash; q[13] = widen; q[14] = 0; q[15] = 0;
+}
+
+static void gl_objects(void)
+{
+	static FV fig[400];
+
+	p_w = program(VS_W, FS_W);
+	p_f = program(VS_F, FS_F);
+	p_2 = program(VS_2, FS_2);
+	p_q = program(VS_Q, FS_Q);
+
+	n_fig = figure(fig);
+	glGenVertexArrays(1, &vao_fig);
+	glBindVertexArray(vao_fig);
+	glGenBuffers(1, &vbo_fig);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_fig);
+	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (n_fig * sizeof(FV)), fig, GL_STATIC_DRAW);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 3, GL_FLOAT, 0, sizeof(FV), (void *) 0);
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(1, 3, GL_FLOAT, 0, sizeof(FV), (void *) 12);
+	glEnableVertexAttribArray(2);
+	glVertexAttribPointer(2, 1, GL_FLOAT, 0, sizeof(FV), (void *) 24);
+	glGenBuffers(1, &vbo_inst);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_inst);
+	for (int a = 0; a < 4; a++) {
+		glEnableVertexAttribArray(3 + a);
+		glVertexAttribPointer(3 + a, 4, GL_FLOAT, 0, 64, (void *) (intptr_t) (16 * a));
+		glVertexAttribDivisor(3 + a, 1);
+	}
+
+	glGenVertexArrays(1, &vao_w);
+	glBindVertexArray(vao_w);
+	glGenBuffers(1, &vbo_w);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_w);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 3, GL_FLOAT, 0, sizeof(WV), (void *) 0);
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(1, 2, GL_FLOAT, 0, sizeof(WV), (void *) 12);
+	glEnableVertexAttribArray(2);
+	glVertexAttribPointer(2, 4, GL_FLOAT, 0, sizeof(WV), (void *) 20);
+	glEnableVertexAttribArray(3);
+	glVertexAttribPointer(3, 2, GL_FLOAT, 0, sizeof(WV), (void *) 36);
+
+	static const float q[12] = { -1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1 };
+	glGenVertexArrays(1, &vao_q);
+	glBindVertexArray(vao_q);
+	glGenBuffers(1, &vbo_q);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_q);
+	glBufferData(GL_ARRAY_BUFFER, sizeof q, q, GL_STATIC_DRAW);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 2, GL_FLOAT, 0, 8, (void *) 0);
+}
+
+/* ------------------------------------------------------ framebuffers ---- */
+static GLuint fbo_s, rb_s[2], tex_s, fbo_o, rb_o;
+static int fb_w, fb_h;
+
+static void fb_size(int w, int h)
+{
+	if (w == fb_w && h == fb_h)
+		return;
+	if (fb_w) {
+		glDeleteFramebuffers(1, &fbo_s);
+		glDeleteRenderbuffers(1, &rb_s[1]);
+		glDeleteTextures(1, &tex_s);
+		glDeleteFramebuffers(1, &fbo_o);
+		glDeleteRenderbuffers(1, &rb_o);
+	}
+	/* the scene: colour as a texture (the last pass reads it) + depth */
+	glGenFramebuffers(1, &fbo_s);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo_s);
+	glGenTextures(1, &tex_s);
+	glBindTexture(GL_TEXTURE_2D, tex_s);
+	glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex_s, 0);
+	glGenRenderbuffers(1, &rb_s[1]);
+	glBindRenderbuffer(GL_RENDERBUFFER, rb_s[1]);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb_s[1]);
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+		fail("scene framebuffer incomplete");
+	/* what is read back */
+	glGenFramebuffers(1, &fbo_o);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo_o);
+	glGenRenderbuffers(1, &rb_o);
+	glBindRenderbuffer(GL_RENDERBUFFER, rb_o);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb_o);
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+		fail("output framebuffer incomplete");
+	fb_w = w;
+	fb_h = h;
+}
+
+/* -------------------------------------------------------------- draw ---- */
+typedef struct {
+	float camx, camy, camz, f, cx, hor, znear, zfar;
+	int w, h;
+	int element;
+	unsigned long sky, haze, voidc;
+	long t, dist, dist_l, dist_r;
+	float tw, gw, seam, slab, rail, endz, fogz;
+	int have_cam, have_scene;
+} VIEW;
+
+static int32_t s32(const unsigned char *p) { return (int32_t) P3_GET32(p); }
+static int16_t s16(const unsigned char *p) { return (int16_t) P3_GET16(p); }
+
+/* the projection the 68k game used, as a matrix: x across, y up, z away;
+ * screen rows top first (so the read-back is in screen order) */
+static void matrix(const VIEW *v, float *m)
+{
+	float a = 2 * v->f / (float) v->w, b = 2 * v->cx / (float) v->w - 1;
+	float c = 2 * v->f / (float) v->h, e = 1 - 2 * v->hor / (float) v->h;
+	float n = v->znear, F = v->zfar;
+	float A = (F + n) / (F - n), B = -2 * F * n / (F - n);
+
+	memset(m, 0, 16 * sizeof *m);
+	m[0] = a;   m[8] = b;   m[12] = -a * v->camx - b * v->camz;
+	m[5] = -c;  m[9] = -e;  m[13] = c * v->camy + e * v->camz;
+	m[10] = A;  m[14] = -A * v->camz + B;
+	m[11] = 1;  m[15] = -v->camz;
+}
+
+static void build_ground(const VIEW *v)
+{
+	float zn = v->camz + v->znear * 0.5f, zf = v->camz + v->fogz * 1.6f;
+	float tw = v->tw, gw = v->gw, seam = v->seam, slab = v->slab, mid = tw - gw;
+	static const int el_tex[4] = { P3T_CLOUDS, P3T_WATER, P3T_EARTH, P3T_LAVA };
+	static const float el_rep[4] = { 450, 900, 600, 500 };
+	int tex = el_tex[v->element & 3];
+	float rep = el_rep[v->element & 3];
+	float sz = v->element == 1 ? (float) v->t * 3 : v->element == 2 ? (float) v->t * 2 : (float) v->t;
+	float drift = v->element == 0 ? (float) (v->t / 4) : 0;
+
+	/* the element, below the track: the track stands over it */
+	sz = fmodf(sz, rep * 64);
+	ground(tex, -150, -60000, 60000, zn, zf, rep, rep, fmodf(drift, rep), sz,
+	       0xFFFFFF, v->element == 2 ? 1.0f : 0.0f);
+	/* the middle path: cobbles, still (the swarm walks over it) */
+	ground(P3T_ROAD, 0, -mid, mid, zn, zf, 200, 200, 0, 0, 0xFFFFFF, 0);
+	/* the seams */
+	ground(P3T_NONE, 0.5f, -mid - seam, -mid, zn, zf, 1, 1, 0, 0, 0x141414, 0);
+	ground(P3T_NONE, 0.5f, mid, mid + seam, zn, zf, 1, 1, 0, 0, 0x141414, 0);
+	/* the apron in front of the squad, the roller's shadow, the belts */
+	for (int side = 0; side < 2; side++) {
+		float x0 = side ? mid + seam : -tw, x1 = side ? tw : -mid - seam;
+		float d = (float) (side ? v->dist_r : v->dist_l), along = (gw - seam) * 800.0f / 512.0f;
+		ground(P3T_ROAD, 0, x0, x1, zn, v->endz - 24, 200, 200, 0, 0, 0xFFFFFF, 0);
+		ground(P3T_NONE, 0.2f, x0, x1, v->endz - 24, v->endz, 1, 1, 0, 0, 0x181410, 0);
+		ground(P3T_BELT, 0, x0, x1, v->endz, zf, gw - seam, along, x0,
+		       -fmodf(d, along * 64), 0xFFFFFF, 0);
+	}
+	/* the kerbs: the edge stones, a little raised, with a face down to the
+	 * element below */
+	for (int side = 0; side < 2; side++) {
+		float x0 = side ? tw : -tw - slab, x1 = side ? tw + slab : -tw;
+		float along = slab * 766.0f / 124.0f;
+		ground(P3T_EDGE, 6, x0, x1, zn, zf, slab, along, x0, 0, 0xFFFFFF, 0);
+		float xo = side ? x1 : x0;
+		const float P[4][3] = { { xo, 6, zn }, { xo, 6, zf }, { xo, -150, zf }, { xo, -150, zn } };
+		const float UV[4][2] = { { 0, zn / along }, { 0, zf / along }, { 1, zf / along },
+		                         { 1, zn / along } };
+		quad(&b_world[P3T_EDGE], P, UV, 0x8A8A8A, 1.0f, 1.0f, 0);
+		/* the kerb's inner face, the 6 units up from the track */
+		float xi = side ? x0 : x1;
+		const float Q[4][3] = { { xi, 0, zn }, { xi, 0, zf }, { xi, 6, zf }, { xi, 6, zn } };
+		quad(&b_world[P3T_EDGE], Q, UV, 0x6A6A6A, 1.0f, 1.0f, 0);
+	}
+}
+
+/* the castle at the end of the road: its bridge's end on the track */
+static void build_castle(const VIEW *v)
+{
+	int id = v->element == 0 ? P3T_SKYCASTLE : v->element == 3 ? P3T_CASTLE : -1;
+	if (id < 0 || g_tex[id] == g_tex[P3T_NONE] || g_tm[id][1] <= 0)
+		return;
+	float z = v->fogz * 0.72f;
+	float hw = 2.0f * (v->tw + v->slab) * 1000.0f / (float) g_tm[id][1];   /* its height */
+	float ww = hw * (float) g_tw[id] / (float) g_th[id];
+	float y0 = -hw * (1000.0f - (float) g_tm[id][0]) / 1000.0f;
+	float x0 = -ww * (float) g_tm[id][2] / 1000.0f;
+	const float P[4][3] = { { x0, y0, z }, { x0 + ww, y0, z }, { x0 + ww, y0 + hw, z }, { x0, y0 + hw, z } };
+	static const float UV[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
+	quad(&b_world[id], P, UV, 0xFFFFFF, 1.0f, 1.0f, 2.0f);
+}
+
+/* a box: front face (towards the camera, or +x) textured, the rest plain */
+static void build_box(const unsigned char *r)
+{
+	float x0 = (float) s32(r), y0 = (float) s32(r + 4), z0 = (float) s32(r + 8);
+	float x1 = (float) s32(r + 12), y1 = (float) s32(r + 16), z1 = (float) s32(r + 20);
+	int tf = P3_GET16(r + 24), ts = P3_GET16(r + 26);
+	unsigned long cf = P3_GET32(r + 28), cs = P3_GET32(r + 32);
+	int fl = P3_GET16(r + 36);
+	float lf = fl & P3B_GLOW ? 1.0f : 0.92f;
+	static const float UV[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
+	static const float UZ[4][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } };
+
+	if (tf >= P3T_N) tf = 0;
+	if (ts >= P3T_N) ts = 0;
+	if (fl & P3B_FACE_RIGHT) {
+		const float P[4][3] = { { x1, y0, z0 }, { x1, y0, z1 }, { x1, y1, z1 }, { x1, y1, z0 } };
+		quad(&b_world[tf], P, UV, cf, 1.0f, lf, 0);
+		const float F[4][3] = { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y1, z0 }, { x0, y1, z0 } };
+		quad(&b_world[ts], F, UZ, cs, 1.0f, 0.7f, 0);
+	} else {
+		const float P[4][3] = { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y1, z0 }, { x0, y1, z0 } };
+		quad(&b_world[tf], P, UV, cf, 1.0f, lf, 0);
+		/* the sides: the one the camera can see, by where it stands */
+		const float L[4][3] = { { x0, y0, z0 }, { x0, y0, z1 }, { x0, y1, z1 }, { x0, y1, z0 } };
+		const float R[4][3] = { { x1, y0, z0 }, { x1, y0, z1 }, { x1, y1, z1 }, { x1, y1, z0 } };
+		quad(&b_world[ts], L, UZ, cs, 1.0f, 0.62f, 0);
+		quad(&b_world[ts], R, UZ, cs, 1.0f, 0.75f, 0);
+		if (g_talpha[tf] && tf) {
+			/* a cut-out face (a gate's frame, a wall's stones): the same
+			 * picture again at the back, so it has depth */
+			const float B[4][3] = { { x0, y0, z1 }, { x1, y0, z1 }, { x1, y1, z1 }, { x0, y1, z1 } };
+			quad(&b_world[tf], B, UV, cs, 1.0f, 0.7f, 0);
+		}
+	}
+	if (!(fl & P3B_NOTOP) && !(g_talpha[tf] && tf)) {
+		const float T[4][3] = { { x0, y1, z0 }, { x1, y1, z0 }, { x1, y1, z1 }, { x0, y1, z1 } };
+		quad(&b_world[ts], T, UZ, cs, 1.0f, 1.0f, 0);
+	}
+}
+
+static void build_sprite(const unsigned char *r)
+{
+	int tex = P3_GET16(r), fl = P3_GET16(r + 2);
+	float x = (float) s32(r + 4), y = (float) s32(r + 8), z = (float) s32(r + 12);
+	float w = (float) s32(r + 16), h = (float) s32(r + 20);
+	unsigned long tint = P3_GET32(r + 24);
+	float a = (float) P3_GET16(r + 28) / 256.0f;
+	static const float UV[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
+	const float P[4][3] = { { x - w / 2, y, z }, { x + w / 2, y, z }, { x + w / 2, y + h, z },
+	                        { x - w / 2, y + h, z } };
+
+	if (tex >= P3T_N) tex = 0;
+	quad(fl & P3S_ADD ? &b_add[tex] : &b_world[tex], P, UV, tint, a, 1.0f, 0);
+}
+
+static void build_rect2d(const unsigned char *r)
+{
+	float x = (float) s16(r), y = (float) s16(r + 2), w = (float) s16(r + 4), h = (float) s16(r + 6);
+	unsigned long c = P3_GET32(r + 8);
+	float a = (float) P3_GET16(r + 12) / 256.0f;
+	static const float UV[4][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } };
+	const float P[4][3] = { { x, y, 0 }, { x + w, y, 0 }, { x + w, y + h, 0 }, { x, y + h, 0 } };
+
+	quad(&b_2d, P, UV, c, a, 1.0f, 0);
+}
+
+static void draw_batches(BATCH *b, int additive, const float *m, const VIEW *v)
+{
+	glUseProgram(p_w);
+	glUniformMatrix4fv(glGetUniformLocation(p_w, "M"), 1, 0, m);
+	glUniform1f(glGetUniformLocation(p_w, "camz"), v->camz);
+	glUniform1f(glGetUniformLocation(p_w, "fogz"), v->fogz);
+	float hz[4];
+	rgbf(v->haze, 1, hz);
+	glUniform3f(glGetUniformLocation(p_w, "haze"), hz[0], hz[1], hz[2]);
+	glUniform1i(glGetUniformLocation(p_w, "tex"), 0);
+	glBindVertexArray(vao_w);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_w);
+	for (int t = 0; t < P3T_N; t++) {
+		if (!b[t].n)
+			continue;
+		glUniform1f(glGetUniformLocation(p_w, "atest"), additive ? -1.0f : g_talpha[t] ? 0.5f : -1.0f);
+		glBindTexture(GL_TEXTURE_2D, g_tex[t]);
+		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(WV) * (size_t) b[t].n), b[t].v, GL_STREAM_DRAW);
+		glDrawArrays(GL_TRIANGLES, 0, b[t].n);
+	}
+}
+
+static void draw_2d(BATCH *b, int tex, const VIEW *v)
+{
+	if (!b->n)
+		return;
+	glUseProgram(p_2);
+	glUniform2f(glGetUniformLocation(p_2, "scr"), (float) v->w, (float) v->h);
+	glUniform1i(glGetUniformLocation(p_2, "tex"), 0);
+	glBindTexture(GL_TEXTURE_2D, g_tex[tex]);
+	glBindVertexArray(vao_w);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_w);
+	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(WV) * (size_t) b->n), b->v, GL_STREAM_DRAW);
+	glDrawArrays(GL_TRIANGLES, 0, b->n);
+}
+
+/* draw one list; the picture ends up in fbo_o. 0 if the list is no good */
+static int render(const unsigned char *L, unsigned long len)
+{
+	VIEW v;
+
+	memset(&v, 0, sizeof v);
+	if (len < 12 || P3_GET32(L) != PS3D_MAGIC || P3_GET16(L + 4) != PS3D_VERSION)
+		return 0;
+	if (P3_GET32(L + 8) < len)
+		len = P3_GET32(L + 8);
+	for (int t = 0; t < P3T_N; t++)
+		b_world[t].n = b_add[t].n = 0;
+	b_2d.n = 0;
+	g_ninst = 0;
+
+	/* the camera and the scene come first; everything else is batched */
+	for (unsigned long at = 12; at + 4 <= len;) {
+		const unsigned char *r = L + at;
+		unsigned type = P3_GET16(r), rl = P3_GET16(r + 2);
+		if (rl < 4 || at + rl > len)
+			break;
+		r += 4;
+		switch (type) {
+		case P3_CAMERA:
+			v.camx = (float) s32(r); v.camy = (float) s32(r + 4); v.camz = (float) s32(r + 8);
+			v.f = (float) s32(r + 12);
+			v.cx = (float) s16(r + 16); v.hor = (float) s16(r + 18);
+			v.w = s16(r + 20); v.h = s16(r + 22);
+			v.znear = (float) s32(r + 24); v.zfar = (float) s32(r + 28);
+			v.have_cam = 1;
+			break;
+		case P3_SCENE:
+			v.element = P3_GET16(r);
+			v.sky = P3_GET32(r + 4); v.haze = P3_GET32(r + 8); v.voidc = P3_GET32(r + 12);
+			v.t = s32(r + 16); v.dist = s32(r + 20); v.dist_l = s32(r + 24); v.dist_r = s32(r + 28);
+			v.tw = s16(r + 32); v.gw = s16(r + 34); v.seam = s16(r + 36); v.slab = s16(r + 38);
+			v.rail = s16(r + 40); v.endz = s16(r + 42);
+			v.fogz = (float) s32(r + 44);
+			v.have_scene = 1;
+			break;
+		case P3_BOX:
+			build_box(r);
+			break;
+		case P3_FIG: {
+			int model = P3_GET16(r), anim = P3_GET16(r + 2);
+			float x = (float) s32(r + 4), y = (float) s32(r + 8), z = (float) s32(r + 12);
+			float h = (float) s32(r + 16);
+			float ph = (float) s16(r + 20) / 256.0f, face = (float) s16(r + 22) * 3.14159265f / 180.0f;
+			unsigned long tint = P3_GET32(r + 24);
+			float flash = (float) P3_GET16(r + 28) / 256.0f, sq = (float) P3_GET16(r + 30) / 256.0f;
+			float par = anim == P3A_FALL ? (float) s16(r + 32) / 72.0f : (float) s16(r + 32) / 256.0f;
+			inst_add(x, y, z, h / 2.35f, ph, face, (float) anim, par, tint, flash, sq,
+			         model == P3M_GIANT ? 1.35f : 1.0f);
+			break;
+		}
+		case P3_SPRITE:
+			build_sprite(r);
+			break;
+		case P3_RECT2D:
+			build_rect2d(r);
+			break;
+		case P3_TEXT3D: {
+			int n = P3_GET16(r + 24);
+			if (4 + 28 + n <= (int) rl)
+				text3d((const char *) r + 28, n, (float) s32(r), (float) s32(r + 4),
+				       (float) s32(r + 8), (float) s32(r + 12), P3_GET32(r + 16), P3_GET32(r + 20));
+			break;
+		}
+		default:
+			break;                  /* a newer kind: skipped */
+		}
+		at += rl;
+	}
+	if (!v.have_cam || !v.have_scene || v.w < 16 || v.h < 16 || v.w > PS3D_MAX_W || v.h > PS3D_MAX_H)
+		return 0;
+	build_ground(&v);
+	build_castle(&v);
+
+	fb_size(v.w, v.h);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo_s);
+	glViewport(0, 0, v.w, v.h);
+	glDisable(GL_CULL_FACE);
+	glDepthMask(GL_TRUE);
+	glClear(GL_DEPTH_BUFFER_BIT);
+	glDisable(GL_DEPTH_TEST);
+	glActiveTexture(GL_TEXTURE0);
+
+	/* the sky: a gradient down to the horizon, haze below it; the horizon's
+	 * hills on it */
+	{
+		BATCH sky = { 0 };
+		static const float UV[4][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } };
+		float W = (float) v.w, H = (float) v.h, hz = v.hor + 1;
+		const float A[4][3] = { { 0, 0, 0 }, { W, 0, 0 }, { W, hz, 0 }, { 0, hz, 0 } };
+		const float B[4][3] = { { 0, hz, 0 }, { W, hz, 0 }, { W, H, 0 }, { 0, H, 0 } };
+		quad(&sky, A, UV, v.sky, 1, 1, 0);
+		float c[4];
+		rgbf(v.haze, 1, c);
+		for (int i = 0; i < 6; i++)     /* the bottom of the gradient: haze */
+			if (sky.v[i].p[1] > 0)
+				memcpy(sky.v[i].c, c, sizeof c);
+		quad(&sky, B, UV, v.haze, 1, 1, 0);
+		draw_2d(&sky, P3T_NONE, &v);
+		sky.n = 0;
+		int ht = P3T_HILLS_AIR + (v.element & 3);
+		if (g_tw[ht] > 8) {
+			static const float HUV[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+			float hh = H * 0.15f;
+			const float P[4][3] = { { 0, hz - hh, 0 }, { W, hz - hh, 0 }, { W, hz, 0 }, { 0, hz, 0 } };
+			glEnable(GL_BLEND);
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+			quad(&sky, P, HUV, 0xFFFFFF, 1, 1, 0);
+			draw_2d(&sky, ht, &v);
+			glDisable(GL_BLEND);
+		}
+		free(sky.v);
+	}
+
+	float m[16];
+	matrix(&v, m);
+	glEnable(GL_DEPTH_TEST);
+	glDepthFunc(GL_LEQUAL);
+	draw_batches(b_world, 0, m, &v);
+
+	if (g_ninst) {
+		glUseProgram(p_f);
+		glUniformMatrix4fv(glGetUniformLocation(p_f, "M"), 1, 0, m);
+		glUniform1f(glGetUniformLocation(p_f, "camz"), v.camz);
+		glUniform1f(glGetUniformLocation(p_f, "fogz"), v.fogz);
+		float hz[4];
+		rgbf(v.haze, 1, hz);
+		glUniform3f(glGetUniformLocation(p_f, "haze"), hz[0], hz[1], hz[2]);
+		glBindVertexArray(vao_fig);
+		glBindBuffer(GL_ARRAY_BUFFER, vbo_inst);
+		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(float) * 16 * (size_t) g_ninst), g_inst,
+		             GL_STREAM_DRAW);
+		glDrawArraysInstanced(GL_TRIANGLES, 0, n_fig, g_ninst);
+	}
+
+	/* glows, added */
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+	glDepthMask(GL_FALSE);
+	draw_batches(b_add, 1, m, &v);
+	glDepthMask(GL_TRUE);
+
+	/* the HUD over it all */
+	glDisable(GL_DEPTH_TEST);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	draw_2d(&b_2d, P3T_NONE, &v);
+	glDisable(GL_BLEND);
+
+	/* fVDI's channel order, into what is read back */
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo_o);
+	glUseProgram(p_q);
+	glBindTexture(GL_TEXTURE_2D, tex_s);
+	glUniform1i(glGetUniformLocation(p_q, "tex"), 0);
+	glBindVertexArray(vao_q);
+	glDrawArrays(GL_TRIANGLES, 0, 6);
+	return 1;
+}
+
+static void read_back(void *dst)
+{
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo_o);
+	glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	glReadPixels(0, 0, fb_w, fb_h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
+}
+
+/* -------------------------------------------------------------- main ---- */
+static void pin(int core)
+{
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	CPU_SET(core, &set);
+	sched_setaffinity(0, sizeof set, &set);
+}
+
+static int test(const char *list, const char *pak, const char *out, int reps)
+{
+	FILE *f = fopen(list, "rb");
+	static unsigned char L[PS3D_LIST_BYTES];
+	size_t n;
+
+	if (!f)
+		fail("cannot open the list");
+	n = fread(L, 1, sizeof L, f);
+	fclose(f);
+	gl_init();
+	gl_objects();
+	pak_load(pak);
+	double t0 = now_ms(), td = 0, tr = 0;
+	unsigned char *px = NULL;
+	for (int i = 0; i < reps; i++) {
+		double a = now_ms();
+		if (!render(L, n))
+			fail("the list is no good");
+		glFinish();
+		double b = now_ms();
+		if (!px)
+			px = malloc((size_t) fb_w * fb_h * 4);
+		read_back(px);
+		double c = now_ms();
+		if (i) {                        /* the first builds the textures' caches */
+			td += b - a;
+			tr += c - b;
+		}
+	}
+	if (reps > 1)
+		printf("%dx%d: draw %.2f ms, read back %.2f ms (average of %d)\n", fb_w, fb_h,
+		       td / (reps - 1), tr / (reps - 1), reps - 1);
+	(void) t0;
+	f = fopen(out, "wb");
+	if (f) {
+		fprintf(f, "P6\n%d %d\n255\n", fb_w, fb_h);
+		for (long i = 0; i < (long) fb_w * fb_h; i++)
+			fwrite(px + i * 4 + 1, 1, 3, f);
+		fclose(f);
+	}
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	const char *shm = NULL, *pak = NULL;
+	int fd = -1;
+
+	if (argc >= 5 && !strcmp(argv[1], "--test"))
+		return test(argv[2], argv[3], argv[4], argc > 5 ? atoi(argv[5]) : 1);
+	for (int i = 1; i + 1 < argc; i += 2) {
+		if (!strcmp(argv[i], "--shm")) shm = argv[i + 1];
+		else if (!strcmp(argv[i], "--fd")) fd = atoi(argv[i + 1]);
+		else if (!strcmp(argv[i], "--pak")) pak = argv[i + 1];
+	}
+	if (!shm || fd < 0 || !pak) {
+		fprintf(stderr, "usage: ps3d --shm NAME --fd N --pak FILE | ps3d --test LIST PAK OUT [N]\n");
+		return 2;
+	}
+	int sfd = shm_open(shm, O_RDWR, 0);
+	if (sfd < 0)
+		fail("cannot open the shared memory");
+	g_shm = mmap(NULL, PS3D_SHM_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+	close(sfd);
+	if (g_shm == MAP_FAILED || g_shm->magic != PS3D_SHM_MAGIC) {
+		g_shm = NULL;
+		fail("the shared memory is not ps3d's");
+	}
+	pin(getenv("PS3D_CPU") ? atoi(getenv("PS3D_CPU")) : 1);
+	gl_init();
+	gl_objects();
+	pak_load(pak);
+	__sync_synchronize();
+	g_shm->state = PS3D_ST_READY;
+
+	unsigned char *list = (unsigned char *) g_shm + g_shm->list_off;
+	unsigned char *frame = (unsigned char *) g_shm + g_shm->frame_off;
+	for (;;) {
+		char c;
+		ssize_t r = read(fd, &c, 1);
+		if (r == 0)
+			break;                  /* the emulator has gone */
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		uint32_t serial = g_shm->list_serial;
+		__sync_synchronize();
+		if (serial == g_shm->done_serial)
+			continue;
+		double a = now_ms();
+		int ok = render(list, g_shm->list_bytes);
+		if (ok) {
+			glFinish();
+			double b = now_ms();
+			read_back(frame);
+			double e = now_ms();
+			g_shm->frame_w = (uint32_t) fb_w;
+			g_shm->frame_h = (uint32_t) fb_h;
+			g_shm->draw_us = (uint32_t) ((b - a) * 1000);
+			g_shm->read_us = (uint32_t) ((e - b) * 1000);
+			g_shm->frames++;
+		} else
+			g_shm->frame_w = g_shm->frame_h = 0;
+		__sync_synchronize();
+		g_shm->done_serial = serial;
+	}
+	return 0;
+}

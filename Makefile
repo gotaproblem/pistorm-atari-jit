@@ -62,6 +62,7 @@ CFILES = config_file/config_file.c \
          platforms/atari/ikbd_clock.c \
          platforms/atari/joy_usb.c \
          platforms/atari/web/psweb_client.c \
+         platforms/atari/ps3d/ps3d_client.c \
          platforms/atari/dos/psdos_client.c \
          platforms/atari/mfp_hub.c \
          platforms/atari/raster_trace.c \
@@ -388,7 +389,7 @@ DELETEFILES = $(COBJS) $(CPPOBJS) $(COBJS:%.o=%.d) $(CPPOBJS:%.o=%.d) \
 # -----------------------------------------------------------------
 # Rules
 # -----------------------------------------------------------------
-all: $(TARGET) ataritest stboxmetal stl
+all: $(TARGET) ataritest stboxmetal stl ps3d-bin
 
 # WHY THE STAMP FILE. Which FFmpeg gets linked is decided by an rpath, and an
 # rpath is baked in at LINK time - but nothing in the object files changes when
@@ -482,6 +483,17 @@ platforms/atari/video/vidplane.o: platforms/atari/video/vidplane.c
 
 # -DPS_PROFILE: ataritest's copy of ps_protocol.c counts its waits for
 # --busprofile. The emulator's copy is built without it.
+# ps3d: the GPU renderer for PS3D programs (Crowd Runner), a process of
+# its own - its GL libraries never link into the emulator. Skipped with a
+# note when the GL headers are not installed.
+ps3d-bin:
+	@if [ -f /usr/include/GLES3/gl3.h ] && [ -f /usr/include/gbm.h ] && [ -f /usr/include/EGL/egl.h ]; then \
+		$(MAKE) -C ps3d ps3d; \
+	else \
+		echo "ps3d: not built - sudo apt-get install -y libgbm-dev libegl-dev libgles-dev zlib1g-dev"; \
+	fi
+.PHONY: ps3d-bin
+
 ataritest: ataritest.c gpio/ps_protocol.c gpio/bus_lock.c
 	$(CC) $^ -o $@ $(CFLAGS) -DPS_PROFILE
 
