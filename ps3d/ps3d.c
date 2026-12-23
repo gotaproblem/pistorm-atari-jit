@@ -206,13 +206,10 @@ static void pak_load(const char *path)
 
 /* ---------------------------------------------------------- shaders ---- */
 /*
- * Every shader writes its colour as (0, R, G, B) in the R G B A channels,
- * so the bytes read back are already fVDI's 00 RR GG BB: no pass to
- * reorder them. The cost is that the alpha channel holds blue, so nothing
- * blends by source alpha: cut-outs are alpha-tested, glows are added
- * (premultiplied), and the HUD's half-tone bands use a constant alpha.
+ * The scene is drawn in plain RGBA, so the painted pictures' soft edges
+ * blend; one last pass then writes the channels in fVDI's order (00 RR GG
+ * BB) into what is read back.
  */
-#define OUT_FVDI "  o = vec4(0.0, c.r, c.g, c.b);\n"
 
 /* the world: position, uv, colour (rgba), aux.x light (1 = as is),
  * aux.y the haze: 0 full, 1 at most 110/256 (the earth), 2 none */
@@ -242,7 +239,7 @@ static const char *FS_W =
 	"void main() { vec4 t = texture(tex, v_uv) * v_c;\n"
 	"  if (t.a < atest) discard;\n"
 	"  vec3 c = fog(t.rgb, v_d, v_fm); if (premul > 0.5) c *= t.a;\n"
-	OUT_FVDI "}\n";
+	"  o = vec4(c, t.a); }\n";
 
 /* figures: one instanced box model, limbs swung in the shader */
 static const char *VS_F =
@@ -293,8 +290,7 @@ static const char *FS_F =
 	"in vec3 v_c; in float v_d;\n"
 	FOG_FN
 	"out vec4 o;\n"
-	"void main() { vec3 c = fog(v_c, v_d, 0.0);\n"
-	OUT_FVDI "}\n";
+	"void main() { o = vec4(fog(v_c, v_d, 0.0), 1.0); }\n";
 
 /* 2D: pixels, top-left origin */
 static const char *VS_2 =
@@ -310,9 +306,19 @@ static const char *FS_2 =
 	"precision mediump float;\n"
 	"in vec2 v_uv; in vec4 v_c; uniform sampler2D tex; uniform float atest; out vec4 o;\n"
 	"void main() { vec4 c = texture(tex, v_uv) * v_c; if (c.a < atest) discard;\n"
-	OUT_FVDI "}\n";
+	"  o = c; }\n";
 
-static GLuint p_w, p_f, p_2;
+/* the last pass: channels to fVDI's 00 RR GG BB */
+static const char *VS_Q =
+	"#version 300 es\n"
+	"layout(location=0) in vec2 p; out vec2 v;\n"
+	"void main() { gl_Position = vec4(p, 0.0, 1.0); v = p * 0.5 + 0.5; }\n";
+static const char *FS_Q =
+	"#version 300 es\n"
+	"precision mediump float; in vec2 v; uniform sampler2D tex; out vec4 o;\n"
+	"void main() { vec3 c = texture(tex, v).rgb; o = vec4(0.0, c.r, c.g, c.b); }\n";
+
+static GLuint p_w, p_f, p_2, p_q;
 
 /* ---------------------------------------------------------- batches ---- */
 typedef struct { float p[3], uv[2], c[4], aux[2]; } WV;
@@ -470,7 +476,7 @@ static int figure(FV *v)
 	return n;
 }
 
-static GLuint vao_fig, vbo_fig, vbo_inst, vao_w, vbo_w;
+static GLuint vao_fig, vbo_fig, vbo_inst, vao_w, vbo_w, vao_q, vbo_q, vao_s, vbo_s;
 static int n_fig;
 static float *g_inst;
 static int g_ninst, g_capinst;
@@ -498,6 +504,7 @@ static void gl_objects(void)
 	p_w = program(VS_W, FS_W);
 	p_f = program(VS_F, FS_F);
 	p_2 = program(VS_2, FS_2);
+	p_q = program(VS_Q, FS_Q);
 
 	n_fig = figure(fig);
 	glGenVertexArrays(1, &vao_fig);
@@ -531,10 +538,33 @@ static void gl_objects(void)
 	glVertexAttribPointer(2, 4, GL_FLOAT, 0, sizeof(WV), (void *) 20);
 	glEnableVertexAttribArray(3);
 	glVertexAttribPointer(3, 2, GL_FLOAT, 0, sizeof(WV), (void *) 36);
+
+	/* the sprites: the same layout, a buffer of their own */
+	glGenVertexArrays(1, &vao_s);
+	glBindVertexArray(vao_s);
+	glGenBuffers(1, &vbo_s);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_s);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 3, GL_FLOAT, 0, sizeof(WV), (void *) 0);
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(1, 2, GL_FLOAT, 0, sizeof(WV), (void *) 12);
+	glEnableVertexAttribArray(2);
+	glVertexAttribPointer(2, 4, GL_FLOAT, 0, sizeof(WV), (void *) 20);
+	glEnableVertexAttribArray(3);
+	glVertexAttribPointer(3, 2, GL_FLOAT, 0, sizeof(WV), (void *) 36);
+
+	static const float q[12] = { -1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1 };
+	glGenVertexArrays(1, &vao_q);
+	glBindVertexArray(vao_q);
+	glGenBuffers(1, &vbo_q);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_q);
+	glBufferData(GL_ARRAY_BUFFER, sizeof q, q, GL_STATIC_DRAW);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 2, GL_FLOAT, 0, 8, (void *) 0);
 }
 
 /* ------------------------------------------------------ framebuffers ---- */
-static GLuint fbo_s, rb_s[2];
+static GLuint fbo_s, rb_s, tex_s, fbo_o, rb_o;
 static int fb_w, fb_h;
 
 static void fb_size(int w, int h)
@@ -543,19 +573,35 @@ static void fb_size(int w, int h)
 		return;
 	if (fb_w) {
 		glDeleteFramebuffers(1, &fbo_s);
-		glDeleteRenderbuffers(2, rb_s);
+		glDeleteRenderbuffers(1, &rb_s);
+		glDeleteTextures(1, &tex_s);
+		glDeleteFramebuffers(1, &fbo_o);
+		glDeleteRenderbuffers(1, &rb_o);
 	}
+	/* the scene: colour as a texture (the last pass reads it) + depth */
 	glGenFramebuffers(1, &fbo_s);
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo_s);
-	glGenRenderbuffers(2, rb_s);
-	glBindRenderbuffer(GL_RENDERBUFFER, rb_s[0]);
-	glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
-	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb_s[0]);
-	glBindRenderbuffer(GL_RENDERBUFFER, rb_s[1]);
+	glGenTextures(1, &tex_s);
+	glBindTexture(GL_TEXTURE_2D, tex_s);
+	glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex_s, 0);
+	glGenRenderbuffers(1, &rb_s);
+	glBindRenderbuffer(GL_RENDERBUFFER, rb_s);
 	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
-	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb_s[1]);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb_s);
 	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-		fail("framebuffer incomplete");
+		fail("scene framebuffer incomplete");
+	/* what is read back */
+	glGenFramebuffers(1, &fbo_o);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo_o);
+	glGenRenderbuffers(1, &rb_o);
+	glBindRenderbuffer(GL_RENDERBUFFER, rb_o);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb_o);
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+		fail("output framebuffer incomplete");
 	fb_w = w;
 	fb_h = h;
 }
@@ -590,6 +636,150 @@ static void matrix(const VIEW *v, float *m)
 	m[11] = 1;  m[15] = -v->camz;
 }
 
+/* ------------------------------------------------- painted pictures ---- */
+static int g_el;                  /* this frame's element */
+
+static int have(int t)
+{
+	return t > 0 && t < P3T_N && g_tex[t] != g_tex[P3T_NONE];
+}
+
+static int el(int part)
+{
+	return P3T_EL + (g_el & 3) * P3E_N + part;
+}
+
+/* the cut-out pictures standing in the world - figures, arrows, the
+ * gates' numbers - drawn far to near after everything solid, so their
+ * soft edges blend over what is behind them */
+typedef struct {
+	int tex;
+	float u0, u1, x, y, z, w, h;
+	unsigned long tint;
+	float a, bright;
+} SPR;
+
+static SPR *g_spr;
+static int g_nspr, g_capspr;
+static BATCH b_spr;
+static int run_tex[4096], run_at[4096], n_run;
+
+static void spr_add(int tex, int frame, float x, float y, float z, float w, float h,
+                    unsigned long tint, float a, float bright)
+{
+	int frames = g_tm[tex][3] > 0 ? g_tm[tex][3] : 1;
+
+	if (g_nspr >= g_capspr) {
+		g_capspr = g_capspr * 2 + 256;
+		g_spr = realloc(g_spr, sizeof(SPR) * (size_t) g_capspr);
+		if (!g_spr)
+			fail("out of memory");
+	}
+	SPR *s = &g_spr[g_nspr++];
+	frame %= frames;
+	if (frame < 0)
+		frame += frames;
+	s->tex = tex;
+	s->u0 = (float) frame / (float) frames;
+	s->u1 = (float) (frame + 1) / (float) frames;
+	s->x = x; s->y = y; s->z = z; s->w = w; s->h = h;
+	s->tint = tint;
+	s->a = a;
+	s->bright = bright;
+}
+
+/* a sheet frame's width for its height */
+static float spr_w(int tex, float h)
+{
+	int frames = g_tm[tex][3] > 0 ? g_tm[tex][3] : 1;
+	return h * ((float) g_tw[tex] / (float) frames) / (float) g_th[tex];
+}
+
+static int spr_far_first(const void *a, const void *b)
+{
+	float za = ((const SPR *) a)->z, zb = ((const SPR *) b)->z;
+	return za < zb ? 1 : za > zb ? -1 : 0;
+}
+
+static void spr_build(void)
+{
+	b_spr.n = 0;
+	n_run = 0;
+	qsort(g_spr, (size_t) g_nspr, sizeof(SPR), spr_far_first);
+	for (int i = 0; i < g_nspr; i++) {
+		SPR *s = &g_spr[i];
+		const float P[4][3] = { { s->x - s->w / 2, s->y, s->z }, { s->x + s->w / 2, s->y, s->z },
+		                        { s->x + s->w / 2, s->y + s->h, s->z }, { s->x - s->w / 2, s->y + s->h, s->z } };
+		const float UV[4][2] = { { s->u0, 1 }, { s->u1, 1 }, { s->u1, 0 }, { s->u0, 0 } };
+		if ((!n_run || run_tex[n_run - 1] != s->tex) && n_run < 4096) {
+			run_tex[n_run] = s->tex;
+			run_at[n_run++] = b_spr.n;
+		}
+		quad(&b_spr, P, UV, s->tint, s->a, s->bright, 0);
+	}
+}
+
+/* a figure as its painted sheet, if this element has one: 1 if drawn */
+static int fig_sprite(int model, int anim, float x, float y, float z, float h, int phase,
+                      float par, unsigned long tint, float flash, float squash, long t)
+{
+	int tex = 0, frame = 0;
+	float k = 1.0f;
+
+	(void) tint;
+	if (model == P3M_SOLDIER) {
+		if (anim != P3A_STAND && have(P3T_SQ_WALK)) {
+			tex = P3T_SQ_WALK;
+			frame = phase * 8 / 256;
+		} else if (have(P3T_SQ_SHOOT)) {
+			tex = P3T_SQ_SHOOT;
+			frame = (int) (t / 5) + (phase >> 6);
+		}
+		k = 1.55f;
+	} else if (model == P3M_KNIGHT) {
+		if (have(el(P3E_ENEMY))) {
+			tex = el(P3E_ENEMY);
+			frame = phase * 8 / 256;
+		}
+		k = 1.35f;
+	} else if (model == P3M_GIANT) {
+		if (anim == P3A_FALL && have(el(P3E_GFALL))) {
+			tex = el(P3E_GFALL);
+			frame = par >= 0.75f ? 3 : (int) (par * 4);
+		} else if (anim == P3A_STOMP && have(el(P3E_GSTOMP))) {
+			tex = el(P3E_GSTOMP);
+			frame = par > 0.6f ? 1 : par > 0.15f ? 2 : 0;
+		} else if (have(el(P3E_GWALK))) {
+			tex = el(P3E_GWALK);
+			frame = phase * 4 / 256;
+		}
+		k = 1.1f;
+	}
+	if (!tex)
+		return 0;
+	float sh = h * k * squash;
+	spr_add(tex, frame, x, y, z, spr_w(tex, sh), sh, 0xFFFFFF, 1.0f, 1.0f + flash * 1.5f);
+	return 1;
+}
+
+/* the gates' numbers in the painted font, centred on x, foot at y */
+static int text_font(const char *s, int n, float x, float y, float z, float h)
+{
+	if (!have(P3T_FONT))
+		return 0;
+	float cell = h * 1.3f, adv = cell * 0.62f, w = adv * (float) n;
+	for (int i = 0; i < n; i++) {
+		char c = s[i];
+		int f = c >= '0' && c <= '9' ? c - '0' : c == '+' ? 10 : c == '-' ? 11 :
+		        c == '*' || c == 'x' || c == 'X' ? 12 : c == '/' ? 13 : -1;
+		if (f < 0)
+			continue;
+		spr_add(P3T_FONT, f, x - w / 2 + adv * ((float) i + 0.5f), y - (cell - h) / 2, z - 3,
+		        cell, cell, 0xFFFFFF, 1.0f, 1.0f);
+	}
+	return 1;
+}
+
 static void build_ground(const VIEW *v)
 {
 	float zn = v->camz + v->znear * 0.5f, zf = v->camz + v->fogz * 1.6f;
@@ -598,6 +788,14 @@ static void build_ground(const VIEW *v)
 	static const float el_rep[4] = { 450, 900, 600, 500 };
 	int tex = el_tex[v->element & 3];
 	float rep = el_rep[v->element & 3];
+	int road = have(P3T_ROAD2) ? P3T_ROAD2 : P3T_ROAD;
+	int belt = have(P3T_BELT2) ? P3T_BELT2 : P3T_BELT;
+	int edge = have(P3T_KERB2) ? P3T_KERB2 : P3T_EDGE;
+
+	if (have(el(P3E_GROUND))) {
+		tex = el(P3E_GROUND);
+		rep = 3200;
+	}
 	float sz = v->element == 1 ? (float) v->t * 3 : v->element == 2 ? (float) v->t * 2 : (float) v->t;
 	float drift = v->element == 0 ? (float) (v->t / 4) : 0;
 
@@ -606,7 +804,7 @@ static void build_ground(const VIEW *v)
 	ground(tex, -150, -60000, 60000, zn, zf, rep, rep, fmodf(drift, rep), sz,
 	       0xFFFFFF, v->element == 2 ? 1.0f : 0.0f);
 	/* the middle path: cobbles, still (the swarm walks over it) */
-	ground(P3T_ROAD, 0, -mid, mid, zn, zf, 200, 200, 0, 0, 0xFFFFFF, 0);
+	ground(road, 0, -mid, mid, zn, zf, road == P3T_ROAD2 ? 260 : 200, road == P3T_ROAD2 ? 260 : 200, 0, 0, 0xFFFFFF, 0);
 	/* the seams */
 	ground(P3T_NONE, 0.5f, -mid - seam, -mid, zn, zf, 1, 1, 0, 0, 0x141414, 0);
 	ground(P3T_NONE, 0.5f, mid, mid + seam, zn, zf, 1, 1, 0, 0, 0x141414, 0);
@@ -614,9 +812,9 @@ static void build_ground(const VIEW *v)
 	for (int side = 0; side < 2; side++) {
 		float x0 = side ? mid + seam : -tw, x1 = side ? tw : -mid - seam;
 		float d = (float) (side ? v->dist_r : v->dist_l), along = (gw - seam) * 800.0f / 512.0f;
-		ground(P3T_ROAD, 0, x0, x1, zn, v->endz - 24, 200, 200, 0, 0, 0xFFFFFF, 0);
+		ground(road, 0, x0, x1, zn, v->endz - 24, 200, 200, 0, 0, 0xFFFFFF, 0);
 		ground(P3T_NONE, 0.2f, x0, x1, v->endz - 24, v->endz, 1, 1, 0, 0, 0x181410, 0);
-		ground(P3T_BELT, 0, x0, x1, v->endz, zf, gw - seam, along, x0,
+		ground(belt, 0, x0, x1, v->endz, zf, gw - seam, along, x0,
 		       -fmodf(d, along * 64), 0xFFFFFF, 0);
 	}
 	/* the kerbs: the edge stones, a little raised, with a face down to the
@@ -624,23 +822,32 @@ static void build_ground(const VIEW *v)
 	for (int side = 0; side < 2; side++) {
 		float x0 = side ? tw : -tw - slab, x1 = side ? tw + slab : -tw;
 		float along = slab * 766.0f / 124.0f;
-		ground(P3T_EDGE, 6, x0, x1, zn, zf, slab, along, x0, 0, 0xFFFFFF, 0);
+		ground(edge, 6, x0, x1, zn, zf, slab, along, x0, 0, 0xFFFFFF, 0);
 		float xo = side ? x1 : x0;
 		const float P[4][3] = { { xo, 6, zn }, { xo, 6, zf }, { xo, -150, zf }, { xo, -150, zn } };
 		const float UV[4][2] = { { 0, zn / along }, { 0, zf / along }, { 1, zf / along },
 		                         { 1, zn / along } };
-		quad(&b_world[P3T_EDGE], P, UV, 0x8A8A8A, 1.0f, 1.0f, 0);
+		quad(&b_world[edge], P, UV, 0x8A8A8A, 1.0f, 1.0f, 0);
 		/* the kerb's inner face, the 6 units up from the track */
 		float xi = side ? x0 : x1;
 		const float Q[4][3] = { { xi, 0, zn }, { xi, 0, zf }, { xi, 6, zf }, { xi, 6, zn } };
-		quad(&b_world[P3T_EDGE], Q, UV, 0x6A6A6A, 1.0f, 1.0f, 0);
+		quad(&b_world[edge], Q, UV, 0x6A6A6A, 1.0f, 1.0f, 0);
+		/* the balustrade along the edge */
+		if (have(P3T_BALUSTRADE)) {
+			float bx = side ? tw + slab * 0.55f : -tw - slab * 0.55f, bh = 46;
+			float L = bh * (float) g_tw[P3T_BALUSTRADE] / (float) g_th[P3T_BALUSTRADE];
+			const float B[4][3] = { { bx, 6, zn }, { bx, 6, zf }, { bx, 6 + bh, zf }, { bx, 6 + bh, zn } };
+			const float BU[4][2] = { { zn / L, 1 }, { zf / L, 1 }, { zf / L, 0 }, { zn / L, 0 } };
+			quad(&b_world[P3T_BALUSTRADE], B, BU, 0xFFFFFF, 1.0f, 1.0f, 0);
+		}
 	}
 }
 
 /* the castle at the end of the road: its bridge's end on the track */
 static void build_castle(const VIEW *v)
 {
-	int id = v->element == 0 ? P3T_SKYCASTLE : v->element == 3 ? P3T_CASTLE : -1;
+	int id = have(el(P3E_CASTLE)) ? el(P3E_CASTLE) :
+	         v->element == 0 ? P3T_SKYCASTLE : v->element == 3 ? P3T_CASTLE : -1;
 	if (id < 0 || g_tex[id] == g_tex[P3T_NONE] || g_tm[id][1] <= 0)
 		return;
 	float z = v->fogz * 0.72f;
@@ -662,11 +869,23 @@ static void build_box(const unsigned char *r)
 	unsigned long cf = P3_GET32(r + 28), cs = P3_GET32(r + 32);
 	int fl = P3_GET16(r + 36);
 	float lf = fl & P3B_GLOW ? 1.0f : 0.92f;
-	static const float UV[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
 	static const float UZ[4][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } };
 
 	if (tf >= P3T_N) tf = 0;
 	if (ts >= P3T_N) ts = 0;
+	float u0 = 0, u1 = 1;
+	if (tf == P3T_GATE && have(el(P3E_GATE)))
+		tf = el(P3E_GATE);
+	else if (tf >= P3T_WALL0 && tf <= P3T_WALL4 && have(P3T_WALLD)) {
+		u0 = (float) (tf - P3T_WALL0) / 5.0f;
+		u1 = u0 + 0.2f;
+		tf = P3T_WALLD;
+	}
+	if (tf == P3T_PORTAL && have(P3T_PORTAL2))
+		tf = P3T_PORTAL2;
+	if (ts == P3T_WALL0 && tf == P3T_WALLD)
+		ts = P3T_NONE;
+	const float UV[4][2] = { { u0, 1 }, { u1, 1 }, { u1, 0 }, { u0, 0 } };
 	if (fl & P3B_FACE_RIGHT) {
 		const float P[4][3] = { { x1, y0, z0 }, { x1, y0, z1 }, { x1, y1, z1 }, { x1, y1, z0 } };
 		quad(&b_world[tf], P, UV, cf, 1.0f, lf, 0);
@@ -705,7 +924,13 @@ static void build_sprite(const unsigned char *r)
 	                        { x - w / 2, y + h, z } };
 
 	if (tex >= P3T_N) tex = 0;
-	quad(fl & P3S_ADD ? &b_add[tex] : &b_world[tex], P, UV, tint, a, 1.0f, 0);
+	if (tex == P3T_ARROW && have(P3T_ARROW2))
+		tex = P3T_ARROW2;
+	if (!(fl & P3S_ADD)) {
+		spr_add(tex, 0, x, y, z, w, h, tint, a, 1.0f);
+		return;
+	}
+	quad(&b_add[tex], P, UV, tint, a, 1.0f, 0);
 }
 
 /* the HUD: rectangles in the order the game drew them, in runs of solid
@@ -716,7 +941,8 @@ static void build_rect2d(const unsigned char *r)
 {
 	float x = (float) s16(r), y = (float) s16(r + 2), w = (float) s16(r + 4), h = (float) s16(r + 6);
 	unsigned long c = P3_GET32(r + 8);
-	int half = P3_GET16(r + 12) < 250;
+	float a = (float) P3_GET16(r + 12) / 256.0f;
+	int half = a < 0.98f;
 	static const float UV[4][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } };
 	const float P[4][3] = { { x, y, 0 }, { x + w, y, 0 }, { x + w, y + h, 0 }, { x, y + h, 0 } };
 
@@ -726,7 +952,7 @@ static void build_rect2d(const unsigned char *r)
 		seg_at[n_seg] = b_2d.n;
 		seg_half[n_seg++] = half;
 	}
-	quad(&b_2d, P, UV, c, 1.0f, 1.0f, 0);
+	quad(&b_2d, P, UV, c, a > 1.0f ? 1.0f : a, 1.0f, 0);
 }
 
 /* all of a frame's world batches in one buffer, uploaded once */
@@ -809,7 +1035,7 @@ static void draw_2d_now(BATCH *b, int tex, float atest, const VIEW *v)
 static int g_prof;
 static double g_pt[8];
 static const char *g_pname[8] = { "list, batches (CPU)", "sky, horizon", "world", "figures",
-                                  "glows", "HUD", "", "" };
+                                  "glows", "HUD", "channel order", "" };
 static void mark(int k, double *t)
 {
 	if (!g_prof)
@@ -837,6 +1063,7 @@ static int render(const unsigned char *L, unsigned long len)
 	b_2d.n = 0;
 	n_seg = 0;
 	g_ninst = 0;
+	g_nspr = 0;
 
 	/* the camera and the scene come first; everything else is batched */
 	for (unsigned long at = 12; at + 4 <= len;) {
@@ -856,6 +1083,7 @@ static int render(const unsigned char *L, unsigned long len)
 			break;
 		case P3_SCENE:
 			v.element = P3_GET16(r);
+			g_el = v.element;
 			v.sky = P3_GET32(r + 4); v.haze = P3_GET32(r + 8); v.voidc = P3_GET32(r + 12);
 			v.t = s32(r + 16); v.dist = s32(r + 20); v.dist_l = s32(r + 24); v.dist_r = s32(r + 28);
 			v.tw = s16(r + 32); v.gw = s16(r + 34); v.seam = s16(r + 36); v.slab = s16(r + 38);
@@ -874,6 +1102,9 @@ static int render(const unsigned char *L, unsigned long len)
 			unsigned long tint = P3_GET32(r + 24);
 			float flash = (float) P3_GET16(r + 28) / 256.0f, sq = (float) P3_GET16(r + 30) / 256.0f;
 			float par = anim == P3A_FALL ? (float) s16(r + 32) / 72.0f : (float) s16(r + 32) / 256.0f;
+			g_el = v.element;
+			if (fig_sprite(model, anim, x, y, z, h, s16(r + 20) & 255, par, tint, flash, sq, v.t))
+				break;
 			inst_add(x, y, z, h / 2.35f, ph, face, (float) anim, par, tint, flash, sq,
 			         model == P3M_GIANT ? 1.35f : 1.0f);
 			break;
@@ -886,7 +1117,10 @@ static int render(const unsigned char *L, unsigned long len)
 			break;
 		case P3_TEXT3D: {
 			int n = P3_GET16(r + 24);
-			if (4 + 28 + n <= (int) rl)
+			g_el = v.element;
+			if (4 + 28 + n <= (int) rl &&
+			    !text_font((const char *) r + 28, n, (float) s32(r), (float) s32(r + 4),
+			               (float) s32(r + 8), (float) s32(r + 12)))
 				text3d((const char *) r + 28, n, (float) s32(r), (float) s32(r + 4),
 				       (float) s32(r + 8), (float) s32(r + 12), P3_GET32(r + 16), P3_GET32(r + 20));
 			break;
@@ -932,7 +1166,22 @@ static int render(const unsigned char *L, unsigned long len)
 		draw_2d_now(&sky, P3T_NONE, -1.0f, &v);
 		sky.n = 0;
 		int ht = P3T_HILLS_AIR + (v.element & 3);
-		if (g_tw[ht] > 8) {
+		if (have(el(P3E_HORIZON))) {
+			/* the element's panorama, standing on the horizon */
+			static const float HUV[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+			int t = el(P3E_HORIZON);
+			/* its painted part fills the sky down to the horizon, the foot
+			 * a little below it (the ground covers that) */
+			float ih = hz * 1.2f, iw = ih * (float) g_tw[t] / (float) g_th[t];
+			float top = hz + ih * 0.08f - ih, x0 = (W - iw) / 2;
+			const float P[4][3] = { { x0, top, 0 }, { x0 + iw, top, 0 }, { x0 + iw, top + ih, 0 },
+			                        { x0, top + ih, 0 } };
+			quad(&sky, P, HUV, 0xFFFFFF, 1, 1, 0);
+			glEnable(GL_BLEND);
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+			draw_2d_now(&sky, t, 0.01f, &v);
+			glDisable(GL_BLEND);
+		} else if (g_tw[ht] > 8) {
 			static const float HUV[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
 			float hh = H * 0.15f;
 			const float P[4][3] = { { 0, hz - hh, 0 }, { W, hz - hh, 0 }, { W, hz, 0 }, { 0, hz, 0 } };
@@ -966,6 +1215,34 @@ static int render(const unsigned char *L, unsigned long len)
 	}
 	mark(3, &pt);
 
+	/* the cut-out pictures, far to near, blended */
+	if (g_nspr) {
+		spr_build();
+		glUseProgram(p_w);
+		glUniformMatrix4fv(glGetUniformLocation(p_w, "M"), 1, 0, m);
+		glUniform1f(glGetUniformLocation(p_w, "camz"), v.camz);
+		glUniform1f(glGetUniformLocation(p_w, "fogz"), v.fogz);
+		glUniform1f(glGetUniformLocation(p_w, "premul"), 0.0f);
+		glUniform1f(glGetUniformLocation(p_w, "atest"), 0.02f);
+		float hz[4];
+		rgbf(v.haze, 1, hz);
+		glUniform3f(glGetUniformLocation(p_w, "haze"), hz[0], hz[1], hz[2]);
+		glUniform1i(glGetUniformLocation(p_w, "tex"), 0);
+		glBindVertexArray(vao_s);
+		glBindBuffer(GL_ARRAY_BUFFER, vbo_s);
+		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(WV) * (size_t) b_spr.n), b_spr.v, GL_STREAM_DRAW);
+		glEnable(GL_BLEND);
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glDepthMask(GL_FALSE);
+		for (int i = 0; i < n_run; i++) {
+			int end = i + 1 < n_run ? run_at[i + 1] : b_spr.n;
+			glBindTexture(GL_TEXTURE_2D, g_tex[run_tex[i]]);
+			glDrawArrays(GL_TRIANGLES, run_at[i], end - run_at[i]);
+		}
+		glDepthMask(GL_TRUE);
+		glDisable(GL_BLEND);
+	}
+
 	/* glows, added (premultiplied) */
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_ONE, GL_ONE);
@@ -975,34 +1252,37 @@ static int render(const unsigned char *L, unsigned long len)
 	glDepthMask(GL_TRUE);
 	mark(4, &pt);
 
-	/* the HUD over it all, run by run: solid, or half over what is there */
+	/* the HUD over it all */
 	glDisable(GL_DEPTH_TEST);
 	if (b_2d.n) {
+		glEnable(GL_BLEND);
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		glUseProgram(p_2);
 		glUniform2f(glGetUniformLocation(p_2, "scr"), (float) v.w, (float) v.h);
 		glUniform1i(glGetUniformLocation(p_2, "tex"), 0);
 		glUniform1f(glGetUniformLocation(p_2, "atest"), -1.0f);
 		glBindTexture(GL_TEXTURE_2D, g_tex[P3T_NONE]);
 		glBindVertexArray(vao_w);
-		glBlendColor(0, 0, 0, 0.5f);
-		glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
-		for (int i = 0; i < n_seg; i++) {
-			int end = i + 1 < n_seg ? seg_at[i + 1] : g_2d_end;
-			if (seg_half[i])
-				glEnable(GL_BLEND);
-			else
-				glDisable(GL_BLEND);
-			glDrawArrays(GL_TRIANGLES, seg_at[i], end - seg_at[i]);
-		}
+		glBindBuffer(GL_ARRAY_BUFFER, vbo_w);
+		glDrawArrays(GL_TRIANGLES, seg_at[0], g_2d_end - seg_at[0]);
 	}
 	glDisable(GL_BLEND);
 	mark(5, &pt);
+
+	/* fVDI's channel order, into what is read back */
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo_o);
+	glUseProgram(p_q);
+	glBindTexture(GL_TEXTURE_2D, tex_s);
+	glUniform1i(glGetUniformLocation(p_q, "tex"), 0);
+	glBindVertexArray(vao_q);
+	glDrawArrays(GL_TRIANGLES, 0, 6);
+	mark(6, &pt);
 	return 1;
 }
 
 static void read_back(void *dst)
 {
-	glBindFramebuffer(GL_FRAMEBUFFER, fbo_s);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo_o);
 	glPixelStorei(GL_PACK_ALIGNMENT, 4);
 	glReadPixels(0, 0, fb_w, fb_h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
 }
@@ -1096,7 +1376,7 @@ static int test(const char *list, const char *pak, const char *out, int reps)
 		}
 		printf("\n%dx%d, %s (average of %d):\n", fb_w, fb_h, vname[var], reps);
 		if (g_prof)
-			for (int k = 0; k < 6; k++)
+			for (int k = 0; k < 7; k++)
 				printf("  %-22s %7.2f ms\n", g_pname[k], g_pt[k] / reps);
 		printf("  %-22s %7.2f ms\n", "draw, all", td / reps);
 		printf("  %-22s %7.2f ms\n", "read back", tr / reps);

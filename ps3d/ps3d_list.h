@@ -81,7 +81,25 @@ enum ps3d_tex
 	P3T_ARROW,
 	P3T_HILLS_AIR, P3T_HILLS_WATER, P3T_HILLS_EARTH, P3T_HILLS_FIRE,
 	P3T_SOLDIER, P3T_KNIGHT,
-	P3T_N
+	/* the painted set (art/3d/): sheets are one texture, their frames side
+	 * by side in equal cells, standing on the cells' bottom edge */
+	P3T_SQ_WALK, P3T_SQ_SHOOT,      /* the squad from behind: 8, 4 frames */
+	P3T_ARROW2, P3T_PORTAL2,
+	P3T_WALLD,                      /* the wall, 5 frames: whole to rubble */
+	P3T_BALUSTRADE, P3T_ROAD2, P3T_BELT2, P3T_KERB2,
+	P3T_FONT,                       /* the gates' numbers: 0-9 + - x / */
+	P3T_EL,                         /* each element's own (P3E_*) from here */
+	P3T_N = P3T_EL + 4 * 10
+};
+
+/* an element's own pictures: P3T_EL + element * P3E_N + one of these */
+enum ps3d_el_tex
+{
+	P3E_GROUND = 0, P3E_HORIZON, P3E_CASTLE, P3E_GATE,
+	P3E_ENEMY,                      /* 8 frames walking at us */
+	P3E_GWALK, P3E_GSTOMP, P3E_GFALL,       /* the giant, 4 frames each */
+	P3E_OBST1, P3E_OBST2,
+	P3E_N
 };
 
 /* models */
