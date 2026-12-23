@@ -974,8 +974,22 @@ static void build_box(const VIEW *v, const unsigned char *r)
 		u1 = u0 + 0.2f;
 		tf = P3T_WALLD;
 	}
-	if (tf == P3T_PORTAL && have(P3T_PORTAL2))
-		tf = P3T_PORTAL2;
+	if (tf == P3T_PORTAL && have(P3T_PORTAL2) && (fl & P3B_FACE_RIGHT)) {
+		/* the painted portal is a three-quarter view (its arch's thickness
+		 * on the right). Laid on a plane along the edge it is foreshortened
+		 * twice and reads as a sliver; stood up facing us and mirrored, its
+		 * opening turns towards the track - the way an arch standing along
+		 * the left edge is seen from the camera - with its near end's
+		 * thickness on the left */
+		float h = (y1 - y0) * 1.1f, w = spr_w(P3T_PORTAL2, h);
+		spr_add(P3T_PORTAL2, 0, (x0 + x1) / 2 - 0.05f * w, y0, (z0 + z1) / 2, w, h,
+		        0xFFFFFF, 1.0f, 1.0f);
+		SPR *sp = &g_spr[g_nspr - 1];
+		float u = sp->u0;
+		sp->u0 = sp->u1;
+		sp->u1 = u;
+		return;
+	}
 	if (ts == P3T_WALL0 && tf == P3T_WALLD)
 		ts = P3T_NONE;
 	const float UV[4][2] = { { u0, 1 }, { u1, 1 }, { u1, 0 }, { u0, 0 } };
