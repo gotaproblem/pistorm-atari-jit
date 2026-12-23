@@ -5103,6 +5103,31 @@ extern "C" void pistorm_exit_state_dump(void)
 	fprintf(stderr, "\n");
 	pistorm_dump_stack_longs("ssp", regs.s ? m68k_areg(regs, 7) : regs.isp);
 	fprintf(stderr, "[EXIT]   cacr=%08X vbr=%08X\n", (unsigned)regs.cacr, (unsigned)regs.vbr);
+	/* a program hung in user mode: its stack (return addresses) and the
+	 * code round the PC, to find the routine in the program's own file */
+	{
+		extern uint32_t tt_ram_size;
+		const uae_u32 top = 0x01000000u + tt_ram_size;
+		uae_u32 u = regs.s ? regs.usp : m68k_areg(regs, 7), pc = m68k_getpc();
+		if (natmem_offset && u >= 0x400u && u + 256u * 4u < top && !(u & 1u) &&
+		    !(u >= 0x00E00000u && u < 0x01000000u)) {
+			fprintf(stderr, "[EXIT]   usp stack %08X:", u);
+			for (int i = 0; i < 256; i++) {
+				const uae_u8 *q = natmem_offset + u + i * 4;
+				fprintf(stderr, "%s%02X%02X%02X%02X", (i & 7) ? " " : "\n[EXIT]   ",
+					q[0], q[1], q[2], q[3]);
+			}
+			fprintf(stderr, "\n");
+		}
+		if (natmem_offset && pc >= 0x400u + 128u && pc + 128u < top &&
+		    !(pc >= 0x00E00000u && pc < 0x01000000u)) {
+			fprintf(stderr, "[EXIT]   code %08X:", pc - 128u);
+			for (int i = 0; i < 256; i++)
+				fprintf(stderr, "%s%02X", (i & 31) ? "" : "\n[EXIT]   ",
+					natmem_offset[pc - 128u + i]);
+			fprintf(stderr, "\n");
+		}
+	}
 	/* PISTORM_EXIT_RAMDUMP=<file>: ST-RAM ($000000-$3FFFFF) as the guest
 	 * left it, to disassemble a hang the PC alone cannot explain */
 	{
