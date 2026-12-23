@@ -248,17 +248,24 @@ static const char *VS_W =
  * copies, on; screen pixels) */
 #define FOG_FN \
 	"uniform vec3 haze; uniform float fogz;\n" \
-	"uniform sampler2D pano; uniform highp vec4 pr;\n" \
+	"uniform sampler2D pano; uniform highp vec4 pr, pr2;\n" \
 	"vec3 haze_at() {\n" \
-	"  if (pr.w < 0.5) return haze;\n" \
 	"  highp float u = (gl_FragCoord.x - pr.x) / pr.y;\n" \
 	"  if (pr.z > 0.5) { highp float k = floor(u); u -= k; if (mod(k, 2.0) > 0.5) u = 1.0 - u; }\n" \
-	"  return textureLod(pano, vec2(clamp(u, 0.0, 1.0), 0.985), 4.0).rgb; }\n" \
+	"  highp float y = gl_FragCoord.y, v = clamp((y - pr2.x) / pr2.y, 0.0, 0.995);\n" \
+	"  return textureLod(pano, vec2(clamp(u, 0.0, 1.0), v), clamp(1.0 + (y - pr2.z) / 2.5, 0.0, 5.0)).rgb; }\n" \
 	"vec3 fog(vec3 c, float d, float m) {\n" \
 	"  if (m > 1.5) return c;\n" \
 	"  float f = d * 16.0 / (15.0 * fogz); f = clamp(f * f, 0.0, m > 0.5 ? 0.43 : 1.0);\n" \
+	"  if (pr.w > 0.5) {\n" \
+	"    /* under a panorama with its own sky: the far ground melts into\n" \
+	"     * the painting over the rows just under its foot (and is the\n" \
+	"     * painting itself above that), not into a flat haze */\n" \
+	"    float r = clamp(1.0 - (gl_FragCoord.y - pr2.z) / 20.0, 0.0, 1.0);\n" \
+	"    f = max(min(f, 0.55), r * r * (3.0 - 2.0 * r));\n" \
+	"    return f < 0.004 ? c : mix(c, haze_at(), f); }\n" \
 	"  if (f < 0.004) return c;\n" \
-	"  return mix(c, haze_at(), f); }\n"
+	"  return mix(c, haze, f); }\n"
 
 static const char *FS_W =
 	"#version 300 es\n"
@@ -335,8 +342,9 @@ static const char *VS_2 =
 static const char *FS_2 =
 	"#version 300 es\n"
 	"precision mediump float;\n"
-	"in vec2 v_uv; in vec4 v_c; uniform sampler2D tex; uniform float atest; out vec4 o;\n"
-	"void main() { vec4 c = texture(tex, v_uv) * v_c; if (c.a < atest) discard;\n"
+	"in vec2 v_uv; in vec4 v_c; uniform sampler2D tex; uniform float atest, lodf; out vec4 o;\n"
+	"void main() { vec4 c = (lodf < 0.0 ? texture(tex, v_uv) : textureLod(tex, v_uv, lodf)) * v_c;\n"
+	"  if (c.a < atest) discard;\n"
 	"  o = c; }\n";
 
 /* the last pass: channels to fVDI's 00 RR GG BB */
@@ -352,12 +360,13 @@ static const char *FS_Q =
 static GLuint p_w, p_f, p_2, p_q;
 
 /* this frame's panorama, for the haze (FOG_FN's pr) */
-static float g_pr[4];
+static float g_pr[4], g_pr2[4];
 static int g_pano_tex;
 
 static void fog_uniforms(GLuint prog)
 {
 	glUniform4f(glGetUniformLocation(prog, "pr"), g_pr[0], g_pr[1], g_pr[2], g_pr[3]);
+	glUniform4f(glGetUniformLocation(prog, "pr2"), g_pr2[0], g_pr2[1], g_pr2[2], g_pr2[3]);
 	glUniform1i(glGetUniformLocation(prog, "pano"), 1);
 	glActiveTexture(GL_TEXTURE1);
 	glBindTexture(GL_TEXTURE_2D, g_tex[g_pano_tex]);
@@ -891,7 +900,9 @@ static void build_ground(const VIEW *v)
 
 	/* the element, below the track: the track stands over it */
 	sz = fmodf(sz, rep * 64);
-	ground(tex, -150, -60000, 60000, zn, zf, rep, rep, fmodf(drift, rep), sz,
+	/* it runs out nearly to the horizon (the far plane is set for it in
+	 * render()), so the panorama's foot meets it with no band between */
+	ground(tex, -150, -200000, 200000, zn, v->camz + 70000.0f, rep, rep, fmodf(drift, rep), sz,
 	       0xFFFFFF, v->element == 2 ? 1.0f : 0.0f);
 	/* the middle path: cobbles, still (the swarm walks over it) */
 	ground(road, 0, -mid, mid, zn, zf, road == P3T_ROAD2 ? 260 : 200, road == P3T_ROAD2 ? 260 : 200, 0, 0, 0xFFFFFF, 0);
@@ -1134,6 +1145,7 @@ static void draw_batches(int additive, const float *m, const VIEW *v)
 }
 
 /* a small 2D batch of its own (the sky), uploaded and drawn now */
+static float g_2lod = -1;          /* draw_2d_now's mip level; -1 the usual */
 static void draw_2d_now(BATCH *b, int tex, float atest, const VIEW *v)
 {
 	if (!b->n)
@@ -1142,6 +1154,7 @@ static void draw_2d_now(BATCH *b, int tex, float atest, const VIEW *v)
 	glUniform2f(glGetUniformLocation(p_2, "scr"), (float) v->w, (float) v->h);
 	glUniform1i(glGetUniformLocation(p_2, "tex"), 0);
 	glUniform1f(glGetUniformLocation(p_2, "atest"), atest);
+	glUniform1f(glGetUniformLocation(p_2, "lodf"), g_2lod);
 	glBindTexture(GL_TEXTURE_2D, g_tex[tex]);
 	glBindVertexArray(vao_w);
 	glBindBuffer(GL_ARRAY_BUFFER, vbo_w);
@@ -1198,6 +1211,8 @@ static int render(const unsigned char *L, unsigned long len)
 			v.cx = (float) s16(r + 16); v.hor = (float) s16(r + 18);
 			v.w = s16(r + 20); v.h = s16(r + 22);
 			v.znear = (float) s32(r + 24); v.zfar = (float) s32(r + 28);
+			if (v.zfar < 80000)       /* the element's plane runs out to 70000 */
+				v.zfar = 80000;
 			v.have_cam = 1;
 			break;
 		case P3_SCENE:
@@ -1311,6 +1326,7 @@ static int render(const unsigned char *L, unsigned long len)
 			quad(&sky, P, HUV, 0xFFFFFF, 1, 1, 0);
 			if (g_tm[t][3] == 1) {
 				g_pr[0] = x0; g_pr[1] = iw; g_pr[2] = 1; g_pr[3] = 1;
+				g_pr2[0] = top; g_pr2[1] = ih; g_pr2[2] = top + ih;
 				g_pano_tex = t;
 			}
 			/* with its own sky: mirrored copies either side, out to the
