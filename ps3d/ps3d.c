@@ -710,6 +710,7 @@ typedef struct {
 	float u0, u1, x, y, z, w, h;
 	unsigned long tint;
 	float a, bright;
+	int flat;                 /* lying on the ground: w across, h deep */
 } SPR;
 
 static SPR *g_spr;
@@ -739,6 +740,7 @@ static void spr_add(int tex, int frame, float x, float y, float z, float w, floa
 	s->tint = tint;
 	s->a = a;
 	s->bright = bright;
+	s->flat = 0;
 }
 
 /* a sheet frame's width for its height */
@@ -763,12 +765,14 @@ static void spr_build(void)
 		SPR *s = &g_spr[i];
 		const float P[4][3] = { { s->x - s->w / 2, s->y, s->z }, { s->x + s->w / 2, s->y, s->z },
 		                        { s->x + s->w / 2, s->y + s->h, s->z }, { s->x - s->w / 2, s->y + s->h, s->z } };
+		const float F[4][3] = { { s->x - s->w / 2, s->y, s->z - s->h / 2 }, { s->x + s->w / 2, s->y, s->z - s->h / 2 },
+		                        { s->x + s->w / 2, s->y, s->z + s->h / 2 }, { s->x - s->w / 2, s->y, s->z + s->h / 2 } };
 		const float UV[4][2] = { { s->u0, 1 }, { s->u1, 1 }, { s->u1, 0 }, { s->u0, 0 } };
 		if ((!n_run || run_tex[n_run - 1] != s->tex) && n_run < 4096) {
 			run_tex[n_run] = s->tex;
 			run_at[n_run++] = b_spr.n;
 		}
-		quad(&b_spr, P, UV, s->tint, s->a, s->bright, 0);
+		quad(&b_spr, s->flat ? F : P, UV, s->tint, s->a, s->bright, 0);
 	}
 }
 
@@ -1053,6 +1057,8 @@ static void build_box(const VIEW *v, const unsigned char *r)
 	}
 }
 
+static long g_t;                  /* the game's step, for the obstacles' motion */
+
 static void build_sprite(const unsigned char *r)
 {
 	int tex = P3_GET16(r), fl = P3_GET16(r + 2);
@@ -1067,6 +1073,26 @@ static void build_sprite(const unsigned char *r)
 	if (tex >= P3T_N) tex = 0;
 	if (tex == P3T_ARROW && have(P3T_ARROW2))
 		tex = P3T_ARROW2;
+	if (tex >= P3T_EL && ((tex - P3T_EL) % P3E_N == P3E_OBST1 || (tex - P3T_EL) % P3E_N == P3E_OBST2)) {
+		/* an obstacle: as wide as the game says, as tall as its picture
+		 * (or the game's height without one); a soft shadow under it, and
+		 * the hazards' own motion - the tornado and the whirlpool churn,
+		 * the brazier flickers, the pillar stands */
+		int part = (tex - P3T_EL) % P3E_N, el = (tex - P3T_EL) / P3E_N;
+		float t = (float) g_t, wob = 1, br = 1;
+		if (have(tex))
+			h = w * (float) g_th[tex] / (float) g_tw[tex];
+		else
+			tex = P3T_NONE;
+		if (part == P3E_OBST2 && (el == 0 || el == 1))
+			wob = 1.0f + 0.07f * sinf(t * 0.31f + x * 0.01f);
+		if (part == P3E_OBST2 && el == 3)
+			br = 1.0f + 0.12f * sinf(t * 0.9f + x) + 0.08f * sinf(t * 2.3f);
+		spr_add(P3T_NONE, 0, x, 0.5f, z + 1, w * 1.1f, w * 0.45f, 0x000000, 0.5f, 1.0f);
+		g_spr[g_nspr - 1].flat = 1;
+		spr_add(tex, 0, x, y, z, w * wob, h * (2.0f - wob), tint, a, br);
+		return;
+	}
 	if (!(fl & P3S_ADD)) {
 		spr_add(tex, 0, x, y, z, w, h, tint, a, 1.0f);
 		return;
@@ -1266,6 +1292,7 @@ static int render(const unsigned char *L, unsigned long len)
 			v.rail = s16(r + 40); v.endz = s16(r + 42);
 			v.fogz = (float) s32(r + 44);
 			v.have_scene = 1;
+			g_t = v.t;
 			break;
 		case P3_BOX:
 			build_box(&v, r);
