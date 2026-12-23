@@ -1132,6 +1132,13 @@ static int render(const unsigned char *L, unsigned long len)
 	}
 	if (!v.have_cam || !v.have_scene || v.w < 16 || v.h < 16 || v.w > PS3D_MAX_W || v.h > PS3D_MAX_H)
 		return 0;
+	/* a panorama with its own sky sets the haze: its foot's colour, so the
+	 * far ground fades into the painting */
+	g_el = v.element;
+	if (have(el(P3E_HORIZON)) && g_tm[el(P3E_HORIZON)][3] == 1)
+		v.haze = (unsigned long) (g_tm[el(P3E_HORIZON)][0] & 255) << 16 |
+		         (unsigned long) (g_tm[el(P3E_HORIZON)][1] & 255) << 8 |
+		         (unsigned long) (g_tm[el(P3E_HORIZON)][2] & 255);
 	build_ground(&v);
 	build_castle(&v);
 
