@@ -133,6 +133,7 @@ static GLuint program(const char *vs, const char *fs)
 
 /* ------------------------------------------------------------- pack ---- */
 static GLuint g_tex[P3T_N];
+static GLuint g_dot;              /* a soft round spot: the sparks and bits */
 static int g_tw[P3T_N], g_th[P3T_N], g_talpha[P3T_N];
 static short g_tm[P3T_N][4];             /* the castles' bridge metrics */
 static float g_aniso;
@@ -202,6 +203,25 @@ static void pak_load(const char *path)
 	for (int i = 0; i < P3T_N; i++)
 		if (!g_tex[i])
 			g_tex[i] = g_tex[P3T_NONE];
+	/* the sparks and bits: a soft round spot, not a square */
+	if (!g_dot) {
+		static unsigned char dot[32 * 32 * 4];
+		for (int y = 0; y < 32; y++)
+			for (int x = 0; x < 32; x++) {
+				float dx = ((float) x + 0.5f - 16) / 16, dy = ((float) y + 0.5f - 16) / 16;
+				float r = sqrtf(dx * dx + dy * dy), a = r >= 1 ? 0 : (1 - r) * (1 - r) * 1.6f;
+				unsigned char *q = dot + 4 * (y * 32 + x);
+				q[0] = q[1] = q[2] = 255;
+				q[3] = (unsigned char) (a > 1 ? 255 : a * 255);
+			}
+		glGenTextures(1, &g_dot);
+		glBindTexture(GL_TEXTURE_2D, g_dot);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, dot);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
 }
 
 /* ---------------------------------------------------------- shaders ---- */
@@ -222,12 +242,23 @@ static const char *VS_W =
 	"void main() { gl_Position = M * vec4(p, 1.0); v_uv = uv;\n"
 	"  v_c = vec4(c.rgb * aux.x, c.a); v_d = p.z - camz; v_fm = aux.y; }\n";
 
+/* the haze: a colour, or - under a panorama with its own sky - the
+ * panorama's foot straight above, blurred, so the far ground fades into
+ * the painting column by column (pr: its left edge, width, mirrored
+ * copies, on; screen pixels) */
 #define FOG_FN \
 	"uniform vec3 haze; uniform float fogz;\n" \
+	"uniform sampler2D pano; uniform highp vec4 pr;\n" \
+	"vec3 haze_at() {\n" \
+	"  if (pr.w < 0.5) return haze;\n" \
+	"  highp float u = (gl_FragCoord.x - pr.x) / pr.y;\n" \
+	"  if (pr.z > 0.5) { highp float k = floor(u); u -= k; if (mod(k, 2.0) > 0.5) u = 1.0 - u; }\n" \
+	"  return textureLod(pano, vec2(clamp(u, 0.0, 1.0), 0.985), 4.0).rgb; }\n" \
 	"vec3 fog(vec3 c, float d, float m) {\n" \
 	"  if (m > 1.5) return c;\n" \
 	"  float f = d * 16.0 / (15.0 * fogz); f = clamp(f * f, 0.0, m > 0.5 ? 0.43 : 1.0);\n" \
-	"  return mix(c, haze, f); }\n"
+	"  if (f < 0.004) return c;\n" \
+	"  return mix(c, haze_at(), f); }\n"
 
 static const char *FS_W =
 	"#version 300 es\n"
@@ -319,6 +350,19 @@ static const char *FS_Q =
 	"void main() { vec3 c = texture(tex, v).rgb; o = vec4(0.0, c.r, c.g, c.b); }\n";
 
 static GLuint p_w, p_f, p_2, p_q;
+
+/* this frame's panorama, for the haze (FOG_FN's pr) */
+static float g_pr[4];
+static int g_pano_tex;
+
+static void fog_uniforms(GLuint prog)
+{
+	glUniform4f(glGetUniformLocation(prog, "pr"), g_pr[0], g_pr[1], g_pr[2], g_pr[3]);
+	glUniform1i(glGetUniformLocation(prog, "pano"), 1);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, g_tex[g_pano_tex]);
+	glActiveTexture(GL_TEXTURE0);
+}
 
 /* ---------------------------------------------------------- batches ---- */
 typedef struct { float p[3], uv[2], c[4], aux[2]; } WV;
@@ -762,12 +806,58 @@ static int fig_sprite(int model, int anim, float x, float y, float z, float h, i
 	return 1;
 }
 
+/* the boxes standing in the world this frame (their faces, as screen
+ * rectangles), so a number half hidden behind a nearer gate can be left
+ * out rather than show as a stray piece */
+typedef struct { float x0, y0, x1, y1, z; } SRECT;
+static SRECT g_occ[1024];
+static int g_nocc;
+static const unsigned char *g_txt[1024];
+static int g_ntxt;
+
+static int to_screen(const VIEW *v, float x0, float y0, float x1, float y1, float z, SRECT *o)
+{
+	float d = z - v->camz;
+	if (d < v->znear)
+		return 0;
+	o->x0 = v->cx + v->f * (x0 - v->camx) / d;
+	o->x1 = v->cx + v->f * (x1 - v->camx) / d;
+	o->y0 = v->hor - v->f * (y1 - v->camy) / d;
+	o->y1 = v->hor - v->f * (y0 - v->camy) / d;
+	o->z = z;
+	return 1;
+}
+
+/* how much of a number shows: 1 clear, 0 mostly behind something nearer */
+static float text_shows(const SRECT *t)
+{
+	float area = (t->x1 - t->x0) * (t->y1 - t->y0), cov = 0;
+	if (area <= 0)
+		return 1;
+	for (int i = 0; i < g_nocc; i++) {
+		const SRECT *o = &g_occ[i];
+		if (o->z >= t->z - 1)
+			continue;
+		float w = fminf(t->x1, o->x1) - fmaxf(t->x0, o->x0), h = fminf(t->y1, o->y1) - fmaxf(t->y0, o->y0);
+		if (w > 0 && h > 0)
+			cov += w * h / area;
+	}
+	cov = 1.0f - (cov - 0.04f) * 5.0f;
+	return cov < 0 ? 0 : cov > 1 ? 1 : cov;
+}
+
 /* the gates' numbers in the painted font, centred on x, foot at y */
-static int text_font(const char *s, int n, float x, float y, float z, float h)
+static int text_font(const VIEW *v, const char *s, int n, float x, float y, float z, float h)
 {
 	if (!have(P3T_FONT))
 		return 0;
 	float cell = h * 1.3f, adv = cell * 0.62f, w = adv * (float) n;
+	SRECT r;
+	float a = 1;
+	if (to_screen(v, x - w / 2, y - (cell - h) / 2, x + w / 2, y - (cell - h) / 2 + cell, z - 3, &r))
+		a = text_shows(&r);
+	if (a <= 0.01f)
+		return 1;
 	for (int i = 0; i < n; i++) {
 		char c = s[i];
 		int f = c >= '0' && c <= '9' ? c - '0' : c == '+' ? 10 : c == '-' ? 11 :
@@ -775,7 +865,7 @@ static int text_font(const char *s, int n, float x, float y, float z, float h)
 		if (f < 0)
 			continue;
 		spr_add(P3T_FONT, f, x - w / 2 + adv * ((float) i + 0.5f), y - (cell - h) / 2, z - 3,
-		        cell, cell, 0xFFFFFF, 1.0f, 1.0f);
+		        cell, cell, 0xFFFFFF, a, 1.0f);
 	}
 	return 1;
 }
@@ -861,7 +951,7 @@ static void build_castle(const VIEW *v)
 }
 
 /* a box: front face (towards the camera, or +x) textured, the rest plain */
-static void build_box(const unsigned char *r)
+static void build_box(const VIEW *v, const unsigned char *r)
 {
 	float x0 = (float) s32(r), y0 = (float) s32(r + 4), z0 = (float) s32(r + 8);
 	float x1 = (float) s32(r + 12), y1 = (float) s32(r + 16), z1 = (float) s32(r + 20);
@@ -873,6 +963,9 @@ static void build_box(const unsigned char *r)
 
 	if (tf >= P3T_N) tf = 0;
 	if (ts >= P3T_N) ts = 0;
+	if (!(fl & P3B_FACE_RIGHT) && g_nocc < 1024 && v->have_cam &&
+	    to_screen(v, x0, y0, x1, y1, z0, &g_occ[g_nocc]))
+		g_nocc++;
 	float u0 = 0, u1 = 1;
 	if (tf == P3T_GATE && have(el(P3E_GATE)))
 		tf = el(P3E_GATE);
@@ -881,8 +974,14 @@ static void build_box(const unsigned char *r)
 		u1 = u0 + 0.2f;
 		tf = P3T_WALLD;
 	}
-	if (tf == P3T_PORTAL && have(P3T_PORTAL2))
-		tf = P3T_PORTAL2;
+	if (tf == P3T_PORTAL && have(P3T_PORTAL2)) {
+		/* the painted portal is drawn three-quarters on, opening towards
+		 * the track: it stands facing us, where the box stands */
+		float h = (y1 - y0) * 1.15f;
+		spr_add(P3T_PORTAL2, 0, (x0 + x1) / 2, y0, (z0 + z1) / 2, spr_w(P3T_PORTAL2, h), h,
+		        0xFFFFFF, 1.0f, 1.0f);
+		return;
+	}
 	if (ts == P3T_WALL0 && tf == P3T_WALLD)
 		ts = P3T_NONE;
 	const float UV[4][2] = { { u0, 1 }, { u1, 1 }, { u1, 0 }, { u0, 0 } };
@@ -895,15 +994,21 @@ static void build_box(const unsigned char *r)
 		const float P[4][3] = { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y1, z0 }, { x0, y1, z0 } };
 		quad(&b_world[tf], P, UV, cf, 1.0f, lf, 0);
 		/* the sides: the one the camera can see, by where it stands */
-		const float L[4][3] = { { x0, y0, z0 }, { x0, y0, z1 }, { x0, y1, z1 }, { x0, y1, z0 } };
-		const float R[4][3] = { { x1, y0, z0 }, { x1, y0, z1 }, { x1, y1, z1 }, { x1, y1, z0 } };
-		quad(&b_world[ts], L, UZ, cs, 1.0f, 0.62f, 0);
-		quad(&b_world[ts], R, UZ, cs, 1.0f, 0.75f, 0);
 		if (g_talpha[tf] && tf) {
-			/* a cut-out face (a gate's frame, a wall's stones): the same
-			 * picture again at the back, so it has depth */
-			const float B[4][3] = { { x0, y0, z1 }, { x1, y0, z1 }, { x1, y1, z1 }, { x0, y1, z1 } };
-			quad(&b_world[tf], B, UV, cs, 1.0f, 0.7f, 0);
+			/* a cut-out face (a gate's frame, a wall's stones): no plain
+			 * sides (they stand up past the picture's outline as posts);
+			 * the same picture again in slices to the back, darker, so it
+			 * has depth */
+			for (int k = 1; k <= 4; k++) {
+				float z = z0 + (z1 - z0) * (float) k / 4.0f;
+				const float B[4][3] = { { x0, y0, z }, { x1, y0, z }, { x1, y1, z }, { x0, y1, z } };
+				quad(&b_world[tf], B, UV, cf, 1.0f, lf * (0.86f - 0.04f * (float) k), 0);
+			}
+		} else {
+			const float L[4][3] = { { x0, y0, z0 }, { x0, y0, z1 }, { x0, y1, z1 }, { x0, y1, z0 } };
+			const float R[4][3] = { { x1, y0, z0 }, { x1, y0, z1 }, { x1, y1, z1 }, { x1, y1, z0 } };
+			quad(&b_world[ts], L, UZ, cs, 1.0f, 0.62f, 0);
+			quad(&b_world[ts], R, UZ, cs, 1.0f, 0.75f, 0);
 		}
 	}
 	if (!(fl & P3B_NOTOP) && !(g_talpha[tf] && tf)) {
@@ -1005,12 +1110,13 @@ static void draw_batches(int additive, const float *m, const VIEW *v)
 	rgbf(v->haze, 1, hz);
 	glUniform3f(glGetUniformLocation(p_w, "haze"), hz[0], hz[1], hz[2]);
 	glUniform1i(glGetUniformLocation(p_w, "tex"), 0);
+	fog_uniforms(p_w);
 	glBindVertexArray(vao_w);
 	for (int t = 0; t < P3T_N; t++) {
 		if (!b[t].n)
 			continue;
 		glUniform1f(glGetUniformLocation(p_w, "atest"), additive ? -1.0f : g_talpha[t] ? 0.5f : -1.0f);
-		glBindTexture(GL_TEXTURE_2D, g_tex[t]);
+		glBindTexture(GL_TEXTURE_2D, additive && t == P3T_NONE ? g_dot : g_tex[t]);
 		glDrawArrays(GL_TRIANGLES, g_first[additive][t], b[t].n);
 	}
 }
@@ -1064,6 +1170,7 @@ static int render(const unsigned char *L, unsigned long len)
 	n_seg = 0;
 	g_ninst = 0;
 	g_nspr = 0;
+	g_nocc = g_ntxt = 0;
 
 	/* the camera and the scene come first; everything else is batched */
 	for (unsigned long at = 12; at + 4 <= len;) {
@@ -1092,7 +1199,7 @@ static int render(const unsigned char *L, unsigned long len)
 			v.have_scene = 1;
 			break;
 		case P3_BOX:
-			build_box(r);
+			build_box(&v, r);
 			break;
 		case P3_FIG: {
 			int model = P3_GET16(r), anim = P3_GET16(r + 2);
@@ -1115,16 +1222,11 @@ static int render(const unsigned char *L, unsigned long len)
 		case P3_RECT2D:
 			build_rect2d(r);
 			break;
-		case P3_TEXT3D: {
-			int n = P3_GET16(r + 24);
-			g_el = v.element;
-			if (4 + 28 + n <= (int) rl &&
-			    !text_font((const char *) r + 28, n, (float) s32(r), (float) s32(r + 4),
-			               (float) s32(r + 8), (float) s32(r + 12)))
-				text3d((const char *) r + 28, n, (float) s32(r), (float) s32(r + 4),
-				       (float) s32(r + 8), (float) s32(r + 12), P3_GET32(r + 16), P3_GET32(r + 20));
+		case P3_TEXT3D:
+			/* after all the boxes: see text_shows() */
+			if (4 + 28 + (int) P3_GET16(r + 24) <= (int) rl && g_ntxt < 1024)
+				g_txt[g_ntxt++] = r;
 			break;
-		}
 		default:
 			break;                  /* a newer kind: skipped */
 		}
@@ -1132,6 +1234,15 @@ static int render(const unsigned char *L, unsigned long len)
 	}
 	if (!v.have_cam || !v.have_scene || v.w < 16 || v.h < 16 || v.w > PS3D_MAX_W || v.h > PS3D_MAX_H)
 		return 0;
+	g_el = v.element;
+	for (int i = 0; i < g_ntxt; i++) {
+		const unsigned char *r = g_txt[i];
+		int n = P3_GET16(r + 24);
+		if (!text_font(&v, (const char *) r + 28, n, (float) s32(r), (float) s32(r + 4),
+		               (float) s32(r + 8), (float) s32(r + 12)))
+			text3d((const char *) r + 28, n, (float) s32(r), (float) s32(r + 4),
+			       (float) s32(r + 8), (float) s32(r + 12), P3_GET32(r + 16), P3_GET32(r + 20));
+	}
 	/* a panorama with its own sky sets the haze: its foot's colour, so the
 	 * far ground fades into the painting */
 	g_el = v.element;
@@ -1164,6 +1275,8 @@ static int render(const unsigned char *L, unsigned long len)
 		float c[4];
 
 		sky.n = 0;
+		g_pr[0] = g_pr[1] = g_pr[2] = g_pr[3] = 0;
+		g_pano_tex = P3T_NONE;
 		quad(&sky, A, UV, v.sky, 1, 1, 0);
 		rgbf(v.haze, 1, c);
 		for (int i = 0; i < 6; i++)     /* the bottom of the gradient: haze */
@@ -1184,6 +1297,10 @@ static int render(const unsigned char *L, unsigned long len)
 			const float P[4][3] = { { x0, top, 0 }, { x0 + iw, top, 0 }, { x0 + iw, top + ih, 0 },
 			                        { x0, top + ih, 0 } };
 			quad(&sky, P, HUV, 0xFFFFFF, 1, 1, 0);
+			if (g_tm[t][3] == 1) {
+				g_pr[0] = x0; g_pr[1] = iw; g_pr[2] = 1; g_pr[3] = 1;
+				g_pano_tex = t;
+			}
 			/* with its own sky: mirrored copies either side, out to the
 			 * screen's edges, so the sky runs on with no join */
 			for (int k = 1; g_tm[t][3] == 1 && (x0 - (float) (k - 1) * iw > 0 ||
@@ -1227,6 +1344,7 @@ static int render(const unsigned char *L, unsigned long len)
 		float hz[4];
 		rgbf(v.haze, 1, hz);
 		glUniform3f(glGetUniformLocation(p_f, "haze"), hz[0], hz[1], hz[2]);
+		fog_uniforms(p_f);
 		glBindVertexArray(vao_fig);
 		glBindBuffer(GL_ARRAY_BUFFER, vbo_inst);
 		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(float) * 16 * (size_t) g_ninst), g_inst,
@@ -1248,6 +1366,7 @@ static int render(const unsigned char *L, unsigned long len)
 		rgbf(v.haze, 1, hz);
 		glUniform3f(glGetUniformLocation(p_w, "haze"), hz[0], hz[1], hz[2]);
 		glUniform1i(glGetUniformLocation(p_w, "tex"), 0);
+		fog_uniforms(p_w);
 		glBindVertexArray(vao_s);
 		glBindBuffer(GL_ARRAY_BUFFER, vbo_s);
 		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(WV) * (size_t) b_spr.n), b_spr.v, GL_STREAM_DRAW);
@@ -1256,7 +1375,7 @@ static int render(const unsigned char *L, unsigned long len)
 		glDepthMask(GL_FALSE);
 		for (int i = 0; i < n_run; i++) {
 			int end = i + 1 < n_run ? run_at[i + 1] : b_spr.n;
-			glBindTexture(GL_TEXTURE_2D, g_tex[run_tex[i]]);
+			glBindTexture(GL_TEXTURE_2D, run_tex[i] == P3T_NONE ? g_dot : g_tex[run_tex[i]]);
 			glDrawArrays(GL_TRIANGLES, run_at[i], end - run_at[i]);
 		}
 		glDepthMask(GL_TRUE);
