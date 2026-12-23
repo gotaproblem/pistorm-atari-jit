@@ -782,16 +782,20 @@ static int fig_sprite(int model, int anim, float x, float y, float z, float h, i
 	float k = 1.0f;
 
 	(void) tint;
+	(void) t;
 	if (model == P3M_SOLDIER) {
 		if (anim != P3A_STAND && have(P3T_SQ_WALK)) {
 			tex = P3T_SQ_WALK;
 			frame = phase * 8 / 256;
 		} else if (have(P3T_SQ_SHOOT)) {
+			/* facing up the track at rest, the bow down (the sheet's last
+			 * frame); the draw and the loose only as it shoots (param: 3
+			 * steps from its shot - the game's flash) - the sheet draws
+			 * those to the left: turned round for an enemy to the right */
+			int shot = (int) (par * 256.0f + 0.5f);
 			tex = P3T_SQ_SHOOT;
-			frame = (int) (t / 5) + (phase >> 6);
-			/* the sheet draws the bow to the left: turned round for an
-			 * enemy to the right, so each archer aims at it */
-			mirror = g_aimx > x + 20;
+			frame = shot >= 3 ? 1 : shot > 0 ? 2 : 3;
+			mirror = shot > 0 && g_aimx > x + 20;
 		}
 		k = 1.55f;
 	} else if (model == P3M_KNIGHT) {
