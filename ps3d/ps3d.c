@@ -773,10 +773,12 @@ static void spr_build(void)
 }
 
 /* a figure as its painted sheet, if this element has one: 1 if drawn */
+static float g_aimx;              /* the x the squad shoots towards */
+
 static int fig_sprite(int model, int anim, float x, float y, float z, float h, int phase,
                       float par, unsigned long tint, float flash, float squash, long t)
 {
-	int tex = 0, frame = 0;
+	int tex = 0, frame = 0, mirror = 0;
 	float k = 1.0f;
 
 	(void) tint;
@@ -787,6 +789,9 @@ static int fig_sprite(int model, int anim, float x, float y, float z, float h, i
 		} else if (have(P3T_SQ_SHOOT)) {
 			tex = P3T_SQ_SHOOT;
 			frame = (int) (t / 5) + (phase >> 6);
+			/* the sheet draws the bow to the left: turned round for an
+			 * enemy to the right, so each archer aims at it */
+			mirror = g_aimx > x + 20;
 		}
 		k = 1.55f;
 	} else if (model == P3M_KNIGHT) {
@@ -812,6 +817,12 @@ static int fig_sprite(int model, int anim, float x, float y, float z, float h, i
 		return 0;
 	float sh = h * k * squash;
 	spr_add(tex, frame, x, y, z, spr_w(tex, sh), sh, 0xFFFFFF, 1.0f, 1.0f + flash * 1.5f);
+	if (mirror) {
+		SPR *sp = &g_spr[g_nspr - 1];
+		float u = sp->u0;
+		sp->u0 = sp->u1;
+		sp->u1 = u;
+	}
 	return 1;
 }
 
@@ -1194,6 +1205,35 @@ static int render(const unsigned char *L, unsigned long len)
 	g_ninst = 0;
 	g_nspr = 0;
 	g_nocc = g_ntxt = 0;
+
+	/* where the squad aims: the nearest of the enemy, across the track
+	 * (the mean x of those within 300 of the nearest one) */
+	{
+		float zmin = 1e9f, sx = 0;
+		int n = 0;
+		for (int pass = 0; pass < 2; pass++)
+			for (unsigned long at = 12; at + 4 <= len;) {
+				const unsigned char *r = L + at;
+				unsigned type = P3_GET16(r), rl = P3_GET16(r + 2);
+				if (rl < 4 || at + rl > len)
+					break;
+				at += rl;
+				if (type != P3_FIG || rl < 4 + 16 || P3_GET16(r + 4) == P3M_SOLDIER ||
+				    P3_GET16(r + 6) == P3A_FALL)
+					continue;
+				float z = (float) s32(r + 4 + 12);
+				if (z <= 0)
+					continue;
+				if (!pass) {
+					if (z < zmin)
+						zmin = z;
+				} else if (z < zmin + 300) {
+					sx += (float) s32(r + 4 + 4);
+					n++;
+				}
+			}
+		g_aimx = n ? sx / (float) n : 0;
+	}
 
 	/* the camera and the scene come first; everything else is batched */
 	for (unsigned long at = 12; at + 4 <= len;) {
