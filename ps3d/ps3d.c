@@ -785,7 +785,7 @@ static int fig_sprite(int model, int anim, float x, float y, float z, float h, i
 			tex = el(P3E_ENEMY);
 			frame = phase * 8 / 256;
 		}
-		k = 1.35f;
+		k = 1.2f;
 	} else if (model == P3M_GIANT) {
 		if (anim == P3A_FALL && have(el(P3E_GFALL))) {
 			tex = el(P3E_GFALL);
@@ -974,22 +974,20 @@ static void build_box(const VIEW *v, const unsigned char *r)
 		u1 = u0 + 0.2f;
 		tf = P3T_WALLD;
 	}
-	if (tf == P3T_PORTAL && have(P3T_PORTAL2)) {
-		/* the painted portal is drawn three-quarters on, opening towards
-		 * the track: it stands facing us, where the box stands */
-		float h = (y1 - y0) * 1.15f;
-		spr_add(P3T_PORTAL2, 0, (x0 + x1) / 2, y0, (z0 + z1) / 2, spr_w(P3T_PORTAL2, h), h,
-		        0xFFFFFF, 1.0f, 1.0f);
-		return;
-	}
+	if (tf == P3T_PORTAL && have(P3T_PORTAL2))
+		tf = P3T_PORTAL2;
 	if (ts == P3T_WALL0 && tf == P3T_WALLD)
 		ts = P3T_NONE;
 	const float UV[4][2] = { { u0, 1 }, { u1, 1 }, { u1, 0 }, { u0, 0 } };
 	if (fl & P3B_FACE_RIGHT) {
 		const float P[4][3] = { { x1, y0, z0 }, { x1, y0, z1 }, { x1, y1, z1 }, { x1, y1, z0 } };
 		quad(&b_world[tf], P, UV, cf, 1.0f, lf, 0);
-		const float F[4][3] = { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y1, z0 }, { x0, y1, z0 } };
-		quad(&b_world[ts], F, UZ, cs, 1.0f, 0.7f, 0);
+		/* its near end: plain, unless the face is a cut-out (the portal
+		 * stands along the edge as its picture alone) */
+		if (!(g_talpha[tf] && tf)) {
+			const float F[4][3] = { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y1, z0 }, { x0, y1, z0 } };
+			quad(&b_world[ts], F, UZ, cs, 1.0f, 0.7f, 0);
+		}
 	} else {
 		const float P[4][3] = { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y1, z0 }, { x0, y1, z0 } };
 		quad(&b_world[tf], P, UV, cf, 1.0f, lf, 0);
