@@ -982,7 +982,7 @@ static void build_box(const VIEW *v, const unsigned char *r)
 		 * the left edge is seen from the camera - with its near end's
 		 * thickness on the left */
 		float h = (y1 - y0) * 1.1f, w = spr_w(P3T_PORTAL2, h);
-		spr_add(P3T_PORTAL2, 0, (x0 + x1) / 2 - 0.05f * w, y0, (z0 + z1) / 2, w, h,
+		spr_add(P3T_PORTAL2, 0, (x0 + x1) / 2 - 0.03f * w, y0, (z0 + z1) / 2, w, h,
 		        0xFFFFFF, 1.0f, 1.0f);
 		SPR *sp = &g_spr[g_nspr - 1];
 		float u = sp->u0;
