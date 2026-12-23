@@ -205,6 +205,15 @@ static void pak_load(const char *path)
 }
 
 /* ---------------------------------------------------------- shaders ---- */
+/*
+ * Every shader writes its colour as (0, R, G, B) in the R G B A channels,
+ * so the bytes read back are already fVDI's 00 RR GG BB: no pass to
+ * reorder them. The cost is that the alpha channel holds blue, so nothing
+ * blends by source alpha: cut-outs are alpha-tested, glows are added
+ * (premultiplied), and the HUD's half-tone bands use a constant alpha.
+ */
+#define OUT_FVDI "  o = vec4(0.0, c.r, c.g, c.b);\n"
+
 /* the world: position, uv, colour (rgba), aux.x light (1 = as is),
  * aux.y the haze: 0 full, 1 at most 110/256 (the earth), 2 none */
 static const char *VS_W =
@@ -227,12 +236,13 @@ static const char *FS_W =
 	"#version 300 es\n"
 	"precision mediump float;\n"
 	"in vec2 v_uv; in vec4 v_c; in float v_d; in float v_fm;\n"
-	"uniform sampler2D tex; uniform float atest;\n"
+	"uniform sampler2D tex; uniform float atest; uniform float premul;\n"
 	FOG_FN
 	"out vec4 o;\n"
 	"void main() { vec4 t = texture(tex, v_uv) * v_c;\n"
 	"  if (t.a < atest) discard;\n"
-	"  o = vec4(fog(t.rgb, v_d, v_fm), t.a); }\n";
+	"  vec3 c = fog(t.rgb, v_d, v_fm); if (premul > 0.5) c *= t.a;\n"
+	OUT_FVDI "}\n";
 
 /* figures: one instanced box model, limbs swung in the shader */
 static const char *VS_F =
@@ -283,7 +293,8 @@ static const char *FS_F =
 	"in vec3 v_c; in float v_d;\n"
 	FOG_FN
 	"out vec4 o;\n"
-	"void main() { o = vec4(fog(v_c, v_d, 0.0), 1.0); }\n";
+	"void main() { vec3 c = fog(v_c, v_d, 0.0);\n"
+	OUT_FVDI "}\n";
 
 /* 2D: pixels, top-left origin */
 static const char *VS_2 =
@@ -297,20 +308,11 @@ static const char *VS_2 =
 static const char *FS_2 =
 	"#version 300 es\n"
 	"precision mediump float;\n"
-	"in vec2 v_uv; in vec4 v_c; uniform sampler2D tex; out vec4 o;\n"
-	"void main() { o = texture(tex, v_uv) * v_c; }\n";
+	"in vec2 v_uv; in vec4 v_c; uniform sampler2D tex; uniform float atest; out vec4 o;\n"
+	"void main() { vec4 c = texture(tex, v_uv) * v_c; if (c.a < atest) discard;\n"
+	OUT_FVDI "}\n";
 
-/* the last pass: channels to fVDI's 00 RR GG BB */
-static const char *VS_Q =
-	"#version 300 es\n"
-	"layout(location=0) in vec2 p; out vec2 v;\n"
-	"void main() { gl_Position = vec4(p, 0.0, 1.0); v = p * 0.5 + 0.5; }\n";
-static const char *FS_Q =
-	"#version 300 es\n"
-	"precision mediump float; in vec2 v; uniform sampler2D tex; out vec4 o;\n"
-	"void main() { vec3 c = texture(tex, v).rgb; o = vec4(0.0, c.r, c.g, c.b); }\n";
-
-static GLuint p_w, p_f, p_2, p_q;
+static GLuint p_w, p_f, p_2;
 
 /* ---------------------------------------------------------- batches ---- */
 typedef struct { float p[3], uv[2], c[4], aux[2]; } WV;
@@ -468,7 +470,7 @@ static int figure(FV *v)
 	return n;
 }
 
-static GLuint vao_fig, vbo_fig, vbo_inst, vao_w, vbo_w, vao_q, vbo_q;
+static GLuint vao_fig, vbo_fig, vbo_inst, vao_w, vbo_w;
 static int n_fig;
 static float *g_inst;
 static int g_ninst, g_capinst;
@@ -496,7 +498,6 @@ static void gl_objects(void)
 	p_w = program(VS_W, FS_W);
 	p_f = program(VS_F, FS_F);
 	p_2 = program(VS_2, FS_2);
-	p_q = program(VS_Q, FS_Q);
 
 	n_fig = figure(fig);
 	glGenVertexArrays(1, &vao_fig);
@@ -530,19 +531,10 @@ static void gl_objects(void)
 	glVertexAttribPointer(2, 4, GL_FLOAT, 0, sizeof(WV), (void *) 20);
 	glEnableVertexAttribArray(3);
 	glVertexAttribPointer(3, 2, GL_FLOAT, 0, sizeof(WV), (void *) 36);
-
-	static const float q[12] = { -1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1 };
-	glGenVertexArrays(1, &vao_q);
-	glBindVertexArray(vao_q);
-	glGenBuffers(1, &vbo_q);
-	glBindBuffer(GL_ARRAY_BUFFER, vbo_q);
-	glBufferData(GL_ARRAY_BUFFER, sizeof q, q, GL_STATIC_DRAW);
-	glEnableVertexAttribArray(0);
-	glVertexAttribPointer(0, 2, GL_FLOAT, 0, 8, (void *) 0);
 }
 
 /* ------------------------------------------------------ framebuffers ---- */
-static GLuint fbo_s, rb_s[2], tex_s, fbo_o, rb_o;
+static GLuint fbo_s, rb_s[2];
 static int fb_w, fb_h;
 
 static void fb_size(int w, int h)
@@ -551,35 +543,19 @@ static void fb_size(int w, int h)
 		return;
 	if (fb_w) {
 		glDeleteFramebuffers(1, &fbo_s);
-		glDeleteRenderbuffers(1, &rb_s[1]);
-		glDeleteTextures(1, &tex_s);
-		glDeleteFramebuffers(1, &fbo_o);
-		glDeleteRenderbuffers(1, &rb_o);
+		glDeleteRenderbuffers(2, rb_s);
 	}
-	/* the scene: colour as a texture (the last pass reads it) + depth */
 	glGenFramebuffers(1, &fbo_s);
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo_s);
-	glGenTextures(1, &tex_s);
-	glBindTexture(GL_TEXTURE_2D, tex_s);
-	glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex_s, 0);
-	glGenRenderbuffers(1, &rb_s[1]);
+	glGenRenderbuffers(2, rb_s);
+	glBindRenderbuffer(GL_RENDERBUFFER, rb_s[0]);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb_s[0]);
 	glBindRenderbuffer(GL_RENDERBUFFER, rb_s[1]);
 	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
 	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb_s[1]);
 	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-		fail("scene framebuffer incomplete");
-	/* what is read back */
-	glGenFramebuffers(1, &fbo_o);
-	glBindFramebuffer(GL_FRAMEBUFFER, fbo_o);
-	glGenRenderbuffers(1, &rb_o);
-	glBindRenderbuffer(GL_RENDERBUFFER, rb_o);
-	glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
-	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb_o);
-	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-		fail("output framebuffer incomplete");
+		fail("framebuffer incomplete");
 	fb_w = w;
 	fb_h = h;
 }
@@ -732,46 +708,96 @@ static void build_sprite(const unsigned char *r)
 	quad(fl & P3S_ADD ? &b_add[tex] : &b_world[tex], P, UV, tint, a, 1.0f, 0);
 }
 
+/* the HUD: rectangles in the order the game drew them, in runs of solid
+ * and half-tone (the game's blend()) - drawn run by run, as one blend */
+static int seg_at[4096], seg_half[4096], n_seg;
+
 static void build_rect2d(const unsigned char *r)
 {
 	float x = (float) s16(r), y = (float) s16(r + 2), w = (float) s16(r + 4), h = (float) s16(r + 6);
 	unsigned long c = P3_GET32(r + 8);
-	float a = (float) P3_GET16(r + 12) / 256.0f;
+	int half = P3_GET16(r + 12) < 250;
 	static const float UV[4][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } };
 	const float P[4][3] = { { x, y, 0 }, { x + w, y, 0 }, { x + w, y + h, 0 }, { x, y + h, 0 } };
 
-	quad(&b_2d, P, UV, c, a, 1.0f, 0);
+	if (!n_seg || seg_half[n_seg - 1] != half) {
+		if (n_seg >= 4096)
+			return;
+		seg_at[n_seg] = b_2d.n;
+		seg_half[n_seg++] = half;
+	}
+	quad(&b_2d, P, UV, c, 1.0f, 1.0f, 0);
 }
 
-static void draw_batches(BATCH *b, int additive, const float *m, const VIEW *v)
+/* all of a frame's world batches in one buffer, uploaded once */
+static WV *g_all;
+static int g_allcap, g_first[2][P3T_N], g_2d_end;
+
+static void upload(void)
 {
+	int n = 0;
+
+	for (int k = 0; k < 2; k++)
+		for (int t = 0; t < P3T_N; t++)
+			n += (k ? b_add : b_world)[t].n;
+	n += b_2d.n;
+	if (n > g_allcap) {
+		g_allcap = n * 2 + 1024;
+		g_all = realloc(g_all, sizeof(WV) * (size_t) g_allcap);
+		if (!g_all)
+			fail("out of memory");
+	}
+	n = 0;
+	for (int k = 0; k < 2; k++)
+		for (int t = 0; t < P3T_N; t++) {
+			BATCH *b = &(k ? b_add : b_world)[t];
+			g_first[k][t] = n;
+			if (b->n)
+				memcpy(g_all + n, b->v, sizeof(WV) * (size_t) b->n);
+			n += b->n;
+		}
+	if (b_2d.n)
+		memcpy(g_all + n, b_2d.v, sizeof(WV) * (size_t) b_2d.n);
+	for (int i = 0; i < n_seg; i++)
+		seg_at[i] += n;
+	n += b_2d.n;
+	g_2d_end = n;
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_w);
+	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(WV) * (size_t) n), g_all, GL_STREAM_DRAW);
+}
+
+static void draw_batches(int additive, const float *m, const VIEW *v)
+{
+	BATCH *b = additive ? b_add : b_world;
+
 	glUseProgram(p_w);
 	glUniformMatrix4fv(glGetUniformLocation(p_w, "M"), 1, 0, m);
 	glUniform1f(glGetUniformLocation(p_w, "camz"), v->camz);
 	glUniform1f(glGetUniformLocation(p_w, "fogz"), v->fogz);
+	glUniform1f(glGetUniformLocation(p_w, "premul"), additive ? 1.0f : 0.0f);
 	float hz[4];
 	rgbf(v->haze, 1, hz);
 	glUniform3f(glGetUniformLocation(p_w, "haze"), hz[0], hz[1], hz[2]);
 	glUniform1i(glGetUniformLocation(p_w, "tex"), 0);
 	glBindVertexArray(vao_w);
-	glBindBuffer(GL_ARRAY_BUFFER, vbo_w);
 	for (int t = 0; t < P3T_N; t++) {
 		if (!b[t].n)
 			continue;
 		glUniform1f(glGetUniformLocation(p_w, "atest"), additive ? -1.0f : g_talpha[t] ? 0.5f : -1.0f);
 		glBindTexture(GL_TEXTURE_2D, g_tex[t]);
-		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(WV) * (size_t) b[t].n), b[t].v, GL_STREAM_DRAW);
-		glDrawArrays(GL_TRIANGLES, 0, b[t].n);
+		glDrawArrays(GL_TRIANGLES, g_first[additive][t], b[t].n);
 	}
 }
 
-static void draw_2d(BATCH *b, int tex, const VIEW *v)
+/* a small 2D batch of its own (the sky), uploaded and drawn now */
+static void draw_2d_now(BATCH *b, int tex, float atest, const VIEW *v)
 {
 	if (!b->n)
 		return;
 	glUseProgram(p_2);
 	glUniform2f(glGetUniformLocation(p_2, "scr"), (float) v->w, (float) v->h);
 	glUniform1i(glGetUniformLocation(p_2, "tex"), 0);
+	glUniform1f(glGetUniformLocation(p_2, "atest"), atest);
 	glBindTexture(GL_TEXTURE_2D, g_tex[tex]);
 	glBindVertexArray(vao_w);
 	glBindBuffer(GL_ARRAY_BUFFER, vbo_w);
@@ -779,10 +805,27 @@ static void draw_2d(BATCH *b, int tex, const VIEW *v)
 	glDrawArrays(GL_TRIANGLES, 0, b->n);
 }
 
-/* draw one list; the picture ends up in fbo_o. 0 if the list is no good */
+/* --test's stage times: each stage finished (glFinish) before the next */
+static int g_prof;
+static double g_pt[8];
+static const char *g_pname[8] = { "list, batches (CPU)", "sky, horizon", "world", "figures",
+                                  "glows", "HUD", "", "" };
+static void mark(int k, double *t)
+{
+	if (!g_prof)
+		return;
+	glFinish();
+	double n = now_ms();
+	g_pt[k] += n - *t;
+	*t = n;
+}
+
+/* draw one list; the picture ends up in fbo_s. 0 if the list is no good */
 static int render(const unsigned char *L, unsigned long len)
 {
+	double pt = now_ms();
 	VIEW v;
+
 
 	memset(&v, 0, sizeof v);
 	if (len < 12 || P3_GET32(L) != PS3D_MAGIC || P3_GET16(L + 4) != PS3D_VERSION)
@@ -792,6 +835,7 @@ static int render(const unsigned char *L, unsigned long len)
 	for (int t = 0; t < P3T_N; t++)
 		b_world[t].n = b_add[t].n = 0;
 	b_2d.n = 0;
+	n_seg = 0;
 	g_ninst = 0;
 
 	/* the camera and the scene come first; everything else is batched */
@@ -861,47 +905,50 @@ static int render(const unsigned char *L, unsigned long len)
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo_s);
 	glViewport(0, 0, v.w, v.h);
 	glDisable(GL_CULL_FACE);
+	glDisable(GL_BLEND);
 	glDepthMask(GL_TRUE);
 	glClear(GL_DEPTH_BUFFER_BIT);
 	glDisable(GL_DEPTH_TEST);
 	glActiveTexture(GL_TEXTURE0);
+	mark(0, &pt);
 
-	/* the sky: a gradient down to the horizon, haze below it; the horizon's
-	 * hills on it */
+	/* the sky: a gradient down to the horizon and a band of haze under
+	 * it (the ground covers the rest); the horizon's hills, cut out */
 	{
-		BATCH sky = { 0 };
+		static BATCH sky;
 		static const float UV[4][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } };
-		float W = (float) v.w, H = (float) v.h, hz = v.hor + 1;
+		float W = (float) v.w, H = (float) v.h, hz = v.hor + 1, hb = hz + H * 0.08f;
 		const float A[4][3] = { { 0, 0, 0 }, { W, 0, 0 }, { W, hz, 0 }, { 0, hz, 0 } };
-		const float B[4][3] = { { 0, hz, 0 }, { W, hz, 0 }, { W, H, 0 }, { 0, H, 0 } };
-		quad(&sky, A, UV, v.sky, 1, 1, 0);
+		const float B[4][3] = { { 0, hz, 0 }, { W, hz, 0 }, { W, hb, 0 }, { 0, hb, 0 } };
 		float c[4];
+
+		sky.n = 0;
+		quad(&sky, A, UV, v.sky, 1, 1, 0);
 		rgbf(v.haze, 1, c);
 		for (int i = 0; i < 6; i++)     /* the bottom of the gradient: haze */
 			if (sky.v[i].p[1] > 0)
 				memcpy(sky.v[i].c, c, sizeof c);
 		quad(&sky, B, UV, v.haze, 1, 1, 0);
-		draw_2d(&sky, P3T_NONE, &v);
+		draw_2d_now(&sky, P3T_NONE, -1.0f, &v);
 		sky.n = 0;
 		int ht = P3T_HILLS_AIR + (v.element & 3);
 		if (g_tw[ht] > 8) {
 			static const float HUV[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
 			float hh = H * 0.15f;
 			const float P[4][3] = { { 0, hz - hh, 0 }, { W, hz - hh, 0 }, { W, hz, 0 }, { 0, hz, 0 } };
-			glEnable(GL_BLEND);
-			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 			quad(&sky, P, HUV, 0xFFFFFF, 1, 1, 0);
-			draw_2d(&sky, ht, &v);
-			glDisable(GL_BLEND);
+			draw_2d_now(&sky, ht, 0.5f, &v);
 		}
-		free(sky.v);
 	}
+	mark(1, &pt);
 
 	float m[16];
 	matrix(&v, m);
+	upload();
 	glEnable(GL_DEPTH_TEST);
 	glDepthFunc(GL_LEQUAL);
-	draw_batches(b_world, 0, m, &v);
+	draw_batches(0, m, &v);
+	mark(2, &pt);
 
 	if (g_ninst) {
 		glUseProgram(p_f);
@@ -917,33 +964,45 @@ static int render(const unsigned char *L, unsigned long len)
 		             GL_STREAM_DRAW);
 		glDrawArraysInstanced(GL_TRIANGLES, 0, n_fig, g_ninst);
 	}
+	mark(3, &pt);
 
-	/* glows, added */
+	/* glows, added (premultiplied) */
 	glEnable(GL_BLEND);
-	glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+	glBlendFunc(GL_ONE, GL_ONE);
 	glDepthMask(GL_FALSE);
-	draw_batches(b_add, 1, m, &v);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo_w);
+	draw_batches(1, m, &v);
 	glDepthMask(GL_TRUE);
+	mark(4, &pt);
 
-	/* the HUD over it all */
+	/* the HUD over it all, run by run: solid, or half over what is there */
 	glDisable(GL_DEPTH_TEST);
-	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	draw_2d(&b_2d, P3T_NONE, &v);
+	if (b_2d.n) {
+		glUseProgram(p_2);
+		glUniform2f(glGetUniformLocation(p_2, "scr"), (float) v.w, (float) v.h);
+		glUniform1i(glGetUniformLocation(p_2, "tex"), 0);
+		glUniform1f(glGetUniformLocation(p_2, "atest"), -1.0f);
+		glBindTexture(GL_TEXTURE_2D, g_tex[P3T_NONE]);
+		glBindVertexArray(vao_w);
+		glBlendColor(0, 0, 0, 0.5f);
+		glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
+		for (int i = 0; i < n_seg; i++) {
+			int end = i + 1 < n_seg ? seg_at[i + 1] : g_2d_end;
+			if (seg_half[i])
+				glEnable(GL_BLEND);
+			else
+				glDisable(GL_BLEND);
+			glDrawArrays(GL_TRIANGLES, seg_at[i], end - seg_at[i]);
+		}
+	}
 	glDisable(GL_BLEND);
-
-	/* fVDI's channel order, into what is read back */
-	glBindFramebuffer(GL_FRAMEBUFFER, fbo_o);
-	glUseProgram(p_q);
-	glBindTexture(GL_TEXTURE_2D, tex_s);
-	glUniform1i(glGetUniformLocation(p_q, "tex"), 0);
-	glBindVertexArray(vao_q);
-	glDrawArrays(GL_TRIANGLES, 0, 6);
+	mark(5, &pt);
 	return 1;
 }
 
 static void read_back(void *dst)
 {
-	glBindFramebuffer(GL_FRAMEBUFFER, fbo_o);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo_s);
 	glPixelStorei(GL_PACK_ALIGNMENT, 4);
 	glReadPixels(0, 0, fb_w, fb_h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
 }
@@ -957,46 +1016,99 @@ static void pin(int core)
 	sched_setaffinity(0, sizeof set, &set);
 }
 
+static void aniso(float a)
+{
+	for (int t = 1; t < P3T_N; t++)
+		if (g_tex[t] != g_tex[P3T_NONE] && !g_talpha[t]) {
+			glBindTexture(GL_TEXTURE_2D, g_tex[t]);
+			glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, a);
+		}
+}
+
+/* draw a saved list reps times: the average of each stage, and the read
+ * back, as the service does it; then again with anisotropic filtering off,
+ * and with no HUD, so one run says where the time goes */
 static int test(const char *list, const char *pak, const char *out, int reps)
 {
 	FILE *f = fopen(list, "rb");
-	static unsigned char L[PS3D_LIST_BYTES];
+	static unsigned char L[PS3D_LIST_BYTES], L2[PS3D_LIST_BYTES];
 	size_t n;
+	unsigned char *px = NULL;
 
 	if (!f)
 		fail("cannot open the list");
 	n = fread(L, 1, sizeof L, f);
 	fclose(f);
+	pin(getenv("PS3D_CPU") ? atoi(getenv("PS3D_CPU")) : 1);
 	gl_init();
 	gl_objects();
 	pak_load(pak);
-	double t0 = now_ms(), td = 0, tr = 0;
-	unsigned char *px = NULL;
-	for (int i = 0; i < reps; i++) {
-		double a = now_ms();
-		if (!render(L, n))
-			fail("the list is no good");
-		glFinish();
-		double b = now_ms();
-		if (!px)
-			px = malloc((size_t) fb_w * fb_h * 4);
-		read_back(px);
-		double c = now_ms();
-		if (i) {                        /* the first builds the textures' caches */
+	printf("anisotropic filtering: %s\n", g_aniso > 0 ? "4x" : "not available");
+
+	/* the same list less its HUD rectangles */
+	{
+		size_t o = 12, k = 12;
+		unsigned recs = 0;
+		memcpy(L2, L, 12);
+		while (o + 4 <= n) {
+			unsigned rl = P3_GET16(L + o + 2);
+			if (rl < 4 || o + rl > n)
+				break;
+			if (P3_GET16(L + o) != P3_RECT2D) {
+				memcpy(L2 + k, L + o, rl);
+				k += rl;
+				recs++;
+			}
+			o += rl;
+		}
+		L2[6] = (unsigned char) (recs >> 8); L2[7] = (unsigned char) recs;
+		L2[8] = (unsigned char) (k >> 24); L2[9] = (unsigned char) (k >> 16);
+		L2[10] = (unsigned char) (k >> 8); L2[11] = (unsigned char) k;
+	}
+	static const char *vname[4] = { "as the game draws it", "anisotropic off", "no HUD",
+	                                "whole frame, no stage stops" };
+	for (int var = 0; var < 4; var++) {
+		const unsigned char *Ls = var == 2 ? L2 : L;
+		size_t ns = var == 2 ? (size_t) P3_GET32(L2 + 8) : n;
+		double td = 0, tr = 0;
+		if (var == 1)
+			aniso(1.0f);
+		if (var == 2 && g_aniso > 0)
+			aniso(g_aniso);
+		g_prof = var < 3;
+		memset(g_pt, 0, sizeof g_pt);
+		for (int i = 0; i <= reps; i++) {
+			if (i == 1) {            /* the first warms the caches */
+				memset(g_pt, 0, sizeof g_pt);
+				td = tr = 0;
+			}
+			double a = now_ms();
+			if (!render(Ls, ns))
+				fail("the list is no good");
+			glFinish();
+			double b = now_ms();
+			if (!px)
+				px = malloc((size_t) fb_w * fb_h * 4);
+			read_back(px);
+			double c = now_ms();
 			td += b - a;
 			tr += c - b;
 		}
-	}
-	if (reps > 1)
-		printf("%dx%d: draw %.2f ms, read back %.2f ms (average of %d)\n", fb_w, fb_h,
-		       td / (reps - 1), tr / (reps - 1), reps - 1);
-	(void) t0;
-	f = fopen(out, "wb");
-	if (f) {
-		fprintf(f, "P6\n%d %d\n255\n", fb_w, fb_h);
-		for (long i = 0; i < (long) fb_w * fb_h; i++)
-			fwrite(px + i * 4 + 1, 1, 3, f);
-		fclose(f);
+		printf("\n%dx%d, %s (average of %d):\n", fb_w, fb_h, vname[var], reps);
+		if (g_prof)
+			for (int k = 0; k < 6; k++)
+				printf("  %-22s %7.2f ms\n", g_pname[k], g_pt[k] / reps);
+		printf("  %-22s %7.2f ms\n", "draw, all", td / reps);
+		printf("  %-22s %7.2f ms\n", "read back", tr / reps);
+		if (var == 0 && out) {
+			FILE *o = fopen(out, "wb");
+			if (o) {
+				fprintf(o, "P6\n%d %d\n255\n", fb_w, fb_h);
+				for (long i = 0; i < (long) fb_w * fb_h; i++)
+					fwrite(px + i * 4 + 1, 1, 3, o);
+				fclose(o);
+			}
+		}
 	}
 	return 0;
 }
