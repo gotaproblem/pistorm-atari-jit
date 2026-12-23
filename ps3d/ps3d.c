@@ -244,47 +244,40 @@ static const char *FS_W =
 	"  vec3 c = fog(t.rgb, v_d, v_fm); if (premul > 0.5) c *= t.a;\n"
 	OUT_FVDI "}\n";
 
-/* figures: one instanced box model, limbs swung in the shader */
+/* figures: one instanced box model. Each figure's angles - its legs,
+ * arms, a fall, which way it faces - come worked out per figure (cosine,
+ * sine), so a vertex only turns by them */
 static const char *VS_F =
 	"#version 300 es\n"
 	"layout(location=0) in vec3 p; layout(location=1) in vec3 nrm;\n"
 	"layout(location=2) in float bone;\n"
 	"layout(location=3) in vec4 i0;   /* x y z scale */\n"
-	"layout(location=4) in vec4 i1;   /* phase(0..1) facing(rad) anim param(0..1) */\n"
-	"layout(location=5) in vec4 i2;   /* tint rgb, flash */\n"
-	"layout(location=6) in vec4 i3;   /* squash, widen, -, - */\n"
+	"layout(location=4) in vec4 i1;   /* left leg c s, right leg c s */\n"
+	"layout(location=5) in vec4 i2;   /* left arm c s, right arm c s */\n"
+	"layout(location=6) in vec4 i3;   /* fall c s, facing c s */\n"
+	"layout(location=7) in vec4 i4;   /* tint rgb, flash */\n"
+	"layout(location=8) in vec4 i5;   /* bob, sink, squash, widen */\n"
 	"uniform mat4 M; uniform float camz;\n"
 	"out vec3 v_c; out float v_d;\n"
-	"vec3 rx(vec3 q, float a) { float c = cos(a), s = sin(a);\n"
-	"  return vec3(q.x, c * q.y - s * q.z, s * q.y + c * q.z); }\n"
+	"vec3 rx(vec3 q, vec2 cs) { return vec3(q.x, cs.x * q.y - cs.y * q.z, cs.y * q.y + cs.x * q.z); }\n"
 	"void main() {\n"
-	"  float ph = i1.x * 6.2831853, anim = i1.z, par = i1.w;\n"
-	"  float sw = 0.0, arm = 0.0, bob = 0.0, legL = 0.0, legR = 0.0;\n"
-	"  if (anim == 1.0 || anim == 2.0) {                /* walk, run */\n"
-	"    sw = sin(ph) * (anim == 2.0 ? 0.85 : 0.55); bob = abs(sin(ph)) * (anim == 2.0 ? 0.12 : 0.06);\n"
-	"    legL = sw; legR = -sw; arm = -sw;\n"
-	"  } else if (anim == 3.0) {                         /* stomp: the left boot up */\n"
-	"    legL = -par * 1.3; legR = 0.0; arm = 0.0;\n"
-	"  }\n"
-	"  vec3 q = p * vec3(i3.y, 1.0, i3.y); vec3 n = nrm;\n"
-	"  if (bone >= 3.0) {                                /* legs from the hip */\n"
-	"    float a = bone == 3.0 ? legL : legR;\n"
+	"  vec3 q = p * vec3(i5.w, 1.0, i5.w); vec3 n = nrm;\n"
+	"  if (bone >= 3.0) {\n"
+	"    vec2 a = bone == 3.0 ? i1.xy : i1.zw;\n"
 	"    q.y -= 0.9; q = rx(q, a); q.y += 0.9; n = rx(n, a);\n"
-	"  } else if (bone >= 1.0) {                         /* arms from the shoulder */\n"
-	"    float a = anim == 0.0 ? -1.45 : (bone == 1.0 ? arm : -arm);\n"
+	"  } else if (bone >= 1.0) {\n"
+	"    vec2 a = bone == 1.0 ? i2.xy : i2.zw;\n"
 	"    q.y -= 1.75; q = rx(q, a); q.y += 1.75; n = rx(n, a);\n"
 	"  }\n"
-	"  q.y += bob;\n"
-	"  if (anim == 4.0) {                                /* falling back */\n"
-	"    float a = -min(par * 2.4, 1.5); q = rx(q, a); n = rx(n, a); q.y -= par * 0.6; }\n"
-	"  q.y *= i3.x;\n"
-	"  float c = cos(i1.y), s = sin(i1.y);\n"
-	"  q = vec3(c * q.x + s * q.z, q.y, -s * q.x + c * q.z);\n"
-	"  n = vec3(c * n.x + s * n.z, n.y, -s * n.x + c * n.z);\n"
+	"  q.y += i5.x;\n"
+	"  q = rx(q, i3.xy); n = rx(n, i3.xy); q.y -= i5.y;\n"
+	"  q.y *= i5.z;\n"
+	"  q = vec3(i3.z * q.x + i3.w * q.z, q.y, -i3.w * q.x + i3.z * q.z);\n"
+	"  n = vec3(i3.z * n.x + i3.w * n.z, n.y, -i3.w * n.x + i3.z * n.z);\n"
 	"  vec3 w = q * i0.w + i0.xyz;\n"
 	"  gl_Position = M * vec4(w, 1.0); v_d = w.z - camz;\n"
 	"  float l = 0.42 + 0.58 * max(dot(n, normalize(vec3(-0.4, 0.8, -0.45))), 0.0);\n"
-	"  v_c = mix(i2.rgb * l, vec3(1.0), i2.a);\n"
+	"  v_c = mix(i4.rgb * l, vec3(1.0), i4.a);\n"
 	"}\n";
 
 static const char *FS_F =
@@ -475,20 +468,41 @@ static int n_fig;
 static float *g_inst;
 static int g_ninst, g_capinst;
 
+#define INST_F 24      /* floats per figure */
+
 static void inst_add(float x, float y, float z, float scale, float phase, float facing, float anim,
                      float param, unsigned long tint, float flash, float squash, float widen)
 {
+	float ph = phase * 6.2831853f, sw = 0, bob = 0, legL = 0, legR = 0, arm = 0, fall = 0, sink = 0;
+	float armL, armR;
+
 	if (g_ninst >= g_capinst) {
 		g_capinst = g_capinst * 2 + 256;
-		g_inst = realloc(g_inst, sizeof(float) * 16 * (size_t) g_capinst);
+		g_inst = realloc(g_inst, sizeof(float) * INST_F * (size_t) g_capinst);
 		if (!g_inst)
 			fail("out of memory");
 	}
-	float *q = g_inst + 16 * g_ninst++;
+	if (anim == P3A_WALK || anim == P3A_RUN) {
+		sw = sinf(ph) * (anim == P3A_RUN ? 0.85f : 0.55f);
+		bob = fabsf(sinf(ph)) * (anim == P3A_RUN ? 0.12f : 0.06f);
+		legL = sw;
+		legR = -sw;
+		arm = -sw;
+	} else if (anim == P3A_STOMP)
+		legL = -param * 1.3f;
+	else if (anim == P3A_FALL) {
+		fall = -fminf(param * 2.4f, 1.5f);
+		sink = param * 0.6f;
+	}
+	armL = anim == P3A_STAND ? -1.45f : arm;
+	armR = anim == P3A_STAND ? -1.45f : -arm;
+	float *q = g_inst + INST_F * g_ninst++;
 	q[0] = x; q[1] = y; q[2] = z; q[3] = scale;
-	q[4] = phase; q[5] = facing; q[6] = anim; q[7] = param;
-	rgbf(tint, flash, q + 8);
-	q[12] = squash; q[13] = widen; q[14] = 0; q[15] = 0;
+	q[4] = cosf(legL); q[5] = sinf(legL); q[6] = cosf(legR); q[7] = sinf(legR);
+	q[8] = cosf(armL); q[9] = sinf(armL); q[10] = cosf(armR); q[11] = sinf(armR);
+	q[12] = cosf(fall); q[13] = sinf(fall); q[14] = cosf(facing); q[15] = sinf(facing);
+	rgbf(tint, flash, q + 16);
+	q[20] = bob; q[21] = sink; q[22] = squash; q[23] = widen;
 }
 
 static void gl_objects(void)
@@ -513,9 +527,9 @@ static void gl_objects(void)
 	glVertexAttribPointer(2, 1, GL_FLOAT, 0, sizeof(FV), (void *) 24);
 	glGenBuffers(1, &vbo_inst);
 	glBindBuffer(GL_ARRAY_BUFFER, vbo_inst);
-	for (int a = 0; a < 4; a++) {
+	for (int a = 0; a < INST_F / 4; a++) {
 		glEnableVertexAttribArray(3 + a);
-		glVertexAttribPointer(3 + a, 4, GL_FLOAT, 0, 64, (void *) (intptr_t) (16 * a));
+		glVertexAttribPointer(3 + a, 4, GL_FLOAT, 0, INST_F * 4, (void *) (intptr_t) (16 * a));
 		glVertexAttribDivisor(3 + a, 1);
 	}
 
@@ -960,7 +974,7 @@ static int render(const unsigned char *L, unsigned long len)
 		glUniform3f(glGetUniformLocation(p_f, "haze"), hz[0], hz[1], hz[2]);
 		glBindVertexArray(vao_fig);
 		glBindBuffer(GL_ARRAY_BUFFER, vbo_inst);
-		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(float) * 16 * (size_t) g_ninst), g_inst,
+		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(float) * INST_F * (size_t) g_ninst), g_inst,
 		             GL_STREAM_DRAW);
 		glDrawArraysInstanced(GL_TRIANGLES, 0, n_fig, g_ninst);
 	}
