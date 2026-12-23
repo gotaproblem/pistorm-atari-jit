@@ -1177,6 +1177,19 @@ static int render(const unsigned char *L, unsigned long len)
 			const float P[4][3] = { { x0, top, 0 }, { x0 + iw, top, 0 }, { x0 + iw, top + ih, 0 },
 			                        { x0, top + ih, 0 } };
 			quad(&sky, P, HUV, 0xFFFFFF, 1, 1, 0);
+			/* with its own sky: mirrored copies either side, out to the
+			 * screen's edges, so the sky runs on with no join */
+			for (int k = 1; g_tm[t][3] == 1 && (x0 - (float) (k - 1) * iw > 0 ||
+			                                    x0 + (float) k * iw < W) && k < 6; k++) {
+				float u = (k & 1) ? 1.0f : 0.0f, u2 = 1.0f - u;
+				const float MUV[4][2] = { { u, 0 }, { u2, 0 }, { u2, 1 }, { u, 1 } };
+				for (int sgn = -1; sgn <= 1; sgn += 2) {
+					float xa = x0 + (float) (sgn * k) * iw;
+					const float Q[4][3] = { { xa, top, 0 }, { xa + iw, top, 0 }, { xa + iw, top + ih, 0 },
+					                        { xa, top + ih, 0 } };
+					quad(&sky, Q, MUV, 0xFFFFFF, 1, 1, 0);
+				}
+			}
 			glEnable(GL_BLEND);
 			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 			draw_2d_now(&sky, t, 0.01f, &v);
