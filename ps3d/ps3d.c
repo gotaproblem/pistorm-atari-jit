@@ -901,6 +901,63 @@ static int text_font(const VIEW *v, const char *s, int n, float x, float y, floa
 	return 1;
 }
 
+/* a scene's own balustrade, stood up as stone rather than a flat picture:
+ * the rail a slab with a front, a back (seen through its openings) and a
+ * top; the posts blocks standing out of it, their faces towards the
+ * squad carved, their tops capped. The picture is one bay, from the middle
+ * of a post to the middle of the next; its metrics (mk3d) say how wide the
+ * post is and where the rail's and the posts' tops are */
+static void build_balus(const VIEW *v, int id, int side, float zn, float zf)
+{
+	const float bh = 60, y0 = 6;
+	float L = bh * (float) g_tw[id] / (float) g_th[id];
+	float pu = (float) g_tm[id][0] / 1000.0f;               /* post half width, of a bay */
+	float vr = (float) g_tm[id][1] / 1000.0f, vp = (float) g_tm[id][2] / 1000.0f;
+	float s = side ? 1.0f : -1.0f;                          /* outwards */
+	float dir = side ? -1.0f : 1.0f;                        /* reads left to right from the track */
+	float bx = s * (v->tw + v->slab * 0.55f);
+	float pz = pu * L;                                      /* the post's half width along the track */
+	float hp = fminf(pz, v->slab * 0.42f), hr = hp * 0.45f; /* half depths: post, rail */
+	float yr = y0 + bh * (1.0f - vr), yp = y0 + bh * (1.0f - vp);
+	BATCH *b = &b_world[id];
+
+	/* the rail: its back, its front, its top */
+	for (int f = 0; f < 2; f++) {
+		float x = bx + (f ? -s * hr : s * hr);
+		const float P[4][3] = { { x, y0, zn }, { x, y0, zf }, { x, y0 + bh, zf }, { x, y0 + bh, zn } };
+		const float U[4][2] = { { dir * zn / L, 1 }, { dir * zf / L, 1 }, { dir * zf / L, 0 },
+		                        { dir * zn / L, 0 } };
+		quad(b, P, U, f ? 0xFFFFFF : 0x9A9A9A, 1.0f, 1.0f, 0);
+	}
+	{
+		const float P[4][3] = { { bx - s * hr, yr, zn }, { bx - s * hr, yr, zf },
+		                        { bx + s * hr, yr, zf }, { bx + s * hr, yr, zn } };
+		float v0 = vr + 0.01f, v1 = vr + 0.04f;
+		const float U[4][2] = { { dir * zn / L, v0 }, { dir * zf / L, v0 }, { dir * zf / L, v1 },
+		                        { dir * zn / L, v1 } };
+		quad(b, P, U, 0xE8E8E8, 1.0f, 1.0f, 0);
+	}
+	/* the posts, one at every bay's end */
+	float xi = bx - s * hp, xo = bx + s * hp;
+	for (float k = ceilf((zn - pz) / L); k * L - pz < zf; k += 1.0f) {
+		float zc = k * L, za = zc - pz, zb = zc + pz;
+		float ua = dir * za / L, ub = dir * zb / L;
+		/* its face towards the squad, the picture's post brought forward */
+		const float F[4][3] = { { xi, y0, za }, { xi, y0, zb }, { xi, y0 + bh, zb }, { xi, y0 + bh, za } };
+		const float FU[4][2] = { { ua, 1 }, { ub, 1 }, { ub, 0 }, { ua, 0 } };
+		quad(b, F, FU, 0xFFFFFF, 1.0f, 1.0f, 0);
+		/* its side towards us: the same carving, a little in shadow */
+		const float S[4][3] = { { xi, y0, za }, { xo, y0, za }, { xo, yp, za }, { xi, yp, za } };
+		const float SU[4][2] = { { ua, 1 }, { ub, 1 }, { ub, vp }, { ua, vp } };
+		quad(b, S, SU, 0xB4B4B4, 1.0f, 1.0f, 0);
+		/* its top */
+		float t0 = vp + 0.01f, t1 = vp + 0.04f;
+		const float T[4][3] = { { xi, yp, za }, { xi, yp, zb }, { xo, yp, zb }, { xo, yp, za } };
+		const float TU[4][2] = { { ua, t0 }, { ub, t0 }, { ub, t1 }, { ua, t1 } };
+		quad(b, T, TU, 0xF0F0F0, 1.0f, 1.0f, 0);
+	}
+}
+
 static void build_ground(const VIEW *v)
 {
 	float zn = v->camz + v->znear * 0.5f, zf = v->camz + v->fogz * 1.6f;
@@ -968,9 +1025,10 @@ static void build_ground(const VIEW *v)
 		const float Q[4][3] = { { xi, 0, zn }, { xi, 0, zf }, { xi, 6, zf }, { xi, 6, zn } };
 		quad(&b_world[edge], Q, UV, ki, 1.0f, 1.0f, 0);
 		/* the balustrade along the edge */
-		if (balus >= 0) {
-			/* the scene's own (with what stands on its posts) a little taller */
-			float bx = side ? tw + slab * 0.55f : -tw - slab * 0.55f, bh = balus == P3T_BALUSTRADE ? 46 : 60;
+		if (balus >= 0 && g_tm[balus][3] == 2)
+			build_balus(v, balus, side, zn, zf);
+		else if (balus >= 0) {
+			float bx = side ? tw + slab * 0.55f : -tw - slab * 0.55f, bh = 46;
 			float L = bh * (float) g_tw[balus] / (float) g_th[balus];
 			const float B[4][3] = { { bx, 6, zn }, { bx, 6, zf }, { bx, 6 + bh, zf }, { bx, 6 + bh, zn } };
 			const float BU[4][2] = { { zn / L, 1 }, { zf / L, 1 }, { zf / L, 0 }, { zn / L, 0 } };
