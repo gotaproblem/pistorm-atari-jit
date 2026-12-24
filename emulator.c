@@ -1676,6 +1676,17 @@ static void *ipl_task(void *)
             (isr & 0x00FFu) == 0x00FFu || (isr & 0xFF00u) == 0xFF00u ||
             orph_n > 1)
         {
+          /* more than one channel in service and pending again, on a clean
+           * read: not acted on (see above), but say so - a freeze with the
+           * MFP's interrupts gone shows it here */
+          static unsigned multi_n;
+          if (!wb && orph_n > 1 && isr != 0xFFFFu && ipr != 0xFFFFu &&
+              (multi_n < 8 || !(multi_n & 63)))
+            fprintf(stderr, "[MFP-WD] %d channels in service and pending again "
+                    "(isr=%04X ipr=%04X) - not acted on (count %u)\n",
+                    orph_n, isr, ipr, multi_n + 1);
+          if (!wb && orph_n > 1)
+            multi_n++;
           wd_prev = 0;                       /* invalid: distrust, don't act */
         }
         else
