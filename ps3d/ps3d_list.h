@@ -89,7 +89,7 @@ enum ps3d_tex
 	P3T_BALUSTRADE, P3T_ROAD2, P3T_BELT2, P3T_KERB2,
 	P3T_FONT,                       /* the gates' numbers: 0-9 + - x / */
 	P3T_EL,                         /* each element's own (P3E_*) from here */
-	P3T_N = P3T_EL + 4 * 10
+	P3T_N = P3T_EL + 4 * 12             /* 4 elements of P3E_N */
 };
 
 /* an element's own pictures: P3T_EL + element * P3E_N + one of these */
@@ -99,6 +99,9 @@ enum ps3d_el_tex
 	P3E_ENEMY,                      /* 8 frames walking at us */
 	P3E_GWALK, P3E_GSTOMP, P3E_GFALL,       /* the giant, 4 frames each */
 	P3E_OBST1, P3E_OBST2,
+	P3E_ROAD,                       /* the track's paving (the middle path, the
+	                                   aprons), in place of the common one */
+	P3E_BALUS,                      /* the balustrade along the edges, front on */
 	P3E_N
 };
 

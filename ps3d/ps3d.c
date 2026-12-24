@@ -909,7 +909,19 @@ static void build_ground(const VIEW *v)
 	static const float el_rep[4] = { 450, 900, 600, 500 };
 	int tex = el_tex[v->element & 3];
 	float rep = el_rep[v->element & 3];
-	int road = have(P3T_ROAD2) ? P3T_ROAD2 : P3T_ROAD;
+	/* the scene's own paving if it has one, else the common one */
+	int road = have(el(P3E_ROAD)) ? el(P3E_ROAD) : have(P3T_ROAD2) ? P3T_ROAD2 : P3T_ROAD;
+	float road_rep = road == P3T_ROAD ? 200 : 260;
+	/* with the scene's own paving the kerb stones take its colour */
+	unsigned kt = 0xFFFFFF, kf = 0x8A8A8A, ki = 0x6A6A6A;
+	if (road == el(P3E_ROAD) && g_tm[road][3] == 1) {
+		unsigned r = (unsigned) g_tm[road][0] & 255, g = (unsigned) g_tm[road][1] & 255,
+		         b = (unsigned) g_tm[road][2] & 255;
+		kt = r << 16 | g << 8 | b;
+		kf = (r * 138 / 255) << 16 | (g * 138 / 255) << 8 | (b * 138 / 255);
+		ki = (r * 106 / 255) << 16 | (g * 106 / 255) << 8 | (b * 106 / 255);
+	}
+	int balus = have(el(P3E_BALUS)) ? el(P3E_BALUS) : have(P3T_BALUSTRADE) ? P3T_BALUSTRADE : -1;
 	int belt = have(P3T_BELT2) ? P3T_BELT2 : P3T_BELT;
 	int edge = have(P3T_KERB2) ? P3T_KERB2 : P3T_EDGE;
 
@@ -927,7 +939,7 @@ static void build_ground(const VIEW *v)
 	ground(tex, -150, -200000, 200000, zn, v->camz + 70000.0f, rep, rep, fmodf(drift, rep), sz,
 	       0xFFFFFF, v->element == 2 ? 1.0f : 0.0f);
 	/* the middle path: cobbles, still (the swarm walks over it) */
-	ground(road, 0, -mid, mid, zn, zf, road == P3T_ROAD2 ? 260 : 200, road == P3T_ROAD2 ? 260 : 200, 0, 0, 0xFFFFFF, 0);
+	ground(road, 0, -mid, mid, zn, zf, road_rep, road_rep, 0, 0, 0xFFFFFF, 0);
 	/* the seams */
 	ground(P3T_NONE, 0.5f, -mid - seam, -mid, zn, zf, 1, 1, 0, 0, 0x141414, 0);
 	ground(P3T_NONE, 0.5f, mid, mid + seam, zn, zf, 1, 1, 0, 0, 0x141414, 0);
@@ -935,7 +947,7 @@ static void build_ground(const VIEW *v)
 	for (int side = 0; side < 2; side++) {
 		float x0 = side ? mid + seam : -tw, x1 = side ? tw : -mid - seam;
 		float d = (float) (side ? v->dist_r : v->dist_l), along = (gw - seam) * 800.0f / 512.0f;
-		ground(road, 0, x0, x1, zn, v->endz - 24, 200, 200, 0, 0, 0xFFFFFF, 0);
+		ground(road, 0, x0, x1, zn, v->endz - 24, road_rep, road_rep, 0, 0, 0xFFFFFF, 0);
 		ground(P3T_NONE, 0.2f, x0, x1, v->endz - 24, v->endz, 1, 1, 0, 0, 0x181410, 0);
 		ground(belt, 0, x0, x1, v->endz, zf, gw - seam, along, x0,
 		       -fmodf(d, along * 64), 0xFFFFFF, 0);
@@ -945,23 +957,24 @@ static void build_ground(const VIEW *v)
 	for (int side = 0; side < 2; side++) {
 		float x0 = side ? tw : -tw - slab, x1 = side ? tw + slab : -tw;
 		float along = slab * 766.0f / 124.0f;
-		ground(edge, 6, x0, x1, zn, zf, slab, along, x0, 0, 0xFFFFFF, 0);
+		ground(edge, 6, x0, x1, zn, zf, slab, along, x0, 0, kt, 0);
 		float xo = side ? x1 : x0;
 		const float P[4][3] = { { xo, 6, zn }, { xo, 6, zf }, { xo, -150, zf }, { xo, -150, zn } };
 		const float UV[4][2] = { { 0, zn / along }, { 0, zf / along }, { 1, zf / along },
 		                         { 1, zn / along } };
-		quad(&b_world[edge], P, UV, 0x8A8A8A, 1.0f, 1.0f, 0);
+		quad(&b_world[edge], P, UV, kf, 1.0f, 1.0f, 0);
 		/* the kerb's inner face, the 6 units up from the track */
 		float xi = side ? x0 : x1;
 		const float Q[4][3] = { { xi, 0, zn }, { xi, 0, zf }, { xi, 6, zf }, { xi, 6, zn } };
-		quad(&b_world[edge], Q, UV, 0x6A6A6A, 1.0f, 1.0f, 0);
+		quad(&b_world[edge], Q, UV, ki, 1.0f, 1.0f, 0);
 		/* the balustrade along the edge */
-		if (have(P3T_BALUSTRADE)) {
-			float bx = side ? tw + slab * 0.55f : -tw - slab * 0.55f, bh = 46;
-			float L = bh * (float) g_tw[P3T_BALUSTRADE] / (float) g_th[P3T_BALUSTRADE];
+		if (balus >= 0) {
+			/* the scene's own (with what stands on its posts) a little taller */
+			float bx = side ? tw + slab * 0.55f : -tw - slab * 0.55f, bh = balus == P3T_BALUSTRADE ? 46 : 60;
+			float L = bh * (float) g_tw[balus] / (float) g_th[balus];
 			const float B[4][3] = { { bx, 6, zn }, { bx, 6, zf }, { bx, 6 + bh, zf }, { bx, 6 + bh, zn } };
 			const float BU[4][2] = { { zn / L, 1 }, { zf / L, 1 }, { zf / L, 0 }, { zn / L, 0 } };
-			quad(&b_world[P3T_BALUSTRADE], B, BU, 0xFFFFFF, 1.0f, 1.0f, 0);
+			quad(&b_world[balus], B, BU, 0xFFFFFF, 1.0f, 1.0f, 0);
 		}
 	}
 }
