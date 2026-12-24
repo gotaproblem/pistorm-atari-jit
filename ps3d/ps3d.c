@@ -910,15 +910,20 @@ static int text_font(const VIEW *v, const char *s, int n, float x, float y, floa
  * post is and where the rail's and the posts' tops are */
 static void build_balus(const VIEW *v, int id, int side, float zn, float zf)
 {
-	const float bh = 60, y0 = 6;
+	/* its height: the castle bridge's own (per-mille of the track's width,
+	 * from mk3d), else 60 */
+	const float y0 = 6;
+	float bh = g_tm[id][3] > 2 ? (float) g_tm[id][3] * 2.0f * (v->tw + v->slab) / 1000.0f : 60.0f;
 	float L = bh * (float) g_tw[id] / (float) g_th[id];
 	float pu = (float) g_tm[id][0] / 1000.0f;               /* post half width, of a bay */
 	float vr = (float) g_tm[id][1] / 1000.0f, vp = (float) g_tm[id][2] / 1000.0f;
 	float s = side ? 1.0f : -1.0f;                          /* outwards */
 	float dir = side ? -1.0f : 1.0f;                        /* reads left to right from the track */
-	float bx = s * (v->tw + v->slab * 0.55f);
 	float pz = pu * L;                                      /* the post's half width along the track */
-	float hp = fminf(pz, v->slab * 0.42f), hr = hp * 0.45f; /* half depths: post, rail */
+	float hp = fminf(pz, v->slab * 0.9f), hr = hp * 0.45f;  /* half depths: post, rail */
+	/* the posts' outer faces flush with the kerb's: where the castle's
+	 * bridge begins, its posts' outer faces are its painted width */
+	float bx = s * (v->tw + v->slab - hp);
 	float yr = y0 + bh * (1.0f - vr), yp = y0 + bh * (1.0f - vp);
 	BATCH *b = &b_world[id];
 
@@ -959,9 +964,36 @@ static void build_balus(const VIEW *v, int id, int side, float zn, float zf)
 	}
 }
 
+/* the castle at the track's far end, if the scene has one: its picture,
+ * and where it stands */
+static int castle_id(const VIEW *v)
+{
+	int id = have(el(P3E_CASTLE)) ? el(P3E_CASTLE) :
+	         v->element == 0 ? P3T_SKYCASTLE : v->element == 3 ? P3T_CASTLE : -1;
+	if (id < 0 || g_tex[id] == g_tex[P3T_NONE] || g_tm[id][1] <= 0)
+		return -1;
+	return id;
+}
+
+static float castle_z(const VIEW *v)
+{
+	return v->fogz * 0.72f;
+}
+
+/* the belts stop this far short of the castle: the last stretch is paved
+ * across, the road running on into the castle's bridge */
+#define BELT_STOP 1600.0f
+
 static void build_ground(const VIEW *v)
 {
 	float zn = v->camz + v->znear * 0.5f, zf = v->camz + v->fogz * 1.6f;
+	/* with a castle the track ends at it: its own bridge carries on (the
+	 * track running on behind it showed past its sides, higher up) */
+	float zbelt = zf;
+	if (castle_id(v) >= 0) {
+		zf = fminf(zf, castle_z(v));
+		zbelt = fmaxf(zn, zf - BELT_STOP);
+	}
 	float tw = v->tw, gw = v->gw, seam = v->seam, slab = v->slab, mid = tw - gw;
 	static const int el_tex[4] = { P3T_CLOUDS, P3T_WATER, P3T_EARTH, P3T_LAVA };
 	static const float el_rep[4] = { 450, 900, 600, 500 };
@@ -999,16 +1031,21 @@ static void build_ground(const VIEW *v)
 	/* the middle path: cobbles, still (the swarm walks over it) */
 	ground(road, 0, -mid, mid, zn, zf, road_rep, road_rep, 0, 0, 0xFFFFFF, 0);
 	/* the seams */
-	ground(P3T_NONE, 0.5f, -mid - seam, -mid, zn, zf, 1, 1, 0, 0, 0x141414, 0);
-	ground(P3T_NONE, 0.5f, mid, mid + seam, zn, zf, 1, 1, 0, 0, 0x141414, 0);
+	ground(P3T_NONE, 0.5f, -mid - seam, -mid, zn, zbelt, 1, 1, 0, 0, 0x141414, 0);
+	ground(P3T_NONE, 0.5f, mid, mid + seam, zn, zbelt, 1, 1, 0, 0, 0x141414, 0);
 	/* the apron in front of the squad, the roller's shadow, the belts */
 	for (int side = 0; side < 2; side++) {
 		float x0 = side ? mid + seam : -tw, x1 = side ? tw : -mid - seam;
 		float d = (float) (side ? v->dist_r : v->dist_l), along = (gw - seam) * 800.0f / 512.0f;
 		ground(road, 0, x0, x1, zn, v->endz - 24, road_rep, road_rep, 0, 0, 0xFFFFFF, 0);
 		ground(P3T_NONE, 0.2f, x0, x1, v->endz - 24, v->endz, 1, 1, 0, 0, 0x181410, 0);
-		ground(belt, 0, x0, x1, v->endz, zf, gw - seam, along, x0,
+		ground(belt, 0, x0, x1, v->endz, zbelt, gw - seam, along, x0,
 		       -fmodf(d, along * 64), 0xFFFFFF, 0);
+		/* past the belts' end, paving across, the seam and the belt lane's
+		 * own side included, to the castle */
+		if (zbelt < zf)
+			ground(road, 0, side ? mid : -tw, side ? tw : -mid, zbelt, zf, road_rep, road_rep,
+			       0, 0, 0xFFFFFF, 0);
 	}
 	/* the kerbs: the edge stones, a little raised, with a face down to the
 	 * element below */
@@ -1026,7 +1063,7 @@ static void build_ground(const VIEW *v)
 		const float Q[4][3] = { { xi, 0, zn }, { xi, 0, zf }, { xi, 6, zf }, { xi, 6, zn } };
 		quad(&b_world[edge], Q, UV, ki, 1.0f, 1.0f, 0);
 		/* the balustrade along the edge */
-		if (balus >= 0 && g_tm[balus][3] == 2)
+		if (balus >= 0 && g_tm[balus][3] >= 2)
 			build_balus(v, balus, side, zn, zf);
 		else if (balus >= 0) {
 			float bx = side ? tw + slab * 0.55f : -tw - slab * 0.55f, bh = 46;
@@ -1041,11 +1078,10 @@ static void build_ground(const VIEW *v)
 /* the castle at the end of the road: its bridge's end on the track */
 static void build_castle(const VIEW *v)
 {
-	int id = have(el(P3E_CASTLE)) ? el(P3E_CASTLE) :
-	         v->element == 0 ? P3T_SKYCASTLE : v->element == 3 ? P3T_CASTLE : -1;
-	if (id < 0 || g_tex[id] == g_tex[P3T_NONE] || g_tm[id][1] <= 0)
+	int id = castle_id(v);
+	if (id < 0)
 		return;
-	float z = v->fogz * 0.72f;
+	float z = castle_z(v);
 	float hw = 2.0f * (v->tw + v->slab) * 1000.0f / (float) g_tm[id][1];   /* its height */
 	float ww = hw * (float) g_tw[id] / (float) g_th[id];
 	float y0 = -hw * (1000.0f - (float) g_tm[id][0]) / 1000.0f;
