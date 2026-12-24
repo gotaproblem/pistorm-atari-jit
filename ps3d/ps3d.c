@@ -262,6 +262,9 @@ static const char *VS_W =
 	"     * the painting over the rows just under its foot (and is the\n" \
 	"     * painting itself above that), not into a flat haze */\n" \
 	"    float r = clamp(1.0 - (gl_FragCoord.y - pr2.z) / 20.0, 0.0, 1.0);\n" \
+	"    /* only the far ground: a giant's head above the horizon line is\n" \
+	"     * nearer than the haze and must stay in front of the painting */\n" \
+	"    r *= clamp((d - fogz) / fogz, 0.0, 1.0);\n" \
 	"    f = max(min(f, 0.55), r * r * (3.0 - 2.0 * r));\n" \
 	"    return f < 0.004 ? c : mix(c, haze_at(), f); }\n" \
 	"  if (f < 0.004) return c;\n" \
