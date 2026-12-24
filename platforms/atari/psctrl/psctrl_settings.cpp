@@ -422,8 +422,9 @@ static int bs_ttram_size(const struct ps_item *it, int v)
 /* --- JIT -------------------------------------------------------------- */
 
 /*
- * jit_power. 1..6 is the compiled-chain budget on a log2 ladder
- * (256 << (n-1), so 3 == the 1024 default), and it is a plain store to
+ * jit_power. 1..8 is the compiled-chain budget on a log2 ladder
+ * (256 << (n-1), so 3 == the 1024 default, 8 == 32768; 7 and 8 were
+ * added on 22 Dec 2026 to see what the budget does past 8192), and it is a plain store to
  * pissoff_value - the knob worth A/B-ing against a running game. 0 means
  * JIT off, which is cachesize = 0, which is alloc_cache(), which is
  * deferred. One control, two classes; the dialog is told LIVE and the
@@ -433,7 +434,7 @@ static int power_of_mult(int mult)
 {
   int n = 1, m = 256;
 
-  while (m < mult && n < 6) { m <<= 1; n++; }
+  while (m < mult && n < 8) { m <<= 1; n++; }
   return n;
 }
 
@@ -448,7 +449,7 @@ static int jg_power(const struct ps_item *it)
 static int js_power(const struct ps_item *it, int v)
 {
   (void)it;
-  if (v < 0 || v > 6)
+  if (v < 0 || v > 8)
     return PS_R_REJECT;
   if (g_cfg_loading) {
     /* from the .cfg: on/off is cfg->jit (config_file.c), which
@@ -733,7 +734,7 @@ static const struct ps_item g_items[] = {
 
 /* ------------------------------------------------------------- JIT --- */
 ITEM("jit_power", "JIT power", PS_TAB_JIT, PS_K_INT, PS_C_LIVE, PS_U_NONE,
-     0, 6, 1, NULL, 0, 0, NULL, jg_power, js_power, NULL),
+     0, 8, 1, NULL, 0, 0, NULL, jg_power, js_power, NULL),
 ITEM("jit_cache", "Translation cache", PS_TAB_JIT, PS_K_ENUM, PS_C_DEFER,
      PS_U_NONE, 0, 4, 1, L_cache, 5, PS_F_NEWLINE, NULL, jg_cache, js_cache, NULL),
 /* tgt makes these .cfg keys (`compnf 0`); the value shown is currprefs */
