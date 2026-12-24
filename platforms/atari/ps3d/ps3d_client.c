@@ -17,6 +17,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <dirent.h>
+#include <signal.h>
 
 #include "ps3d_client.h"
 #include "../../../ps3d/ps3d_proto.h"
@@ -77,6 +79,37 @@ static void stop(void)
   }
 }
 
+/* shared memory left by earlier emulators that did not close the renderer
+ * (stopped with Ctrl-C, or killed): 8.4 MB of RAM each in /dev/shm until a
+ * reboot. Any /dev/shm/ps3d-<pid> whose emulator is gone is removed */
+static void sweep_stale(void)
+{
+  DIR *d = opendir("/dev/shm");
+  struct dirent *e;
+  int n = 0;
+
+  if (!d)
+    return;
+  while ((e = readdir(d)) != NULL) {
+    char *end;
+    long pid;
+    if (strncmp(e->d_name, "ps3d-", 5))
+      continue;
+    pid = strtol(e->d_name + 5, &end, 10);
+    if (*end || pid <= 0 || pid == (long) getpid())
+      continue;
+    if (kill((pid_t) pid, 0) == 0 || errno != ESRCH)
+      continue;                /* its emulator is still running */
+    char nm[80];
+    snprintf(nm, sizeof nm, "/%s", e->d_name);
+    if (shm_unlink(nm) == 0)
+      n++;
+  }
+  closedir(d);
+  if (n)
+    fprintf(stderr, "[PS3D] removed %d stale shared-memory block(s) from /dev/shm\n", n);
+}
+
 int ps3d_open(const char *pak)
 {
   int p[2], fd;
@@ -91,6 +124,13 @@ int ps3d_open(const char *pak)
   if (shm && child > 0)
     fprintf(stderr, "[PS3D] %s is new or changed: restarting the renderer\n", pak);
   stop();
+  {
+    static int swept;
+    if (!swept) {
+      swept = 1;
+      sweep_stale();
+    }
+  }
   snprintf(pak_path, sizeof pak_path, "%s", pak);
   if (stat(pak, &pak_st) != 0)
     memset(&pak_st, 0, sizeof pak_st);

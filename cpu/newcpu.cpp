@@ -5087,6 +5087,7 @@ static void pistorm_dump_stack_longs(const char *tag, uae_u32 sp)
  * exception, which leaves nothing else in the log. Called from
  * emulator.c's orderly_teardown after the CPU thread has been told to
  * stop. */
+static void pistorm_mfp_exit_dump(void);
 extern "C" void pistorm_exit_state_dump(void)
 {
 	if (!pistorm_cpu_diag())
@@ -5141,6 +5142,7 @@ extern "C" void pistorm_exit_state_dump(void)
 		}
 	}
 	void pistorm_exc_ring_dump(void);
+	pistorm_mfp_exit_dump();
 	pistorm_exc_ring_dump();
 #if CPU_PC_RING
 	fprintf(stderr, "[PCRING] last 256 pcs:opcode executed, oldest first:");
@@ -5201,6 +5203,87 @@ extern "C" void pistorm_reset_state_dump(void)
 extern "C" unsigned pistorm_pc_ring_get(unsigned k)
 {
 	return pistorm_pc_ring[(pistorm_pc_ring_i + k) & 255];
+}
+
+/* The last level-6 interrupts and what became of each IACK: what the bus
+ * gave (FFFE = the cycle failed), the vector delivered, and the path the
+ * repair logic in do_interrupt() took. For a freeze with the MFP's
+ * interrupts gone (Timer C, the keyboard ACIA): the exit dump shows them
+ * with the MFP's own registers. Paths: R real vector, F failed - retry,
+ * S ISR fast (BCM2837), C candidate, I ISR recovered, L live (kept
+ * latched), D stale (dropped), B bad vector - ISR delivered, b bad vector -
+ * retry, H hub/other */
+struct pistorm_l6_e { uint64_t t; uae_u32 pc; uae_u16 raw, vec; char path; uae_u8 taken, sr; };
+#define L6RING_N 256u
+static pistorm_l6_e pistorm_l6ring[L6RING_N];
+static unsigned pistorm_l6ring_i;
+static uint32_t pistorm_l6_paths[128];
+static void pistorm_l6_rec(uae_u16 raw, char path, int taken)
+{
+	extern uae_u16 pistorm_iack_vector;
+	pistorm_l6_e *e = &pistorm_l6ring[pistorm_l6ring_i++ & (L6RING_N - 1)];
+	uint64_t t;
+	__asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+	e->t = t;
+	e->pc = m68k_getpc();
+	e->raw = raw;
+	e->vec = (uae_u16)(pistorm_iack_vector & 0xFFFFu);
+	e->path = path;
+	e->taken = (uae_u8)taken;
+	e->sr = (uae_u8)(regs.sr >> 8);
+	pistorm_l6_paths[(unsigned char)path & 127]++;
+}
+
+extern "C" uint8_t ps_read_8_quiet(uint32_t addr, uint8_t fc_value, uint8_t *berr_out);
+static void pistorm_mfp_exit_dump(void)
+{
+#ifdef PISTORM_ATARI
+	static const struct { uae_u32 a; const char *n; } r[] = {
+		{ 0xFFFA01u, "gpip" }, { 0xFFFA03u, "aer" }, { 0xFFFA05u, "ddr" },
+		{ 0xFFFA07u, "iera" }, { 0xFFFA09u, "ierb" }, { 0xFFFA0Bu, "ipra" },
+		{ 0xFFFA0Du, "iprb" }, { 0xFFFA0Fu, "isra" }, { 0xFFFA11u, "isrb" },
+		{ 0xFFFA13u, "imra" }, { 0xFFFA15u, "imrb" }, { 0xFFFA17u, "vr" },
+		{ 0xFFFA19u, "tacr" }, { 0xFFFA1Bu, "tbcr" }, { 0xFFFA1Du, "tcdcr" },
+		{ 0xFFFC00u, "kbd-acia-ctl" },
+	};
+	fprintf(stderr, "[EXIT-MFP] registers (FC5; '!' = bus error):");
+	for (unsigned i = 0; i < sizeof r / sizeof r[0]; i++) {
+		uint8_t be = 0;
+		const uint8_t v = ps_read_8_quiet(r[i].a, 5, &be);
+		fprintf(stderr, " %s=%02X%s", r[i].n, v, be ? "!" : "");
+	}
+	fprintf(stderr, "\n[EXIT-MFP] g_irq=%u g_irq_mask=%u intmask=%u live-ipl=%u\n",
+		(unsigned)g_irq, (unsigned)g_irq_mask, (unsigned)regs.intmask,
+		(unsigned)atari_live_ipl_level());
+	{
+		extern volatile uint32_t pistorm_mfp_iack_counts[16];
+		fprintf(stderr, "[EXIT-MFP] vectors delivered $40-$4F:");
+		for (int i = 0; i < 16; i++)
+			fprintf(stderr, " %u", (unsigned)pistorm_mfp_iack_counts[i]);
+		fprintf(stderr, "\n[EXIT-MFP] level-6 paths, whole run:");
+		for (int i = 0; i < 128; i++)
+			if (pistorm_l6_paths[i])
+				fprintf(stderr, " %c=%u", i, (unsigned)pistorm_l6_paths[i]);
+		fprintf(stderr, "\n");
+	}
+	const unsigned n = pistorm_l6ring_i < L6RING_N ? pistorm_l6ring_i : L6RING_N;
+	if (n) {
+		uint64_t hz;
+		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+		const pistorm_l6_e *last = &pistorm_l6ring[(pistorm_l6ring_i - 1) & (L6RING_N - 1)];
+		uint64_t now;
+		__asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+		fprintf(stderr, "[EXIT-L6] last %u level-6 interrupts, oldest first; the last was %.0f ms "
+		        "before this dump. t_ms (to the last) path raw->vec taken sr pc\n", n,
+		        hz ? (double)(now - last->t) * 1e3 / (double)hz : 0.0);
+		for (unsigned k = 0; k < n; k++) {
+			const pistorm_l6_e *e = &pistorm_l6ring[(pistorm_l6ring_i - n + k) & (L6RING_N - 1)];
+			fprintf(stderr, "[EXIT-L6] %9.3f %c %04X->%04X %u %02X %08X\n",
+				hz ? -(double)(last->t - e->t) * 1e3 / (double)hz : 0.0,
+				e->path, e->raw, e->vec, e->taken, e->sr, e->pc);
+		}
+	}
+#endif
 }
 
 void pistorm_exc_ring_dump(void)
@@ -6010,9 +6093,12 @@ static void do_interrupt (int nr)
 #if (1)
 	/* a DSP host-port vector is the DSP's IVR: none of the MFP repair
 	 * below applies (it would take $FF for a garbled MFP byte) */
+	const uae_u16 l6_raw = (uae_u16)(pistorm_iack_vector & 0xFFFFu);
+	char l6_path = 'H';
 	if (nr == 6 && !pistorm_iack_dsp)
 	{
 		const uae_u8 vec = pistorm_iack_vector & 0xff;
+		l6_path = 'R';
 		static uint32_t noack_retries;
 		static uae_u8 noack_candidate_vec;
 
@@ -6053,6 +6139,7 @@ static void do_interrupt (int nr)
 			{
 				static uint32_t fast_recover_count;
 				pistorm_iack_vector = early_isr_vector;
+				l6_path = 'S';
 				if (ATARI_MFP_IACK_DIAG && (fast_recover_count < 8 || (fast_recover_count & 0x3ff) == 0))
 				{
 					fprintf(stderr, "[MFPACK->ISRFAST] vec=%02X pc=%08X stopped=%d count=%u\n",
@@ -6065,6 +6152,7 @@ static void do_interrupt (int nr)
 			}
 			else if (++noack_retries < 2)
 			{
+				l6_path = 'F';
 				pistorm_iack_vector = 0xFFFF;
 				interrupt_taken = false;
 				clear_irq_latch = false;
@@ -6073,6 +6161,7 @@ static void do_interrupt (int nr)
 			{
 				static uint32_t last_iack_count;
 				pistorm_iack_vector = noack_candidate_vec;
+				l6_path = 'C';
 				if (ATARI_MFP_IACK_DIAG && (last_iack_count < 8 || (last_iack_count & 0x3ff) == 0))
 				{
 					fprintf(stderr, "[MFPACK->CANDNOACK] vec=%02X pc=%08X stopped=%d count=%u\n",
@@ -6093,6 +6182,7 @@ static void do_interrupt (int nr)
 					if (isr_vector >= 0x40 && isr_vector <= 0x4F)
 					{
 						pistorm_iack_vector = isr_vector;
+						l6_path = 'I';
 						if (ATARI_MFP_IACK_DIAG && (isr_recover_count < 8 || (isr_recover_count & 0x3ff) == 0))
 						{
 							fprintf(stderr,
@@ -6110,6 +6200,7 @@ static void do_interrupt (int nr)
 
 						if (live_ipl == nr || live_ipl == 0xff)
 						{
+							l6_path = 'L';
 							clear_irq_latch = false;
 							if (ATARI_MFP_IACK_DIAG && (live_noack_count < 8 || (live_noack_count & 0x3ff) == 0))
 							{
@@ -6122,6 +6213,7 @@ static void do_interrupt (int nr)
 						}
 						else
 						{
+							l6_path = 'D';
 							clear_irq_latch = true;
 							if (ATARI_MFP_IACK_DIAG && (stale_noack_count < 8 || (stale_noack_count & 0x3ff) == 0))
 							{
@@ -6160,6 +6252,7 @@ static void do_interrupt (int nr)
 			if (isr_vector >= 0x40 && isr_vector <= 0x4F)
 			{
 				pistorm_iack_vector = isr_vector;
+				l6_path = 'B';
 				if (ATARI_MFP_IACK_DIAG && (bad_iack_count < 8 || (bad_iack_count & 0x3ff) == 0))
 				{
 					fprintf(stderr, "[BADMFPACK->ISRDELIVER] iack-vec=%02X recovered=%02X pc=%08X stopped=%d count=%u\n",
@@ -6180,6 +6273,7 @@ static void do_interrupt (int nr)
 						(unsigned)m68k_getpc(), regs.stopped, bad_iack_count + 1);
 				}
 				bad_iack_count++;
+				l6_path = 'b';
 				interrupt_taken = false;
 				/* IACK GUARD (in-range vector, channel not enabled): drop
 				 * the latch - the sampler latches level 6 again within one
@@ -6193,6 +6287,8 @@ static void do_interrupt (int nr)
 			noack_candidate_vec = 0;
 		}
 	}
+	if (nr == 6)
+		pistorm_l6_rec(l6_raw, l6_path, interrupt_taken ? 1 : 0);
 	if (nr == 6 && !interrupt_taken && pistorm_tl_enabled())
 		pistorm_tl_cpu('Q', (uint8_t)nr, (uint8_t)(pistorm_iack_vector & 0xFFu),
 		               (uint8_t)((interrupt_taken ? 1 : 0) | (clear_irq_latch ? 2 : 0) |
