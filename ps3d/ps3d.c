@@ -1088,9 +1088,13 @@ static void build_sprite(const unsigned char *r)
 			wob = 1.0f + 0.07f * sinf(t * 0.31f + x * 0.01f);
 		if (part == P3E_OBST2 && el == 3)
 			br = 1.0f + 0.12f * sinf(t * 0.9f + x) + 0.08f * sinf(t * 2.3f);
-		spr_add(P3T_NONE, 0, x, 0.5f, z + 1, w * 1.1f, w * 0.45f, 0x000000, 0.5f, 1.0f);
+		/* y: how far it is sunk into the ground, in 1/1000 of its height
+		 * (it rises out of it and sinks back; the path hides the rest); its
+		 * shadow comes and goes with it */
+		float up = 1.0f + (y < -1000 ? -1000 : y > 0 ? 0 : y) / 1000.0f;
+		spr_add(P3T_NONE, 0, x, 0.5f, z + 1, w * 1.1f, w * 0.45f, 0x000000, 0.5f * up, 1.0f);
 		g_spr[g_nspr - 1].flat = 1;
-		spr_add(tex, 0, x, y, z, w * wob, h * (2.0f - wob), tint, a, br);
+		spr_add(tex, 0, x, -(1.0f - up) * h * (2.0f - wob), z, w * wob, h * (2.0f - wob), tint, a, br);
 		return;
 	}
 	if (!(fl & P3S_ADD)) {
