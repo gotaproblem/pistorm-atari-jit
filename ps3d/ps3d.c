@@ -135,6 +135,7 @@ static GLuint program(const char *vs, const char *fs)
 static GLuint g_tex[P3T_N];
 static GLuint g_dot;              /* a soft round spot: the sparks and bits */
 static int g_tw[P3T_N], g_th[P3T_N], g_talpha[P3T_N];
+static long g_t;                  /* the game's step: the obstacles' motion, the portal's frames */
 static short g_tm[P3T_N][4];             /* the castles' bridge metrics */
 static float g_aniso;
 
@@ -1084,7 +1085,19 @@ static void build_box(const VIEW *v, const unsigned char *r)
 		 * the far end. Its thickness: the same picture in slices back to
 		 * x0, darker. The soldiers wait behind its plasma and step out of
 		 * it towards the track */
-		static const float PU[4][2] = { { 1, 1 }, { 0, 1 }, { 0, 0 }, { 1, 0 } };
+		/* animated (portal.gif): a grid of frames, played at 10 a second */
+		float fu0 = 0, fu1 = 1, fv0 = 0, fv1 = 1;
+		int nf = g_tm[P3T_PORTAL2][3], cols = g_tm[P3T_PORTAL2][0], rows = g_tm[P3T_PORTAL2][1];
+		if (nf > 1 && cols > 0 && rows > 0) {
+			int f = (int) ((g_t * 10 / 67) % nf);
+			float cw = 1.0f / (float) cols, ch = 1.0f / (float) rows;
+			float pu = 2.0f / (float) g_tw[P3T_PORTAL2], pv = 2.0f / (float) g_th[P3T_PORTAL2];
+			fu0 = (float) (f % cols) * cw + pu;
+			fu1 = fu0 + cw - 2 * pu;
+			fv0 = (float) (f / cols) * ch + pv;
+			fv1 = fv0 + ch - 2 * pv;
+		}
+		const float PU[4][2] = { { fu1, fv1 }, { fu0, fv1 }, { fu0, fv0 }, { fu1, fv0 } };
 		for (int k = 0; k <= 6; k++) {
 			float x = x1 - (x1 - x0) * 0.5f * (float) k / 6.0f;
 			const float P[4][3] = { { x, y0, z0 }, { x, y0, z1 }, { x, y1, z1 }, { x, y1, z0 } };
@@ -1131,7 +1144,6 @@ static void build_box(const VIEW *v, const unsigned char *r)
 	}
 }
 
-static long g_t;                  /* the game's step, for the obstacles' motion */
 
 static void build_sprite(const unsigned char *r)
 {
