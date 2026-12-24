@@ -28,6 +28,11 @@ static char shm_name[64];
 static int kick_fd = -1;
 static pid_t child;
 static uint32_t taken;
+/* the pack the running renderer loaded: a renderer still running from an
+ * earlier game has that pack's pictures, so a new or rebuilt pack (or
+ * another path) starts it afresh */
+static char pak_path[512];
+static struct stat pak_st;
 
 /* where the renderer is: PS3D_BIN, or ps3d/ps3d beside the emulator */
 static void bin_path(char *out, size_t len)
@@ -78,9 +83,17 @@ int ps3d_open(const char *pak)
   char bin[600];
   posix_spawn_file_actions_t fa;
 
-  if (shm && child > 0 && waitpid(child, NULL, WNOHANG) == 0 && shm->state != PS3D_ST_FAILED)
-    return 1;                  /* running */
+  struct stat st;
+  int same = stat(pak, &st) == 0 && !strcmp(pak, pak_path) && st.st_size == pak_st.st_size &&
+             st.st_mtime == pak_st.st_mtime && st.st_ino == pak_st.st_ino;
+  if (same && shm && child > 0 && waitpid(child, NULL, WNOHANG) == 0 && shm->state != PS3D_ST_FAILED)
+    return 1;                  /* running, with this pack */
+  if (shm && child > 0)
+    fprintf(stderr, "[PS3D] %s is new or changed: restarting the renderer\n", pak);
   stop();
+  snprintf(pak_path, sizeof pak_path, "%s", pak);
+  if (stat(pak, &pak_st) != 0)
+    memset(&pak_st, 0, sizeof pak_st);
   snprintf(shm_name, sizeof shm_name, "/ps3d-%d", (int) getpid());
   shm_unlink(shm_name);
   fd = shm_open(shm_name, O_RDWR | O_CREAT | O_EXCL, 0600);
