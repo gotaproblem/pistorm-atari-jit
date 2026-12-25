@@ -50,12 +50,14 @@ enum ps3d_rec
 	 * cycle), s16 facing (degrees, 0 = away from the camera, towards the
 	 * enemy; 180 = towards the camera); u32 tint; u16 flash (0..255 white),
 	 * u16 squash (256 = full height); s16 param (anim's own: a stomp's
-	 * raise 0..256, a fall's steps), s16 look (which giant) */
+	 * raise 0..256, a fall's steps), s16 look (which giant; the squad's
+	 * tier: 0 the archer, 1 knight, 2 champion, 3 hero) */
 	P3_FIG = 4,
 
 	/* a flat picture standing upright facing the camera: u16 texture,
 	 * u16 flags (P3S_*); s32 x y z (bottom middle); s32 w h; u32 tint
-	 * (multiplies), u16 alpha (0..256), u16 spare */
+	 * (multiplies), u16 alpha (0..256), u16 frame (of a sheet, 0 the
+	 * first) */
 	P3_SPRITE = 5,
 
 	/* a 2D rectangle over everything, screen pixels: s16 x y w h; u32
@@ -89,7 +91,17 @@ enum ps3d_tex
 	P3T_BALUSTRADE, P3T_ROAD2, P3T_BELT2, P3T_KERB2,
 	P3T_FONT,                       /* the gates' numbers: 0-9 + - x / */
 	P3T_EL,                         /* each element's own (P3E_*) from here */
-	P3T_N = P3T_EL + 4 * 12             /* 4 elements of P3E_N */
+	/* the squad's tiers (P3_FIG P3M_SOLDIER, look 1..3), after the 4
+	 * elements of P3E_N: walk 8 frames, shoot 6 (stand, nock, draw, full
+	 * draw, loose, follow through), cheer 6 */
+	P3T_KN_WALK = P3T_EL + 4 * 12, P3T_KN_SHOOT, P3T_KN_CHEER,
+	P3T_CH_WALK, P3T_CH_SHOOT, P3T_CH_CHEER,
+	P3T_HE_WALK, P3T_HE_SHOOT, P3T_HE_CHEER,
+	P3T_ARROWK,                     /* the knights' and champions' arrow */
+	P3T_ARROWH,                     /* the hero's, with its trail */
+	P3T_BURST,                      /* light, 4 frames: a hero arrow's hit */
+	P3T_COLUMN,                     /* light, 8 frames: a change of tier */
+	P3T_N
 };
 
 /* an element's own pictures: P3T_EL + element * P3E_N + one of these */
@@ -121,7 +133,8 @@ enum ps3d_anim
 	P3A_WALK,               /* phase through the stride */
 	P3A_RUN,
 	P3A_STOMP,              /* a giant: param = the boot's raise, 0..256 */
-	P3A_FALL                /* param = steps since it fell */
+	P3A_FALL,               /* param = steps since it fell */
+	P3A_CHEER               /* the squad at a level's end: phase through it */
 };
 
 /* P3_BOX flags */

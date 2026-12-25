@@ -784,14 +784,38 @@ static void spr_build(void)
 static float g_aimx;              /* the x the squad shoots towards */
 
 static int fig_sprite(int model, int anim, float x, float y, float z, float h, int phase,
-                      float par, unsigned long tint, float flash, float squash, long t)
+                      float par, unsigned long tint, float flash, float squash, long t, int look)
 {
 	int tex = 0, frame = 0, mirror = 0;
 	float k = 1.0f;
 
 	(void) tint;
 	(void) t;
-	if (model == P3M_SOLDIER) {
+	if (model == P3M_SOLDIER && look >= 1 && look <= 3 && have(P3T_KN_WALK + (look - 1) * 3)) {
+		/* a tier (knight, champion, hero): its own walk, shoot and cheer;
+		 * the shoot's frames: stand, nock, draw, full draw, loose, follow
+		 * through - param counts down from the shot (3 .. 1) */
+		int base = P3T_KN_WALK + (look - 1) * 3;
+		if (anim == P3A_CHEER && have(base + 2)) {
+			tex = base + 2;
+			frame = phase * 6 / 256;
+		} else if (anim != P3A_STAND || !have(base + 1)) {
+			tex = base;
+			frame = phase * 8 / 256;
+		} else {
+			int shot = (int) (par * 256.0f + 0.5f);
+			tex = base + 1;
+			frame = shot >= 3 ? 3 : shot == 2 ? 4 : shot == 1 ? 5 : 0;
+			mirror = shot > 0 && g_aimx > x + 20;
+		}
+		k = 1.55f;
+		if (g_tm[tex][0] > 0)
+			k *= (float) g_tm[tex][0] / 1000.0f;	/* its cell against the walk's */
+	} else if (model == P3M_SOLDIER) {
+		if (anim == P3A_CHEER && have(P3T_SQ_SHOOT)) {
+			tex = P3T_SQ_SHOOT;	/* the archer cheers bow up (the game hops it) */
+			frame = 1;
+		} else
 		if (anim != P3A_STAND && have(P3T_SQ_WALK)) {
 			tex = P3T_SQ_WALK;
 			frame = phase * 8 / 256;
@@ -1188,6 +1212,7 @@ static void build_sprite(const unsigned char *r)
 	float w = (float) s32(r + 16), h = (float) s32(r + 20);
 	unsigned long tint = P3_GET32(r + 24);
 	float a = (float) P3_GET16(r + 28) / 256.0f;
+	int frame = (int) P3_GET16(r + 30);
 	static const float UV[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
 	const float P[4][3] = { { x - w / 2, y, z }, { x + w / 2, y, z }, { x + w / 2, y + h, z },
 	                        { x - w / 2, y + h, z } };
@@ -1220,7 +1245,24 @@ static void build_sprite(const unsigned char *r)
 		return;
 	}
 	if (!(fl & P3S_ADD)) {
-		spr_add(tex, 0, x, y, z, w, h, tint, a, 1.0f);
+		if (w <= 0 && have(tex))
+			w = spr_w(tex, h);
+		spr_add(tex, frame, x, y, z, w, h, tint, a, 1.0f);
+		return;
+	}
+	/* light (added): a sheet's frame; no width = the frame's own shape;
+	 * m[1] = the row y stands for, thousandths of the height up from the
+	 * bottom (the column's pool of light on the ground) */
+	if (have(tex)) {
+		int nf = g_tm[tex][3] > 0 ? g_tm[tex][3] : 1;
+		float u0 = (float) (frame % nf) / (float) nf, u1 = u0 + 1.0f / (float) nf;
+		if (w <= 0)
+			w = spr_w(tex, h);
+		y -= h * (float) g_tm[tex][1] / 1000.0f;
+		const float UVf[4][2] = { { u0, 1 }, { u1, 1 }, { u1, 0 }, { u0, 0 } };
+		const float Pf[4][3] = { { x - w / 2, y, z }, { x + w / 2, y, z }, { x + w / 2, y + h, z },
+		                         { x - w / 2, y + h, z } };
+		quad(&b_add[tex], Pf, UVf, tint, a, 1.0f, 0);
 		return;
 	}
 	quad(&b_add[tex], P, UV, tint, a, 1.0f, 0);
@@ -1432,7 +1474,8 @@ static int render(const unsigned char *L, unsigned long len)
 			float flash = (float) P3_GET16(r + 28) / 256.0f, sq = (float) P3_GET16(r + 30) / 256.0f;
 			float par = anim == P3A_FALL ? (float) s16(r + 32) / 72.0f : (float) s16(r + 32) / 256.0f;
 			g_el = v.element;
-			if (fig_sprite(model, anim, x, y, z, h, s16(r + 20) & 255, par, tint, flash, sq, v.t))
+			if (fig_sprite(model, anim, x, y, z, h, s16(r + 20) & 255, par, tint, flash, sq, v.t,
+			               s16(r + 34)))
 				break;
 			inst_add(x, y, z, h / 2.35f, ph, face, (float) anim, par, tint, flash, sq,
 			         model == P3M_GIANT ? 1.35f : 1.0f);
