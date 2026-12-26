@@ -133,7 +133,15 @@ install:
 
 2:      move.l  TRAP1.w,a0              | ours already in the XBRA chain?
         moveq   #31,d1
-3:      cmp.l   #0x58425241,-12(a0)     | 'XBRA'
+| An XBRA entry can hold 0 (or junk) as its old vector: under Falcon TOS
+| 4.04 one did, and reading -12(0) = $FFFFFFF4 was a bus error (2 bombs at
+| boot, 26 Dec 2026). Stop walking at an address that can't be a handler.
+3:      move.l  a0,d2
+        cmp.l   #0x400,d2               | below $400: vectors/sysvars, not code
+        blo.s   4f
+        btst    #0,d2                   | odd: not code either
+        bne.s   4f
+        cmp.l   #0x58425241,-12(a0)     | 'XBRA'
         bne.s   4f
         cmp.l   #0x50534844,-8(a0)      | 'PSHD'
         beq     in_twice
