@@ -1134,7 +1134,17 @@ static void build_box(const VIEW *v, const unsigned char *r)
 	float u0 = 0, u1 = 1;
 	if (tf == P3T_GATE && have(el(P3E_GATE)))
 		tf = el(P3E_GATE);
-	else if (tf >= P3T_WALL0 && tf <= P3T_WALL4 && have(P3T_WALLD)) {
+	else if (tf >= P3T_GATE1 && tf <= P3T_GATE3) {
+		/* a gate cracked: its stage of the scene's breaking sheet */
+		int sh = P3T_GATED + (g_el & 3);
+		if (have(sh)) {
+			int nf = g_tm[sh][3] > 0 ? g_tm[sh][3] : 6;
+			u0 = (float) (tf - P3T_GATE1 + 1) / (float) nf;
+			u1 = u0 + 1.0f / (float) nf;
+			tf = sh;
+		} else
+			tf = have(el(P3E_GATE)) ? el(P3E_GATE) : P3T_GATE;
+	} else if (tf >= P3T_WALL0 && tf <= P3T_WALL4 && have(P3T_WALLD)) {
 		u0 = (float) (tf - P3T_WALL0) / 5.0f;
 		u1 = u0 + 0.2f;
 		tf = P3T_WALLD;
@@ -1220,7 +1230,8 @@ static void build_sprite(const unsigned char *r)
 	if (tex >= P3T_N) tex = 0;
 	if (tex == P3T_ARROW && have(P3T_ARROW2))
 		tex = P3T_ARROW2;
-	if (tex >= P3T_EL && ((tex - P3T_EL) % P3E_N == P3E_OBST1 || (tex - P3T_EL) % P3E_N == P3E_OBST2)) {
+	if (tex >= P3T_EL && tex < P3T_EL + 4 * P3E_N &&
+	    ((tex - P3T_EL) % P3E_N == P3E_OBST1 || (tex - P3T_EL) % P3E_N == P3E_OBST2)) {
 		/* an obstacle: as wide as the game says, as tall as its picture
 		 * (or the game's height without one); a soft shadow under it, and
 		 * the hazards' own motion - the tornado and the whirlpool churn,

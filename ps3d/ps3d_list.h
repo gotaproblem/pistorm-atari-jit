@@ -102,7 +102,11 @@ enum ps3d_tex
 	P3T_BURST,                      /* light, 4 frames: a hero arrow's hit */
 	P3T_COLUMN,                     /* light, 8 frames: a change of tier */
 	P3T_CRACKS,                     /* 4 frames, more each: a +1 gate shot at */
-	P3T_N
+	P3T_GATE1, P3T_GATE2, P3T_GATE3,  /* a box face: the gate cracked, stages
+	                                   * 1..3 (the scene's P3T_GATED frames) */
+	P3T_GATED,                      /* each scene's (4) gate breaking, 6
+	                                 * frames: whole, 3 cracked, bursting, rubble */
+	P3T_N = P3T_GATED + 4
 };
 
 /* an element's own pictures: P3T_EL + element * P3E_N + one of these */
