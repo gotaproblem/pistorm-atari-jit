@@ -6100,16 +6100,22 @@ static uae_u32 nf_call_psimg(uae_u32 subid, uaecptr params)
         return (uae_u32)-1;
 
       nf_read_string(pathp, gpath, sizeof(gpath));
+      PS_INFO("[PSIMG] load '%s' at %dx%d, %d bpp, %s\n", gpath, w, h, bpp,
+              mode == PSIMG_MODE_FIT ? "fit" : "stretch");
 
       if (!mp3_gemdos_to_host(gpath, host, sizeof(host))) {
         if (gpath[0] == '/')
           snprintf(host, sizeof(host), "%s", gpath);   /* raw host path */
-        else
+        else {
+          PS_INFO("[PSIMG] '%s' is on no HOSTFS drive - no Pi path for it\n", gpath);
           return (uae_u32)-1;
+        }
       }
 
-      if (psimg_load_scaled(host, w, h, bpp, mode, &buf, &len) != 0)
+      if (psimg_load_scaled(host, w, h, bpp, mode, &buf, &len) != 0) {
+        PS_INFO("[PSIMG] %s: not decoded (missing, or not PNG/JPEG/GEM IMG)\n", host);
         return (uae_u32)-1;
+      }
 
       nf_write_buffer(dest, buf, (uae_u32)len);
       psimg_free(buf);
