@@ -101,6 +101,7 @@ enum ps3d_tex
 	P3T_ARROWH,                     /* the hero's, with its trail */
 	P3T_BURST,                      /* light, 4 frames: a hero arrow's hit */
 	P3T_COLUMN,                     /* light, 8 frames: a change of tier */
+	P3T_CRACKS,                     /* 4 frames, more each: a +1 gate shot at */
 	P3T_N
 };
 
