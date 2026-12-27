@@ -2197,6 +2197,7 @@ int ps_st_reset_pin ( void )
  * the caller. Never spins on a lock the CPU thread holds for ever (the
  * stuck case): that case is sensed inside ps_txn_unstick instead. */
 volatile uint32_t ps_last_status;
+volatile uint32_t ps_status_samples;
 
 int ps_power_poll ( void )
 {
@@ -2219,6 +2220,7 @@ int ps_power_poll ( void )
 
   ps_unlock_bus ();
   ps_last_status = status;
+  ps_status_samples++;
   return power_sample (status) ? 1 : 0;
 }
 

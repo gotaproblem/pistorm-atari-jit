@@ -2917,10 +2917,16 @@ static void pistorm_st_reset(void)
   fprintf(stderr, "\n[RESET] Atari RESET asserted (reset button) - stopping, "
                   "will restart when it is released\n");
   orderly_teardown();
-  for (int i = 0; i < 1000 && ps_st_reset_pin() == 1; i++)  /* <= 10 s */
-    usleep(10000);
+  /* held: GPIO4 low, or the CPLD's raw RESET_n (status bit 13) low - the
+   * emulation is stopped, so a plain status read */
+  int held = 1;
+  for (int i = 0; i < 1000 && held; i++) {  /* <= 10 s */
+    held = ps_st_reset_pin() == 1 || !((ps_read_status_reg() >> 8) & 0x2000);
+    if (held)
+      usleep(10000);
+  }
   fprintf(stderr, "[RESET] %s - restarting\n",
-          ps_st_reset_pin() == 1 ? "RESET still low after 10 s" : "RESET released");
+          held ? "RESET still low after 10 s" : "RESET released");
   _exit(42);
 }
 
@@ -3825,6 +3831,17 @@ int main (int argc, char *argv[])
     int rtrace = re && *re == '2';
     int last_raw = -1, last_pin = -1;
     unsigned tick = 0, rlow = 0;
+    /* The ST's RESET line also as the CPLD reads it: status bit 13, raw
+     * M68K_RESET_n, in every power sample (250 ms). On the Pi 5 GPIO4
+     * stays high through a press (27 Dec 2026, pinctrl, every profile),
+     * so the button did nothing; the status word is read through the
+     * bus protocol that works on both Pis. Two fresh samples low in a row
+     * (>= 250 ms) is the button: our own RESET pulse is 15 us. Needs the
+     * power sensing (PISTORM_POWER=0 turns both off); PISTORM_RESET_PIN=0
+     * turns this off with GPIO4. */
+    int ssense = sense && !(re && *re == '0');
+    uint32_t last_samples = 0;
+    unsigned slow = 0;
 
     printf("[MAIN] ST reset button sensing: %s\n",
            rsense ? "on (GPIO4)" :
@@ -3849,6 +3866,12 @@ int main (int argc, char *argv[])
             last_raw = raw;
           }
         }
+      }
+      if (ssense && cpu_emulation_running && ps_status_samples != last_samples) {
+        last_samples = ps_status_samples;
+        slow = ((ps_last_status >> 21) & 1) ? 0 : slow + 1;
+        if (slow >= 2)
+          pistorm_st_reset();           /* exits 42 */
       }
       if (rsense && cpu_emulation_running) {
         rlow = ps_st_reset_pin() == 1 ? rlow + 1 : 0;
