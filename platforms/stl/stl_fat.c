@@ -554,6 +554,31 @@ void fat_close(struct fat_img *im)
 }
 
 int fat_nvol(const struct fat_img *im) { return im->nvol; }
+
+int fat_game_disk(struct fat_img *im)
+{
+    if (im->nvol != 1)
+        return 0;
+    struct vol *v = &im->v[0];
+    if (v->base != 0 || v->type != 12 || !v->psize || v->psize > 3u * 1024 * 1024)
+        return 0;
+    struct fat_ent e;
+    if (fat_list(im, 0, "", &e, 1) != 0)                /* it lists something */
+        return 0;
+    /* a FAT's first two entries are the media byte, then $FFF: m FF FF */
+    uint8_t f[3];
+    if (vrd(im, v, v->fat_off, f, 3) != 0)
+        return 0;
+    if (f[1] != 0xFF || f[2] != 0xFF)
+        return 1;
+    uint8_t s[512];                         /* TOS runs a boot sector of $1234 */
+    if (rd(im, v->swapped, 0, s, 512) != 0)
+        return 0;
+    unsigned sum = 0;
+    for (int i = 0; i < 512; i += 2)
+        sum += (unsigned)s[i] << 8 | s[i + 1];
+    return (sum & 0xFFFF) == 0x1234;
+}
 const char *fat_vol_label(const struct fat_img *im, int v) { return im->v[v].label; }
 int fat_readonly(const struct fat_img *im) { return im->ro; }
 

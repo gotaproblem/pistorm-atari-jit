@@ -1083,6 +1083,12 @@ static void enter_image(struct pane *p, const struct ent *e)
         view_file(p, e);
         return;
     }
+    if (floppy_name(e->name) && fat_game_disk(im)) {
+        fat_close(im);
+        snprintf(msg, sizeof msg, "%.36s: game disk, no files "
+                 "(double-click plays, F3 views)", e->name);
+        return;
+    }
     p->img = im;
     snprintf(p->imgname, sizeof p->imgname, "%s", e->name);
     p->vol = fat_nvol(im) == 1 ? 0 : -1;

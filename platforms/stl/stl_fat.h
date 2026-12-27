@@ -69,6 +69,12 @@ int  fat_image_floppy(int k);
 uint64_t fat_image_bytes(int k);
 int  fat_make_image(const char *path, int k);       /* never over a file */
 
+/* a floppy image that boots a game of its own rather than holding TOS
+ * files: nothing in its root, and its FAT does not start as a FAT does or
+ * its boot sector is executable (Blood Money: a good BPB, a program where
+ * the FAT should be) */
+int  fat_game_disk(struct fat_img *im);
+
 /* the last error, for the message line */
 const char *fat_error(void);
 
