@@ -229,7 +229,6 @@ static struct {
     _Atomic uint32_t isr_polls;
     _Atomic uint32_t ta_events;         /* Timer A frame events raised  */
     _Atomic uint32_t g7_events;         /* STE-style GPIP7 frame edges  */
-    _Atomic uint32_t tai_events;        /* STE-style Timer A input events */
     uint64_t     dropped_tx;
 } F;
 
@@ -969,17 +968,6 @@ static inline void p16(uint32_t a, uint16_t v)
  * when $13C holds a program's handler, not when it is still TOS's
  * monitor-detect handler in ROM, which takes the edge for a monitor
  * swap and reboots. PISTORM_DMASND_GPIP7=0 never, =1 always. */
-static int ste_vec_is_app(uint32_t at)
-{
-    if (!guest_ok(at, 4))
-        return 0;
-    const uint32_t vec = ((uint32_t)F.guest[at] << 24) | ((uint32_t)F.guest[at + 1] << 16) |
-                         ((uint32_t)F.guest[at + 2] << 8) | F.guest[at + 3];
-    const int rom = (vec >= 0x00E00000u && vec < 0x00F00000u) ||
-                    (vec >= 0x00FC0000u && vec < 0x01000000u);
-    return vec != 0 && !rom;
-}
-
 static int ste_gpip7_wanted(void)
 {
     static int mode = -1;
@@ -989,7 +977,13 @@ static int ste_gpip7_wanted(void)
     }
     if (mode != 2)
         return mode;
-    return ste_vec_is_app(0x13C);
+    if (!guest_ok(0x13C, 4))
+        return 0;
+    const uint32_t vec = ((uint32_t)F.guest[0x13C] << 24) | ((uint32_t)F.guest[0x13D] << 16) |
+                         ((uint32_t)F.guest[0x13E] << 8) | F.guest[0x13F];
+    const int rom = (vec >= 0x00E00000u && vec < 0x00F00000u) ||
+                    (vec >= 0x00FC0000u && vec < 0x01000000u);
+    return vec != 0 && !rom;
 }
 
 static void dma_frame_event(int rec)
@@ -1001,23 +995,10 @@ static void dma_frame_event(int rec)
     }
     if (c & (rec ? 0x02 : 0x01))
         mfp_hub_raise(15);
-    else if (!rec && !(c & 0x0F)) {
-        /* no Falcon frame interrupt asked for: what an STE gives at a
-         * frame end - the GPIP7 edge, and an event on Timer A's input
-         * (TAI). ProTracker 2.1 STE (PT_STE.PRG) plays through a 2-byte
-         * repeating buffer it rewrites from Timer A in event-count mode,
-         * one event per frame (27 Dec 2026: $083E38-$083E3A at 12517 Hz,
-         * IERA $21, $FF8900 $00, and silence). The hub ignores the event
-         * unless TACR is 8; a program's own handler on $134 is asked
-         * for, as for GPIP7 on $13C. */
-        if (ste_gpip7_wanted()) {
-            atomic_fetch_add_explicit(&F.g7_events, 1, memory_order_relaxed);
-            mfp_hub_raise(15);
-        }
-        if (ste_vec_is_app(0x134)) {
-            atomic_fetch_add_explicit(&F.tai_events, 1, memory_order_relaxed);
-            mfp_hub_timer_a_event();
-        }
+    else if (!rec && !(c & 0x0F) && ste_gpip7_wanted()) {
+        /* no Falcon frame interrupt asked for: the STE's GPIP7 edge */
+        atomic_fetch_add_explicit(&F.g7_events, 1, memory_order_relaxed);
+        mfp_hub_raise(15);
     }
 }
 
@@ -2080,14 +2061,12 @@ static void *engine(void *arg)
                     uint8_t vr;
                     mfp_hub_snapshot(&ier, &imr, &pend, &isr, &vr);
                     uint32_t iack = mfp_hub_iacks(13);
-                    static uint32_t g7iack0, g7ev0, taiev0;
+                    static uint32_t g7iack0, g7ev0;
                     const uint32_t g7iack = mfp_hub_iacks(15);
                     const uint32_t g7ev = atomic_load(&F.g7_events);
-                    const uint32_t taiev = atomic_load(&F.tai_events);
-                    fprintf(stderr, "[FALCON] 5 s: STE-style frame ends: GPIP7 edges %u (IACKed %u), "
-                            "Timer A input events %u (TACR %02X, Timer A IACKed below)\n",
-                            g7ev - g7ev0, g7iack - g7iack0, taiev - taiev0, mfp_hub_tacr());
-                    g7iack0 = g7iack; g7ev0 = g7ev; taiev0 = taiev;
+                    fprintf(stderr, "[FALCON] 5 s: GPIP7 frame edges %u (IACKed %u)\n",
+                            g7ev - g7ev0, g7iack - g7iack0);
+                    g7iack0 = g7iack; g7ev0 = g7ev;
                     fprintf(stderr, "[FALCON] 5 s: Timer A IACKed %u; MFP shadow IER %04X IMR %04X "
                             "pending %04X in-service %04X VR %02X; CPU latch %u mask %u; "
                             "DMA $%06X in $%06X-$%06X%s, %.0f Hz; same-thread DSP %s "

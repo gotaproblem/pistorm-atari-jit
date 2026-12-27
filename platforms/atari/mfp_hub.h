@@ -113,8 +113,6 @@ int mfp_hub_iack(void);
  * guest last wrote it (TBCR = 8: event count on the display enable) */
 uint8_t mfp_hub_timer_b_vector(void);
 uint8_t mfp_hub_tbcr(void);
-/* Timer A's control register as the guest last wrote it (8 = event count) */
-uint8_t mfp_hub_tacr(void);
 
 /* Diagnostics: virtual IACKs taken on a channel since start. */
 uint32_t mfp_hub_iacks(int ch);
