@@ -228,6 +228,7 @@ static struct {
     /* stall watchdog: the 68k's ISR polls vs host port movement */
     _Atomic uint32_t isr_polls;
     _Atomic uint32_t ta_events;         /* Timer A frame events raised  */
+    _Atomic uint32_t g7_events;         /* STE-style GPIP7 frame edges  */
     uint64_t     dropped_tx;
 } F;
 
@@ -958,6 +959,33 @@ static inline void p16(uint32_t a, uint16_t v)
  * other way round: ACE Tracker's $04 - Timer A after every buffer, the
  * interrupt its whole DSP round trip hangs off - raised MFP-15, which it
  * had not enabled, and its Timer A handler never ran. */
+/* An STE-style player on the Falcon (Paula 2.6: $FF8900 left at $00,
+ * IERA bit 7 on, its own handler on vector $13C) waits for the sound
+ * DMA's frame end on GPIP7 the way an STE gives it - the "DMA active"
+ * line XORed onto GPIP7 - and loops its first buffer for ever without
+ * it (27 Dec 2026: $05659C-$056974 repeating, 25 kHz, no interrupt).
+ * The same rule as the STE's (dmasnd_capture.c g7_deliver): deliver
+ * when $13C holds a program's handler, not when it is still TOS's
+ * monitor-detect handler in ROM, which takes the edge for a monitor
+ * swap and reboots. PISTORM_DMASND_GPIP7=0 never, =1 always. */
+static int ste_gpip7_wanted(void)
+{
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("PISTORM_DMASND_GPIP7");
+        mode = (e && *e == '0') ? 0 : (e && *e == '1') ? 1 : 2;
+    }
+    if (mode != 2)
+        return mode;
+    if (!guest_ok(0x13C, 4))
+        return 0;
+    const uint32_t vec = ((uint32_t)F.guest[0x13C] << 24) | ((uint32_t)F.guest[0x13D] << 16) |
+                         ((uint32_t)F.guest[0x13E] << 8) | F.guest[0x13F];
+    const int rom = (vec >= 0x00E00000u && vec < 0x00F00000u) ||
+                    (vec >= 0x00FC0000u && vec < 0x01000000u);
+    return vec != 0 && !rom;
+}
+
 static void dma_frame_event(int rec)
 {
     uint8_t c = F.reg[0x00];
@@ -967,6 +995,11 @@ static void dma_frame_event(int rec)
     }
     if (c & (rec ? 0x02 : 0x01))
         mfp_hub_raise(15);
+    else if (!rec && !(c & 0x0F) && ste_gpip7_wanted()) {
+        /* no Falcon frame interrupt asked for: the STE's GPIP7 edge */
+        atomic_fetch_add_explicit(&F.g7_events, 1, memory_order_relaxed);
+        mfp_hub_raise(15);
+    }
 }
 
 /* 8 16-bit words of the playback DMA for this frame; 0 if idle */
@@ -2015,6 +2048,12 @@ static void *engine(void *arg)
                     uint8_t vr;
                     mfp_hub_snapshot(&ier, &imr, &pend, &isr, &vr);
                     uint32_t iack = mfp_hub_iacks(13);
+                    static uint32_t g7iack0, g7ev0;
+                    const uint32_t g7iack = mfp_hub_iacks(15);
+                    const uint32_t g7ev = atomic_load(&F.g7_events);
+                    fprintf(stderr, "[FALCON] 5 s: GPIP7 frame edges %u (IACKed %u)\n",
+                            g7ev - g7ev0, g7iack - g7iack0);
+                    g7iack0 = g7iack; g7ev0 = g7ev;
                     fprintf(stderr, "[FALCON] 5 s: Timer A IACKed %u; MFP shadow IER %04X IMR %04X "
                             "pending %04X in-service %04X VR %02X; CPU latch %u mask %u; "
                             "DMA $%06X in $%06X-$%06X%s, %.0f Hz; same-thread DSP %s "
