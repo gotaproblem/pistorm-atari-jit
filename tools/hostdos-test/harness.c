@@ -50,7 +50,8 @@ static char outbuf[4096];
 static int outlen;
 
 /* ---- memory ------------------------------------------------------- */
-static unsigned rd8(unsigned a) { a &= 0xFFFFFF; return ram[a]; }
+static unsigned io_reads;               /* reads at $FF0000+: a bus error on a real ST */
+static unsigned rd8(unsigned a) { a &= 0xFFFFFF; if (a >= 0xFF0000u) io_reads++; return ram[a]; }
 static unsigned rd16(unsigned a) { return (rd8(a) << 8) | rd8(a + 1); }
 static unsigned rd32(unsigned a) { return (rd16(a) << 16) | rd16(a + 2); }
 static void wr8(unsigned a, unsigned v) { a &= 0xFFFFFF; ram[a] = (uint8_t)v; }
@@ -562,6 +563,21 @@ int main(int argc, char **argv)
   CHECK(stat(p, &st) != 0, "NEWDIR removed on the host");
   CHECK(open_fds() == fd0, "no host fd left open after TEST.PRG's Pterm (%d vs %d)", open_fds(), fd0);
   CHECK(m_count() == blocks_after_install, "every child block freed (%d blocks, %d after install)", m_count(), blocks_after_install);
+
+  /* another program's XBRA entry on trap #1 holding 0 as its old vector
+   * (Falcon TOS 4.04, 26 Dec 2026): the chain walk must stop there, not
+   * read -12(0) = $FFFFFFF4 - a bus error, 2 bombs at boot */
+  setup_machine(cpu);
+  wr32(0x7000, 0x58425241); wr32(0x7004, 0x54455354); wr32(0x7008, 0);  /* XBRA TEST 0 */
+  wr16(0x700C, 0x4EF9); wr32(0x700E, FAKEDOS);                          /* jmp FAKEDOS */
+  wr32(0x84, 0x700C);
+  outlen = 0;
+  io_reads = 0;
+  r = run_prg(load_prg(argv[1]));
+  outbuf[outlen] = 0;
+  CHECK(r == 0 && strstr(outbuf, "R: S:") && io_reads == 0,
+        "installs over an XBRA entry whose old vector is 0, no read at $FF0000+ (%u; '%s')",
+        io_reads, outbuf);
 
   /* under MiNT it must not install at all */
   setup_machine(cpu);
