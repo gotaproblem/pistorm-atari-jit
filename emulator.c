@@ -3818,6 +3818,12 @@ int main (int argc, char *argv[])
     int sense = !(pe && *pe == '0');
     const char *re = getenv("PISTORM_RESET_PIN");
     int rsense = !(re && *re == '0') && ps_st_reset_pin() >= 0;
+    /* PISTORM_RESET_PIN=2: log every change of the ST's RESET line as
+     * the CPLD sees it (status bit 13, raw M68K_RESET_n, read with the
+     * power sample every 250 ms) and of GPIO4 (the CPLD's filtered
+     * PI_RESET, every 10 ms) - which of the two a press does not reach */
+    int rtrace = re && *re == '2';
+    int last_raw = -1, last_pin = -1;
     unsigned tick = 0, rlow = 0;
 
     printf("[MAIN] ST reset button sensing: %s\n",
@@ -3827,6 +3833,23 @@ int main (int argc, char *argv[])
 
     while (pthread_tryjoin_np(cpu_tid, NULL) == EBUSY) {
       usleep(10000);
+      if (rtrace) {
+        int pin = ps_st_reset_pin();
+        if (pin != last_pin) {
+          fprintf(stderr, "[RESET] trace: GPIO4 (CPLD PI_RESET) %s\n",
+                  pin == 1 ? "LOW - reset seen" : pin == 0 ? "high" : "not available");
+          last_pin = pin;
+        }
+        if (ps_last_status) {
+          int raw = (int)((ps_last_status >> 21) & 1);
+          if (raw != last_raw) {
+            fprintf(stderr, "[RESET] trace: ST RESET line at the CPLD (status bit 13) %s "
+                    "(status $%04X)\n", raw ? "high" : "LOW",
+                    (unsigned)((ps_last_status >> 8) & 0xFFFF));
+            last_raw = raw;
+          }
+        }
+      }
       if (rsense && cpu_emulation_running) {
         rlow = ps_st_reset_pin() == 1 ? rlow + 1 : 0;
         if (rlow >= 2)

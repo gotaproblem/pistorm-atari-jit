@@ -2196,6 +2196,8 @@ int ps_st_reset_pin ( void )
  * the lock up to ~5 ms and otherwise report "no sample" rather than stall
  * the caller. Never spins on a lock the CPU thread holds for ever (the
  * stuck case): that case is sensed inside ps_txn_unstick instead. */
+volatile uint32_t ps_last_status;
+
 int ps_power_poll ( void )
 {
   if (ps_fw_rev == 0)
@@ -2216,6 +2218,7 @@ int ps_power_poll ( void )
   PS_BUS_OUT ();
 
   ps_unlock_bus ();
+  ps_last_status = status;
   return power_sample (status) ? 1 : 0;
 }
 
