@@ -167,6 +167,12 @@ static int try_bpb(struct fat_img *im, struct vol *v, uint64_t base, uint64_t ps
         rsv = 1;
     int f32 = 0;
     if (!spf) { spf = le32(s + 36); f32 = 1; }
+    /* and its cluster size: one disk (Shufflepuck Cafe) has 0 sectors per
+     * cluster, and its files are where 1 puts them (PRGs start 601A, PC1s
+     * 8000 - with 2 they do not). Only for a whole-image volume a
+     * floppy's size. */
+    if (!spc && !f32 && base == 0 && psize && psize <= 3u * 1024 * 1024 && bps == 512)
+        spc = 1;
     if (bps < 512 || bps > 16384 || !pow2(bps) || !pow2(spc) || spc > 128 || !rsv ||
         !nfats || nfats > 4 || !spf || !tot || (!f32 && !rootents))
         return -1;
@@ -548,6 +554,31 @@ void fat_close(struct fat_img *im)
 }
 
 int fat_nvol(const struct fat_img *im) { return im->nvol; }
+
+int fat_game_disk(struct fat_img *im)
+{
+    if (im->nvol != 1)
+        return 0;
+    struct vol *v = &im->v[0];
+    if (v->base != 0 || v->type != 12 || !v->psize || v->psize > 3u * 1024 * 1024)
+        return 0;
+    struct fat_ent e;
+    if (fat_list(im, 0, "", &e, 1) != 0)                /* it lists something */
+        return 0;
+    /* a FAT's first two entries are the media byte, then $FFF: m FF FF */
+    uint8_t f[3];
+    if (vrd(im, v, v->fat_off, f, 3) != 0)
+        return 0;
+    if (f[1] != 0xFF || f[2] != 0xFF)
+        return 1;
+    uint8_t s[512];                         /* TOS runs a boot sector of $1234 */
+    if (rd(im, v->swapped, 0, s, 512) != 0)
+        return 0;
+    unsigned sum = 0;
+    for (int i = 0; i < 512; i += 2)
+        sum += (unsigned)s[i] << 8 | s[i + 1];
+    return (sum & 0xFFFF) == 0x1234;
+}
 const char *fat_vol_label(const struct fat_img *im, int v) { return im->v[v].label; }
 int fat_readonly(const struct fat_img *im) { return im->ro; }
 

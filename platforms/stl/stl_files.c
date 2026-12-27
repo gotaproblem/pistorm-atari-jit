@@ -1056,6 +1056,8 @@ static void leave_zip(struct pane *p)
     clamp(p);
 }
 
+static int floppy_name(const char *name);
+
 /* into an image file, else look at it */
 static void enter_image(struct pane *p, const struct ent *e)
 {
@@ -1071,7 +1073,20 @@ static void enter_image(struct pane *p, const struct ent *e)
     full_path(p, e->name, path, sizeof path);
     struct fat_img *im = e->size >= 512 ? fat_open(path, why, sizeof why) : NULL;
     if (!im) {
+        /* a game's own disk format (no TOS file system): nothing to list,
+         * and a hex dump is not what Enter on a disk should give */
+        if (floppy_name(e->name)) {
+            snprintf(msg, sizeof msg, "%.36s: game disk, no files "
+                     "(double-click plays, F3 views)", e->name);
+            return;
+        }
         view_file(p, e);
+        return;
+    }
+    if (floppy_name(e->name) && fat_game_disk(im)) {
+        fat_close(im);
+        snprintf(msg, sizeof msg, "%.36s: game disk, no files "
+                 "(double-click plays, F3 views)", e->name);
         return;
     }
     p->img = im;
