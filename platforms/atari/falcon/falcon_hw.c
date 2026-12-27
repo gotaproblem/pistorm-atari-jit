@@ -1029,10 +1029,23 @@ static uint64_t dma_now_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+/* $FF8921 bits 7-6: 00 8-bit stereo, 01 16-bit stereo, 10 8-bit mono.
+ * An STE program writes the STE's meaning - bit 7 mono, bits 1-0 the
+ * rate - and leaves the bits the STE ignores at whatever it had: PT_STE
+ * writes $F5 (27 Dec 2026). Read as 16-bit stereo that played its 8-bit
+ * mono buffer at four bytes a sample, the frame ends (its Timer A) came
+ * four times too often and it screeched. With bit 7 set the DMA is 8-bit
+ * mono, as the STE program means. */
+static inline int play_mode(void)
+{
+    const int m = (F.reg[0x21] >> 6) & 3;
+    return m == 3 ? 2 : m;
+}
+
 /* bytes per sample frame of the play DMA */
 static uint32_t dma_play_bpf(void)
 {
-    int mode = (F.reg[0x21] >> 6) & 3;
+    int mode = play_mode();
     if (mode & 1)
         return 4u * (uint32_t)((F.reg[0x20] & 3) + 1);
     return mode == 0 ? 2u : 1u;
@@ -1083,7 +1096,7 @@ static int dma_play_frame(int16_t w[8])
         if (!atomic_load(&F.play_on))
             return 0;
     }
-    int mode = (F.reg[0x21] >> 6) & 3;
+    int mode = play_mode();
     uint32_t c = F.play_cnt;
     if (mode & 1) {                                   /* 16-bit stereo */
         int tracks = (F.reg[0x20] & 3) + 1;
