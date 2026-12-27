@@ -205,6 +205,10 @@ void ps_get_firmware_revision ( void );
  * the CPLD answers a valid revision with RESET_n high, stably. */
 extern uint16_t ps_fw_rev;
 int  ps_power_poll ( void );
+/* the last status word ps_power_poll read (GPIO levels: bits 8-23 the
+ * status register, bit 21 = status bit 13 = the ST's raw RESET_n) */
+extern volatile uint32_t ps_last_status;
+extern volatile uint32_t ps_status_samples;   /* bumped per sample */
 void ps_power_wait ( void );
 
 /* ST RESET on GPIO4 (CPLD firmware 1.0b, rev $420): the CPLD drives it low while
