@@ -61,10 +61,10 @@ static const char *fvdiscale_l[]= { "fit - fill keeping aspect (default)",
 /* cpu_speed: the interpreter paced at a real 68000 clock (JIT off) */
 static const char *cpuspeed[]  = { "8mhz", "16mhz" };
 static const char *cpuspeed_l[]= { "8mhz - a real ST", "16mhz - a Mega STE" };
-static const char *jitpow[]  = { "0", "1", "2", "3", "4", "5", "6" };
+static const char *jitpow[]  = { "0", "1", "2", "3", "4", "5", "6", "7", "8" };
 static const char *jitpow_l[]= { "0 - JIT disabled", "1 - 256", "2 - 512",
                                  "3 - 1024 (default)", "4 - 2048",
-                                 "5 - 4096", "6 - 8192" };
+                                 "5 - 4096", "6 - 8192", "7 - 16384", "8 - 32768" };
 /* stram_size. The Pi-side ST-RAM is a flat 4 MB backed by Pi memory, and
  * that is what the guest sees when the key is ABSENT - a 1 MB board is
  * told it has 4 MB. Setting the key does the opposite: the Pi aliases

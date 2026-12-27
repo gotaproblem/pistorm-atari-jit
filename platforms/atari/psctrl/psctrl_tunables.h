@@ -37,7 +37,7 @@ extern "C" {
 
 /* --- JIT ---------------------------------------------------------- */
 /* Compiled-chain budget as a multiple of CYCLE_UNIT. jit_glue.cpp turns
- * this into pissoff_value; the dialog's "jit_power" 1..6 is 256 << (n-1). */
+ * this into pissoff_value; the dialog's "jit_power" 1..8 is 256 << (n-1). */
 extern volatile int pst_pissoff_mult;
 /* The three JIT translation switches, so a .cfg can set them and PSCTRL
  * can save them. -1 = not set anywhere: jit_glue keeps its build default.

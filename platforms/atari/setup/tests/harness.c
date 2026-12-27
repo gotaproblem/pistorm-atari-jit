@@ -17,6 +17,10 @@
 #include "setup_enums.h"
 #include <linux/input.h>
 
+/* setup_page.c asks the board (native_probe.c, not linked here): unknown */
+int np_board_ste(void)     { return -1; }
+int np_board_blitter(void) { return -1; }
+
 uint8_t fc;
 static uint8_t ram[0x100000], reg[0x10000];
 static long txns;
@@ -49,6 +53,8 @@ static uint8_t r8(uint32_t a)
     return map(a, &m) ? ram[m] : 0xFF;
 }
 
+void ps_pulse_reset(void) { }                /* shifter_setup.c's board reset */
+void ps_reset_state_machine(void) { }
 uint8_t  ps_read_8  (uint32_t a) { return r8(a); }
 uint16_t ps_read_16 (uint32_t a) { return (uint16_t)((r8(a) << 8) | r8(a + 1)); }
 uint32_t ps_read_32 (uint32_t a) { return ((uint32_t)ps_read_16(a) << 16) | ps_read_16(a + 2); }
@@ -802,8 +808,8 @@ static void run_relevance(void)
     CHECK(seen_stram, "stram_size is not offered");
     CHECK(seen_jitpow, "jit_power is not offered");
 
-    /* jit_power: 0 disabled through 6, with readable labels */
-    CHECK(se_count("jit_power") == 7, "jit_power has %d choices, wanted 7",
+    /* jit_power: 0 disabled through 8, with readable labels */
+    CHECK(se_count("jit_power") == 9, "jit_power has %d choices, wanted 9",
           se_count("jit_power"));
     CHECK(!strcmp(se_choice("jit_power", 0), "0"), "jit_power 0 is not first");
     CHECK(strstr(se_label("jit_power", 0), "disabled") != NULL,
@@ -811,6 +817,9 @@ static void run_relevance(void)
     CHECK(strstr(se_label("jit_power", 3), "1024") != NULL,
           "jit_power 3 should name the 1024 default");
     CHECK(!strcmp(se_choice("jit_power", 6), "6"), "jit_power stops short of 6");
+    CHECK(!strcmp(se_choice("jit_power", 8), "8"), "jit_power stops short of 8");
+    CHECK(strstr(se_label("jit_power", 8), "32768") != NULL,
+          "jit_power 8 should name 32768: \"%s\"", se_label("jit_power", 8));
 
     /* stram_size: the real bank combinations, never 0K */
     CHECK(se_count("stram_size") == 7, "stram_size has %d choices",

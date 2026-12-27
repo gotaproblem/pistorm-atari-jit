@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //
-// PSIMG — host-side image decoding for the guest (PNG/JPG wallpapers etc.).
+// PSIMG — host-side image decoding for the guest (PNG, JPEG and GEM .IMG/XIMG
+// wallpapers etc.).
 //
 // The guest asks for an image file decoded, scaled to a target size and
 // converted to the fVDI framebuffer pixel format; the Pi does all the work
-// (stb_image + stb_image_resize) and the result is copied into a
+// (stb_image, a GEM IMG reader, stb_image_resize) and the result is copied into a
 // guest-supplied buffer. Decoding a JPEG on a 1.5 GHz ARM takes tens of
 // milliseconds; on a 68k it would take tens of seconds.
 

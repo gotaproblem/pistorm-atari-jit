@@ -383,7 +383,7 @@ int main(void)
 
     /*
      * jit_power is one control with two classes, and that is the whole
-     * reason the dialog cannot be trusted to know: 1..6 is a store to
+     * reason the dialog cannot be trusted to know: 1..8 is a store to
      * pissoff_value, but 0 means cachesize = 0, which means
      * alloc_cache(), which cannot happen inside a translated block. The
      * handler has to upgrade it to deferred on its own.
@@ -394,6 +394,11 @@ int main(void)
         continue;
       if ((int)psctrl_settings_call(PSCTRL_SETINT, i, 4, 0, 0) != PS_R_OK)
         fail("jit_power 4 was not applied live");
+      if ((int)psctrl_settings_call(PSCTRL_SETINT, i, 8, 0, 0) != PS_R_OK
+          || pst_pissoff_mult != 32768)
+        fail("jit_power 8 was not applied live as 32768");
+      if ((int)psctrl_settings_call(PSCTRL_SETINT, i, 9, 0, 0) != PS_R_REJECT)
+        fail("jit_power 9 was not rejected");
       if ((int)psctrl_settings_call(PSCTRL_SETINT, i, 0, 0, 0) != PS_R_DEFER)
         fail("jit_power 0 (JIT off) was not deferred");
       psctrl_apply_pending();
