@@ -23,6 +23,45 @@ The left stick engages at 50 % of its travel and releases at 35 %
 down the 7812.5 bps IKBD link. Axis ranges come from `EVIOCGABS`: wired
 `xpad` reports ±32767, the Bluetooth HID path 0..65535, and both work.
 
+## Buttons as keys (`pad_key`)
+
+A game that plays from the keyboard gets the pad through `pad_key` lines in
+its profile, one per button:
+
+    pad_key <button> <key>
+
+The button then holds that key down for as long as it is held, and stops
+doing its joystick/joypad job (no fire, no STE/Jaguar pad button). Buttons
+without a line keep the table above. Both pads use the same lines; two
+buttons on one key hold it while either is down.
+
+- Buttons: `a b x y lb rb lt rt start back l3 r3`. `lt`/`rt` are the
+  digital trigger or the analogue one past half (on at 50 %, off below
+  35 %). A `start` line replaces Start's Space bar.
+- Keys: `a`-`z`, `0`-`9`, `f1`-`f10`, `space return esc tab backspace up
+  down left right lshift rshift control alternate capslock help undo
+  insert home delete minus equals slash dot comma semicolon quote
+  backslash backquote lbracket rbracket`, the characters `/ . , - = ;`,
+  or an ST scancode (`$2C`, `0x2C`).
+- Each line is reported at start (`[JOY] pad_key: lb presses z (scancode
+  $2C)`), and a wrong one says what was wrong.
+
+3D Pinball - Space Cadet (Falcon) in `[falcon]`:
+
+    pad_key lb z
+    pad_key lt z
+    pad_key rb slash
+    pad_key rt slash
+    pad_key a down
+    pad_key x x
+    pad_key b dot
+    pad_key y up
+    pad_key start p
+    pad_key back f2
+
+LB/LT left flipper, RB/RT right flipper, A the plunger (hold, release),
+X/B/Y nudge left/right/up, Start pause, Back new game.
+
 ## How it rides on `kbd usb`
 
 `platforms/atari/joy_usb.c` owns the pad state and mapping; the evdev

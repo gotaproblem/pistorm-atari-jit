@@ -20,8 +20,11 @@
  * threshold cannot chatter packets down the 7812.5 bps IKBD link.
  */
 
+#include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdatomic.h>
 #include <time.h>
 #include <sys/ioctl.h>
@@ -74,6 +77,7 @@ typedef struct {
     int  stick[2];             /* -1 / 0 / 1 after hysteresis           */
     int  hat[2];               /* ABS_HAT0X/Y                           */
     unsigned btn;              /* B_* bitmask                            */
+    unsigned atrig;            /* B_LT/B_RT from the analogue triggers   */
     int  dirty;                /* recompute at EV_SYN                    */
     /* published (any thread reads) */
     _Atomic uint8_t joy;       /* STJOY_* byte                           */
@@ -95,6 +99,13 @@ static joypad pads[JOY_USB_MAX_PADS] = {
 static _Atomic int n_pads;
 static _Atomic int resend_wanted;
 static joy_usb_emit_hooks hooks;
+
+/* pad_key: JOYB_* bit -> ST scancode (0 = none), and the bits that have
+ * one; keys_down is what the Atari has been sent as held */
+#define PADKEY_BITS 17
+static uint8_t  padkey[PADKEY_BITS];
+static unsigned padkey_mask;
+static uint8_t  keys_down[128 / 8];
 
 /* monitoring modes ($17 / $18): what the IKBD reports, and how often */
 static _Atomic int mon_mode;
@@ -251,7 +262,7 @@ void joy_usb_dev_close(int pad)
         return;
     joypad *p = &pads[pad];
     /* release everything it was holding */
-    p->btn = 0; p->stick[0] = p->stick[1] = p->hat[0] = p->hat[1] = 0;
+    p->btn = p->atrig = 0; p->stick[0] = p->stick[1] = p->hat[0] = p->hat[1] = 0;
     atomic_store(&p->joy, 0);
     atomic_store(&p->pad, 0);
     joy_usb_tick();                        /* flush the release        */
@@ -287,30 +298,34 @@ static void stick_update(joypad *p, int i, int value)
 static void publish(joypad *p)
 {
     uint8_t joy = 0, pad = 0;
+    /* a button with a pad_key presses its key and nothing else */
+    const unsigned b = (p->btn | p->atrig) & ~padkey_mask;
     const int x = p->hat[0] ? p->hat[0] : p->stick[0];
     const int y = p->hat[1] ? p->hat[1] : p->stick[1];
 
-    if (y < 0 || (p->btn & B_DUP))    joy |= STJOY_UP;
-    if (y > 0 || (p->btn & B_DDOWN))  joy |= STJOY_DOWN;
-    if (x < 0 || (p->btn & B_DLEFT))  joy |= STJOY_LEFT;
-    if (x > 0 || (p->btn & B_DRIGHT)) joy |= STJOY_RIGHT;
+    if (y < 0 || (b & B_DUP))    joy |= STJOY_UP;
+    if (y > 0 || (b & B_DDOWN))  joy |= STJOY_DOWN;
+    if (x < 0 || (b & B_DLEFT))  joy |= STJOY_LEFT;
+    if (x > 0 || (b & B_DRIGHT)) joy |= STJOY_RIGHT;
     /* opposite directions cancel, as a real stick cannot do both */
     if ((joy & (STJOY_UP | STJOY_DOWN)) == (STJOY_UP | STJOY_DOWN))
         joy &= (uint8_t)~(STJOY_UP | STJOY_DOWN);
     if ((joy & (STJOY_LEFT | STJOY_RIGHT)) == (STJOY_LEFT | STJOY_RIGHT))
         joy &= (uint8_t)~(STJOY_LEFT | STJOY_RIGHT);
-    if (p->btn & (B_A | B_TRIG))      joy |= STJOY_FIRE;
+    if (b & (B_A | B_TRIG))      joy |= STJOY_FIRE;
 
-    if (p->btn & (B_A | B_TRIG))      pad |= STPAD_A;
-    if (p->btn & B_B)                 pad |= STPAD_B;
-    if (p->btn & B_X)                 pad |= STPAD_C;
-    if (p->btn & B_Y)                 pad |= STPAD_OPTION;
-    if (p->btn & B_START)             pad |= STPAD_PAUSE;
+    if (b & (B_A | B_TRIG))      pad |= STPAD_A;
+    if (b & B_B)                 pad |= STPAD_B;
+    if (b & B_X)                 pad |= STPAD_C;
+    if (b & B_Y)                 pad |= STPAD_OPTION;
+    if (b & B_START)             pad |= STPAD_PAUSE;
 
     atomic_store_explicit(&p->joy, joy, memory_order_relaxed);
     atomic_store_explicit(&p->pad, pad, memory_order_relaxed);
     p->dirty = 0;
 }
+
+static int16_t an_norm(const joypad *p, int a);
 
 void joy_usb_handle_event(int pad, const struct input_event *ev)
 {
@@ -323,8 +338,19 @@ void joy_usb_handle_event(int pad, const struct input_event *ev)
     if (ev->type == EV_ABS)
     {
         for (int a = 0; a < AX_N; a++)       /* every axis DOS reads */
-            if (p->an[a].ok && p->an[a].code == ev->code)
+            if (p->an[a].ok && p->an[a].code == ev->code) {
                 p->raw[a] = ev->value;
+                if (a == AX_LT || a == AX_RT) {
+                    /* an analogue trigger is the digital one past half
+                     * (on at 50 %, off below 35 %: no chatter) */
+                    const unsigned bit = a == AX_LT ? B_LT : B_RT;
+                    const int v = an_norm(p, a);
+                    unsigned t = p->atrig;
+                    if (v > 16384) t |= bit;
+                    else if (v < 11469) t &= ~bit;
+                    if (t != p->atrig) { p->atrig = t; p->dirty = 1; }
+                }
+            }
         switch (ev->code)
         {
             case ABS_X: stick_update(p, 0, ev->value); break;
@@ -443,6 +469,130 @@ static int dos_tick(joypad *p, int i, int dos)
     return 1;
 }
 
+/* the keys the pads' pad_key buttons hold, both pads together (LB and
+ * LT on one key: held while either is); the DOS window has the pads
+ * whole, so the Atari's keys are let go while it is on top */
+static void padkey_tick(int dos)
+{
+    if (!padkey_mask || !hooks.send_key)
+        return;
+    uint8_t want[sizeof keys_down];
+    memset(want, 0, sizeof want);
+    for (int i = 0; i < JOY_USB_MAX_PADS && !dos; i++) {
+        const joypad *p = &pads[i];
+        if (p->fd < 0)
+            continue;
+        const unsigned b = (p->btn | p->atrig) & padkey_mask;
+        for (int k = 0; k < PADKEY_BITS; k++)
+            if (b & (1u << k))
+                want[padkey[k] >> 3] |= (uint8_t)(1u << (padkey[k] & 7));
+    }
+    for (int sc = 1; sc < 128; sc++) {
+        const int w = (want[sc >> 3] >> (sc & 7)) & 1;
+        const int d = (keys_down[sc >> 3] >> (sc & 7)) & 1;
+        if (w != d) {
+            hooks.send_key((uint8_t)sc, w);
+            keys_down[sc >> 3] ^= (uint8_t)(1u << (sc & 7));
+        }
+    }
+}
+
+static const struct { const char *name; unsigned bit; } pk_buttons[] = {
+    { "a", B_A }, { "b", B_B }, { "x", B_X }, { "y", B_Y },
+    { "lb", B_LB }, { "rb", B_RB }, { "lt", B_LT }, { "rt", B_RT },
+    { "start", B_START }, { "back", B_SELECT }, { "select", B_SELECT },
+    { "l3", B_L3 }, { "r3", B_R3 },
+};
+
+/* ST scancodes (the Atari keyboard's own numbering) */
+static const struct { const char *name; uint8_t sc; } pk_keys[] = {
+    { "esc", 0x01 }, { "minus", 0x0C }, { "equals", 0x0D },
+    { "backspace", 0x0E }, { "tab", 0x0F }, { "lbracket", 0x1A },
+    { "rbracket", 0x1B }, { "return", 0x1C }, { "enter", 0x1C },
+    { "control", 0x1D }, { "ctrl", 0x1D }, { "semicolon", 0x27 },
+    { "quote", 0x28 }, { "backquote", 0x29 }, { "lshift", 0x2A },
+    { "shift", 0x2A }, { "backslash", 0x2B }, { "comma", 0x33 },
+    { "dot", 0x34 }, { "period", 0x34 }, { "slash", 0x35 },
+    { "rshift", 0x36 }, { "alternate", 0x38 }, { "alt", 0x38 },
+    { "space", 0x39 }, { "capslock", 0x3A }, { "home", 0x47 },
+    { "clrhome", 0x47 }, { "up", 0x48 }, { "left", 0x4B },
+    { "right", 0x4D }, { "down", 0x50 }, { "insert", 0x52 },
+    { "delete", 0x53 }, { "undo", 0x61 }, { "help", 0x62 },
+};
+
+static int pk_key(const char *k)
+{
+    static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm";
+    if (k[0] == '$' || (k[0] == '0' && (k[1] == 'x' || k[1] == 'X'))) {
+        char *end;
+        long v = strtol(k + (k[0] == '$' ? 1 : 2), &end, 16);
+        return (*end == '\0' && v > 0 && v < 128) ? (int)v : -1;
+    }
+    if (k[0] && !k[1]) {
+        const char c = (char)tolower((unsigned char)k[0]);
+        const char *q;
+        if (c >= '1' && c <= '9') return 0x02 + (c - '1');
+        if (c == '0') return 0x0B;
+        if ((q = strchr(row1, c))) return 0x10 + (int)(q - row1);
+        if ((q = strchr(row2, c))) return 0x1E + (int)(q - row2);
+        if ((q = strchr(row3, c))) return 0x2C + (int)(q - row3);
+        if (c == '/') return 0x35;
+        if (c == '.') return 0x34;
+        if (c == ',') return 0x33;
+        if (c == '-') return 0x0C;
+        if (c == '=') return 0x0D;
+        if (c == ';') return 0x27;
+        return -1;
+    }
+    if ((k[0] == 'f' || k[0] == 'F') && k[1] >= '1' && k[1] <= '9') {
+        char *end;
+        const long n = strtol(k + 1, &end, 10);
+        if (*end == '\0' && n >= 1 && n <= 10)
+            return 0x3B + (int)n - 1;
+    }
+    for (unsigned i = 0; i < sizeof pk_keys / sizeof pk_keys[0]; i++)
+        if (!strcasecmp(k, pk_keys[i].name))
+            return pk_keys[i].sc;
+    return -1;
+}
+
+void joy_usb_keys_clear(void)
+{
+    memset(padkey, 0, sizeof padkey);
+    padkey_mask = 0;
+    memset(keys_down, 0, sizeof keys_down);
+}
+
+int joy_usb_key_line(const char *line)
+{
+    char btn[16] = "", key[24] = "", extra[8] = "";
+    const int n = sscanf(line, "%15s %23s %7s", btn, key, extra);
+    if (n != 2) {
+        printf("[JOY] pad_key \"%s\": want a button and a key (pad_key lb z)\n", line);
+        return -1;
+    }
+    unsigned bit = 0;
+    for (unsigned i = 0; i < sizeof pk_buttons / sizeof pk_buttons[0]; i++)
+        if (!strcasecmp(btn, pk_buttons[i].name))
+            bit = pk_buttons[i].bit;
+    if (!bit) {
+        printf("[JOY] pad_key %s: no such button (a b x y lb rb lt rt start back l3 r3)\n", btn);
+        return -1;
+    }
+    const int sc = pk_key(key);
+    if (sc < 0) {
+        printf("[JOY] pad_key %s %s: no such key\n", btn, key);
+        return -1;
+    }
+    int k = 0;
+    while (!(bit & (1u << k)))
+        k++;
+    padkey[k] = (uint8_t)sc;
+    padkey_mask |= bit;
+    printf("[JOY] pad_key: %s presses %s (scancode $%02X)\n", btn, key, sc);
+    return 0;
+}
+
 void joy_usb_resend(void)
 {
     atomic_store(&resend_wanted, 1);
@@ -506,7 +656,7 @@ void joy_usb_tick(void)
         }
 
         /* Start -> Space: many ST games start or pause on the space bar */
-        const int start = (p->fd >= 0) && (p->btn & B_START);
+        const int start = (p->fd >= 0) && (p->btn & B_START) && !(padkey_mask & B_START);
         if (start != p->start_sent && hooks.send_key)
         {
             hooks.send_key(0x39, start);
@@ -515,6 +665,7 @@ void joy_usb_tick(void)
         if (p->fd < 0)
             p->last_sent = 0;              /* release flushed, slot idle */
     }
+    padkey_tick(dos);
 }
 
 /* ------------------------------------------------------------------ */

@@ -114,6 +114,8 @@ struct emulator_config {
   int  kbd_mode;       /* 0 = auto-detect real IKBD, 1 = merge, 2 = standalone */
   int  kbd_mouse_div;  /* host mouse count divisor (1 = raw)              */
   bool usb_gamepad;    /* "usb gamepad": pads on the Pi = ST joysticks    */
+  char pad_key[24][40];/* "pad_key <button> <key>" lines, as written      */
+  int  n_pad_key;
   bool blitter;
   bool blitter_set;    /* cfg had an explicit blitter line (override) */
   bool machine_set;    /* cfg 'machine ...' present */

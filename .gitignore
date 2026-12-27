@@ -65,3 +65,4 @@ stbox-diag-*
 /stl
 /stl-host
 /obj/
+tools/joy-usb-test/padkey-test

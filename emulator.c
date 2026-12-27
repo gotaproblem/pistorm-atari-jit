@@ -3505,6 +3505,9 @@ int main (int argc, char *argv[])
                      (config->usb_gamepad ? KBD_USB_DEV_GAMEPAD  : 0);
     KBD_USB_enabled = true;
     JOY_USB_enabled = config->usb_gamepad;
+    joy_usb_keys_clear ();
+    for (int k = 0; k < config->n_pad_key; k++)
+      joy_usb_key_line (config->pad_key[k]);
     kbd_usb_force_mode = config->kbd_mode;
     kbd_usb_mouse_div  = config->kbd_mouse_div > 0 ? config->kbd_mouse_div : 1;
     if (kbd_usb_init (config->kbd_grab || !config->kbd_usb ? 1 : 0, devs) != 0)

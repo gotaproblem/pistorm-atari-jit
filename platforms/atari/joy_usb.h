@@ -107,6 +107,18 @@ typedef struct {
 #define JOYB_RT      0x10000
 void joy_usb_set_hooks(const joy_usb_emit_hooks *h);
 
+/* "pad_key <button> <key>" (cfg): the button presses that ST key, held
+ * while the button is, and stops doing its joystick/joypad job. Buttons:
+ * a b x y lb rb lt rt start back l3 r3 (lt/rt: digital or the analogue
+ * trigger past half). Keys: a-z 0-9 f1-f10 space return esc tab
+ * backspace up down left right lshift rshift control alternate capslock
+ * help undo insert home delete minus equals slash dot comma semicolon
+ * quote backslash backquote lbracket rbracket, or a scancode ($2C, 0x2C).
+ * Both pads. Returns 0, or -1 with a [JOY] line saying what was wrong.
+ * Before the pads open (emulator start). */
+void joy_usb_keys_clear(void);
+int  joy_usb_key_line(const char *line);
+
 /* The IKBD (re)entered joystick event mode ($14): a real IKBD forgets its
  * previous joystick state, so held directions are sent again. Any thread. */
 void joy_usb_resend(void);
