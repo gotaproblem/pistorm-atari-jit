@@ -47,6 +47,7 @@ typedef enum {
   CONFITEM_YM2149,
   CONFITEM_KBD,
   CONFITEM_USB,
+  CONFITEM_PAD_KEY,
   CONFITEM_BLITTER,
   CONFITEM_SHIFTER,
   CONFITEM_MACHINE,
@@ -122,6 +123,7 @@ static const config_switch_def config_switches[] = {
   { "ym2149", CONFITEM_YM2149 },
   { "kbd", CONFITEM_KBD },
   { "usb", CONFITEM_USB },
+  { "pad_key", CONFITEM_PAD_KEY },
   { "blitter", CONFITEM_BLITTER },
   { "shifter", CONFITEM_SHIFTER },
   { "machine", CONFITEM_MACHINE },
@@ -1327,6 +1329,21 @@ struct emulator_config *load_config_file_section(char *filename,
           }
           else
             printf ("[CFG] usb: unknown device class '%s' (know: gamepad)\n", arg);
+        }
+        break;
+
+      case CONFITEM_PAD_KEY:
+        {
+          /* "pad_key <button> <key>": that gamepad button presses a key
+           * instead of its joystick/joypad job (joy_usb.c has the names;
+           * emulator.c hands the lines over and they are checked there). */
+          char *arg = parse_line + str_pos;
+          while (*arg == ' ' || *arg == '\t')
+            arg++;
+          if (cfg->n_pad_key < (int)(sizeof cfg->pad_key / sizeof cfg->pad_key[0]))
+            snprintf (cfg->pad_key[cfg->n_pad_key++], sizeof cfg->pad_key[0], "%s", arg);
+          else
+            printf ("[CFG] pad_key on line %d: too many pad_key lines - ignored\n", cur_line);
         }
         break;
 
