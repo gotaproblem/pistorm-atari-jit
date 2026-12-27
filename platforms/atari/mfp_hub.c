@@ -270,6 +270,11 @@ void mfp_hub_raise(int ch)
         atomic_fetch_or(&g_vpend, bit);
 }
 
+uint8_t mfp_hub_tacr(void)
+{
+    return atomic_load(&g_tacr);
+}
+
 void mfp_hub_timer_a_event(void)
 {
     if (atomic_load(&g_tacr) != 8u) {        /* only event-count mode    */
