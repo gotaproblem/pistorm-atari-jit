@@ -167,6 +167,12 @@ static int try_bpb(struct fat_img *im, struct vol *v, uint64_t base, uint64_t ps
         rsv = 1;
     int f32 = 0;
     if (!spf) { spf = le32(s + 36); f32 = 1; }
+    /* and its cluster size: one disk (Shufflepuck Cafe) has 0 sectors per
+     * cluster, and its files are where 1 puts them (PRGs start 601A, PC1s
+     * 8000 - with 2 they do not). Only for a whole-image volume a
+     * floppy's size. */
+    if (!spc && !f32 && base == 0 && psize && psize <= 3u * 1024 * 1024 && bps == 512)
+        spc = 1;
     if (bps < 512 || bps > 16384 || !pow2(bps) || !pow2(spc) || spc > 128 || !rsv ||
         !nfats || nfats > 4 || !spf || !tot || (!f32 && !rootents))
         return -1;
