@@ -27,9 +27,4 @@ int  bt_click(int x, int y);       /* 1 = closed                         */
 int  bt_tick(void);                /* 1 = something changed: redraw      */
 void bt_wait(void);                /* stl-host tests: until the job ends */
 
-/* The pad mode button, (P)ad: Joystick / Jaguar - [psctrl] pad_mode,
- * which the emulator reads at every launch (joy_usb.h). STL hands in
- * how to read and save it. */
-void bt_pad_mode_hooks(int (*get)(void), void (*set)(int jaguar));
-
 #endif

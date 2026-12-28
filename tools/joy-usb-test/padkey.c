@@ -1,6 +1,7 @@
 /* pad_key host test: joy_usb.c built in, fake evdev events, the keys and
  * joystick bytes it would send. sh tools/joy-usb-test/run.sh */
 #include "../../platforms/atari/joy_usb.c"
+#include "../../platforms/atari/padmap.c"
 #include <assert.h>
 #include <fcntl.h>
 static char log_[4096]; static int nl;
@@ -9,12 +10,13 @@ static uint8_t lj, lp; static int sj(int port, uint8_t st, uint8_t pb){ (void)po
 static void ev(int type,int code,int val){ struct input_event e={0}; e.type=type;e.code=code;e.value=val; joy_usb_handle_event(0,&e); }
 static void syn(void){ ev(EV_SYN,0,0); joy_usb_tick(); }
 #define CHK(c,...) do{ if(!(c)){printf("FAIL %s: ",#c);printf(__VA_ARGS__);puts("");fails++;} }while(0)
+static void load_builtin(const char *name){ for(int i=0;i<padmap_nbuiltins;i++) if(!strcmp(padmap_builtins[i].name,name)) for(int j=0;padmap_builtins[i].lines[j];j++){ char b[16],t[48]; sscanf(padmap_builtins[i].lines[j],"%15s %47[^\n]",b,t); joy_usb_map_set(b,t);} }
 int main(void){ int fails=0;
  joy_usb_emit_hooks h={0}; h.send_key=sk; h.send_joy=sj; joy_usb_set_hooks(&h);
  const char *cfg[]={"lb z","lt z","rb slash","rt slash","a down","x x","b dot","y up","start p","back f2"};
- joy_usb_keys_clear(); for(unsigned i=0;i<10;i++) CHK(joy_usb_key_line(cfg[i])==0,"%s",cfg[i]);
+ joy_usb_map_clear(); for(unsigned i=0;i<10;i++) CHK(joy_usb_key_line(cfg[i])==0,"%s",cfg[i]);
  CHK(joy_usb_key_line("zz q")<0,""); CHK(joy_usb_key_line("lb nokey")<0,""); CHK(joy_usb_key_line("lb")<0,""); CHK(joy_usb_key_line("lb $2C")==0,"");
- CHK(joy_usb_key_line("lb f10")==0,""); CHK(padkey[4]==0x44,"f10 %x",padkey[4]); CHK(joy_usb_key_line("lb f11")<0,"");
+ CHK(joy_usb_key_line("lb f10")==0,""); CHK(map_act[4][0]==PT(PT_KEY,0x44),"f10 %x",map_act[4][0]); CHK(joy_usb_key_line("lb f11")<0,"");
  joy_usb_key_line("lb z");
  int fd=open("/dev/null",0); int pd=joy_usb_dev_open(fd,"test"); CHK(pd==0,"open");
  nl=0;log_[0]=0; ev(EV_KEY,BTN_TL,1); syn(); CHK(!strcmp(log_,"+2C "),"LB down: %s",log_);
@@ -38,10 +40,10 @@ int main(void){ int fails=0;
  /* held key released when the pad goes */
  nl=0;log_[0]=0; ev(EV_KEY,BTN_TR,1); syn(); joy_usb_dev_close(0); CHK(!strcmp(log_,"+35 -35 "),"close releases: %s",log_);
  /* no pad_key lines: old behaviour */
- joy_usb_keys_clear(); fd=open("/dev/null",0); joy_usb_dev_open(fd,"t2");
+ joy_usb_map_clear(); fd=open("/dev/null",0); joy_usb_dev_open(fd,"t2");
  nl=0;log_[0]=0; ev(EV_KEY,BTN_SOUTH,1); ev(EV_KEY,BTN_START,1); syn(); CHK((lj&STJOY_FIRE)&&(lp&STPAD_A)&&(lp&STPAD_PAUSE)&&!strcmp(log_,"+39 "),"default j%02X p%02X %s",lj,lp,log_);
  /* Jaguar mode: buttons by position, keypad on the enhanced port */
- joy_usb_dev_close(0); joy_usb_keys_clear(); joy_usb_set_jaguar(1); JOY_USB_enabled=1; fd=open("/dev/null",0); joy_usb_dev_open(fd,"jag");
+ joy_usb_dev_close(0); joy_usb_map_clear(); load_builtin("jaguar"); JOY_USB_enabled=1; fd=open("/dev/null",0); joy_usb_dev_open(fd,"jag");
  #define COL(c) (joy_usb_ste_write(0xFF9202,2,(uint16_t)(0xFFF0|(0xF & ~(1<<(c))))), (joy_usb_ste_read(0xFF9202,2,0xFFFF)>>8)&0xF)
  #define BTN(c) (joy_usb_ste_write(0xFF9202,2,(uint16_t)(0xFFF0|(0xF & ~(1<<(c))))), (joy_usb_ste_read(0xFF9200,2,0xFFFF))&0x3)
  nl=0;log_[0]=0; ev(EV_KEY,BTN_EAST,1); syn(); CHK((lp&STPAD_A) && !(lp&STPAD_B) && !(lj&STJOY_FIRE),"Xbox B = Jag A p%02X j%02X",lp,lj); CHK(BTN(0)==0x1,"col0 fire A btn %x",BTN(0)); ev(EV_KEY,BTN_EAST,0);
@@ -55,5 +57,16 @@ int main(void){ int fails=0;
  ev(EV_KEY,BTN_THUMBL,1); syn(); CHK(COL(1)==0xB,"L3 = 4 (col1 bit2) %x",COL(1)); ev(EV_KEY,BTN_THUMBL,0); syn();
  CHK(COL(1)==0xF && COL(2)==0xF && COL(3)==0xF,"all keys up");
  ev(EV_ABS,ABS_HAT0Y,-1); syn(); CHK(COL(0)==0xE,"up on col0 %x",COL(0)); ev(EV_ABS,ABS_HAT0Y,0); syn();
- joy_usb_set_jaguar(0);
+ /* a mapped d-pad: keys, not the joystick; the stick still is */
+ joy_usb_dev_close(0); joy_usb_map_clear(); CHK(joy_usb_map_set("dleft","key_left")==0,""); CHK(joy_usb_map_set("dup","kp_9 fire")==0,"");
+ CHK(joy_usb_map_set("dup","kp_9 fire jag_a")<0,"three"); CHK(joy_usb_map_set("zz","fire")<0,""); CHK(joy_usb_map_set("a","kp_x")<0,"");
+ fd=open("/dev/null",0); joy_usb_dev_open(fd,"dp");
+ nl=0;log_[0]=0; ev(EV_ABS,ABS_HAT0X,-1); syn(); CHK(!(lj&STJOY_LEFT) && !strcmp(log_,"+4B "),"dleft key j%02X '%s'",lj,log_);
+ ev(EV_ABS,ABS_HAT0X,0); ev(EV_ABS,ABS_HAT0Y,-1); syn(); CHK((lj&STJOY_FIRE) && !(lj&STJOY_UP) && COL(3)==0xD,"dup = kp9 + fire j%02X col %x",lj,COL(3));
+ ev(EV_ABS,ABS_HAT0Y,0); syn();
+ /* normal puts a button back */
+ CHK(joy_usb_map_set("dleft","normal")==0,""); nl=0;log_[0]=0; ev(EV_ABS,ABS_HAT0X,-1); syn(); CHK((lj&STJOY_LEFT)&&!strcmp(log_,""),"dleft normal j%02X '%s'",lj,log_); ev(EV_ABS,ABS_HAT0X,0); syn();
+ /* every built-in line parses, and every choice round-trips */
+ for(int i=0;i<padmap_nbuiltins;i++) for(int j=0;padmap_builtins[i].lines[j];j++){ char b[16],t[48]; sscanf(padmap_builtins[i].lines[j],"%15s %47[^\n]",b,t); CHK(joy_usb_map_set(b,t)==0,"%s",padmap_builtins[i].lines[j]); }
+ { const uint16_t *c; int n=padmap_choices(&c); for(int i=0;i<n;i++){ char t[32]; padmap_token(c[i],t,sizeof t); CHK(padmap_parse(t)==c[i],"round trip %s",t);} CHK(n>70,"choices %d",n); }
  printf("%s: %d failure(s)\n", fails?"FAILED":"PASSED", fails); return fails!=0; }

@@ -107,21 +107,16 @@ typedef struct {
 #define JOYB_RT      0x10000
 void joy_usb_set_hooks(const joy_usb_emit_hooks *h);
 
-/* "pad_key <button> <key>" (cfg): the button presses that ST key, held
- * while the button is, and stops doing its joystick/joypad job. Buttons:
- * a b x y lb rb lt rt start back l3 r3 (lt/rt: digital or the analogue
- * trigger past half). Keys: a-z 0-9 f1-f10 space return esc tab
- * backspace up down left right lshift rshift control alternate capslock
- * help undo insert home delete minus equals slash dot comma semicolon
- * quote backslash backquote lbracket rbracket, or a scancode ($2C, 0x2C).
- * Both pads. Returns 0, or -1 with a [JOY] line saying what was wrong.
- * Before the pads open (emulator start). */
-void joy_usb_keys_clear(void);
-/* Jaguar pad mode ([psctrl] pad_mode jaguar, set in STL's Bluetooth
- * window): Xbox X/A/B are the Jaguar's C/B/A (left to right, as on its
- * pad), View/Menu Option/Pause, LB/RB the keypad's * and #, LT/RT/Y/L3/R3
- * keypad 1-5; the ST joystick's fire is A. pad_key lines are not loaded */
-void joy_usb_set_jaguar(int on);
+/* The pad mapping (padmap.h; STL's Mappings page, [psctrl] pad_map):
+ * joy_usb_map_clear forgets it; joy_usb_map_set gives one button
+ * ("lb", padmap.h's names) one or two targets ("jag_b fire", "key_z").
+ * A mapped button does its targets and stops doing its joystick/joypad
+ * job; "normal" puts it back. Both pads. 0, or -1 with a [JOY] line
+ * saying what was wrong. Before the pads open (emulator start). */
+void joy_usb_map_clear(void);
+int  joy_usb_map_set(const char *button, const char *targets);
+/* "pad_key <button> <key>" (a profile's cfg, used only while the mapping
+ * is Normal): the same as map_set(button, "key_<key>") */
 int  joy_usb_key_line(const char *line);
 
 /* The IKBD (re)entered joystick event mode ($14): a real IKBD forgets its

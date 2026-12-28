@@ -31,6 +31,7 @@
 #include <linux/input.h>
 
 #include "joy_usb.h"
+#include "padmap.h"
 
 bool JOY_USB_enabled = false;
 
@@ -79,6 +80,7 @@ typedef struct {
     unsigned btn;              /* B_* bitmask                            */
     unsigned atrig;            /* B_LT/B_RT from the analogue triggers   */
     int  dirty;                /* recompute at EV_SYN                    */
+    unsigned mapped;           /* the mapped buttons held, at publish    */
     /* published (any thread reads) */
     _Atomic uint8_t joy;       /* STJOY_* byte                           */
     _Atomic uint8_t pad;       /* STPAD_* extras                         */
@@ -101,18 +103,13 @@ static _Atomic int n_pads;
 static _Atomic int resend_wanted;
 static joy_usb_emit_hooks hooks;
 
-/* pad_key: JOYB_* bit -> ST scancode (0 = none), and the bits that have
- * one; keys_down is what the Atari has been sent as held */
-#define PADKEY_BITS 17
-
-/* Jaguar pad mode (STL's Bluetooth window, [psctrl] pad_mode jaguar): the
- * Xbox pad laid out as a Jaguar controller for the enhanced joypad port,
- * keypad included - see joy_usb.h */
-static int jag_mode;
-#define KP_STAR 10
-#define KP_HASH 11
-static uint8_t  padkey[PADKEY_BITS];
-static unsigned padkey_mask;
+/* the pad mapping in use (padmap.h, STL's Mappings page): per JOYB_* bit
+ * up to two targets; map_mask = the bits not left at normal, which stop
+ * doing their usual job. keys_down is what the Atari has been sent as
+ * held by key targets */
+#define MAP_BITS 17
+static uint16_t map_act[MAP_BITS][2];
+static unsigned map_mask;
 static uint8_t  keys_down[128 / 8];
 
 /* monitoring modes ($17 / $18): what the IKBD reports, and how often */
@@ -270,7 +267,8 @@ void joy_usb_dev_close(int pad)
         return;
     joypad *p = &pads[pad];
     /* release everything it was holding */
-    p->btn = p->atrig = 0; p->stick[0] = p->stick[1] = p->hat[0] = p->hat[1] = 0;
+    p->btn = p->atrig = p->mapped = 0; p->stick[0] = p->stick[1] = p->hat[0] = p->hat[1] = 0;
+    atomic_store(&p->kp, 0);
     atomic_store(&p->joy, 0);
     atomic_store(&p->pad, 0);
     joy_usb_tick();                        /* flush the release        */
@@ -306,51 +304,53 @@ static void stick_update(joypad *p, int i, int value)
 static void publish(joypad *p)
 {
     uint8_t joy = 0, pad = 0;
-    /* a button with a pad_key presses its key and nothing else */
-    const unsigned b = (p->btn | p->atrig) & ~padkey_mask;
-    const int x = p->hat[0] ? p->hat[0] : p->stick[0];
-    const int y = p->hat[1] ? p->hat[1] : p->stick[1];
+    uint16_t kp = 0;
+    unsigned all = p->btn | p->atrig;
+    if (p->hat[0] < 0) all |= B_DLEFT;
+    if (p->hat[0] > 0) all |= B_DRIGHT;
+    if (p->hat[1] < 0) all |= B_DUP;
+    if (p->hat[1] > 0) all |= B_DDOWN;
+    /* a mapped button does its targets and not its usual job */
+    const unsigned b = all & ~map_mask;
+    const int x = p->stick[0], y = p->stick[1];
 
     if (y < 0 || (b & B_DUP))    joy |= STJOY_UP;
     if (y > 0 || (b & B_DDOWN))  joy |= STJOY_DOWN;
     if (x < 0 || (b & B_DLEFT))  joy |= STJOY_LEFT;
     if (x > 0 || (b & B_DRIGHT)) joy |= STJOY_RIGHT;
+    if (b & (B_A | B_TRIG))      joy |= STJOY_FIRE;
+    if (b & (B_A | B_TRIG))      pad |= STPAD_A;
+    if (b & B_B)                 pad |= STPAD_B;
+    if (b & B_X)                 pad |= STPAD_C;
+    if (b & B_Y)                 pad |= STPAD_OPTION;
+    if (b & B_START)             pad |= STPAD_PAUSE;
+
+    static const uint8_t jdir[4] = { STJOY_UP, STJOY_DOWN, STJOY_LEFT, STJOY_RIGHT };
+    static const uint8_t jag[5]  = { STPAD_A, STPAD_B, STPAD_C, STPAD_OPTION, STPAD_PAUSE };
+    const unsigned m = all & map_mask;
+    p->mapped = m;
+    for (int k = 0; m && k < MAP_BITS; k++) {
+        if (!(m & (1u << k)))
+            continue;
+        for (int t = 0; t < 2; t++) {
+            const uint16_t a = map_act[k][t];
+            const int v = PT_VAL(a);
+            switch (PT_TYPE(a)) {
+            case PT_FIRE: joy |= STJOY_FIRE; break;
+            case PT_JOY:  joy |= jdir[v & 3]; break;
+            case PT_JAG:  pad |= jag[v % 5]; break;
+            case PT_KP:   kp |= (uint16_t)(1u << v); break;
+            default: break;                 /* none; keys: padkey_tick */
+            }
+        }
+    }
     /* opposite directions cancel, as a real stick cannot do both */
     if ((joy & (STJOY_UP | STJOY_DOWN)) == (STJOY_UP | STJOY_DOWN))
         joy &= (uint8_t)~(STJOY_UP | STJOY_DOWN);
     if ((joy & (STJOY_LEFT | STJOY_RIGHT)) == (STJOY_LEFT | STJOY_RIGHT))
         joy &= (uint8_t)~(STJOY_LEFT | STJOY_RIGHT);
-    if (b & (B_A | B_TRIG))      joy |= STJOY_FIRE;
 
-    uint16_t kp = 0;
-    if (jag_mode) {
-        /* the Jaguar's three buttons run C B A from left to right, the
-         * Xbox row X A B: by position. View/Menu are Option/Pause; the
-         * shoulders, triggers, Y and the stick clicks are the keypad
-         * keys games use most (* # with Option resets; 1-5 weapons) */
-        joy &= (uint8_t)~STJOY_FIRE;
-        if (b & B_A)                 joy |= STJOY_FIRE;
-        if (b & B_B)                 pad |= STPAD_A;
-        if (b & B_A)                 pad |= STPAD_B;
-        if (b & B_X)                 pad |= STPAD_C;
-        if (b & B_SELECT)            pad |= STPAD_OPTION;
-        if (b & B_START)             pad |= STPAD_PAUSE;
-        if (b & B_LB)                kp |= 1u << KP_STAR;
-        if (b & B_RB)                kp |= 1u << KP_HASH;
-        if (b & B_LT)                kp |= 1u << 1;
-        if (b & B_RT)                kp |= 1u << 2;
-        if (b & B_Y)                 kp |= 1u << 3;
-        if (b & B_L3)                kp |= 1u << 4;
-        if (b & B_R3)                kp |= 1u << 5;
-    } else {
-        if (b & (B_A | B_TRIG))      pad |= STPAD_A;
-        if (b & B_B)                 pad |= STPAD_B;
-        if (b & B_X)                 pad |= STPAD_C;
-        if (b & B_Y)                 pad |= STPAD_OPTION;
-        if (b & B_START)             pad |= STPAD_PAUSE;
-    }
     atomic_store_explicit(&p->kp, kp, memory_order_relaxed);
-
     atomic_store_explicit(&p->joy, joy, memory_order_relaxed);
     atomic_store_explicit(&p->pad, pad, memory_order_relaxed);
     p->dirty = 0;
@@ -500,12 +500,12 @@ static int dos_tick(joypad *p, int i, int dos)
     return 1;
 }
 
-/* the keys the pads' pad_key buttons hold, both pads together (LB and
+/* the keys the pads' mapped buttons hold, both pads together (LB and
  * LT on one key: held while either is); the DOS window has the pads
  * whole, so the Atari's keys are let go while it is on top */
 static void padkey_tick(int dos)
 {
-    if (!padkey_mask || !hooks.send_key)
+    if (!map_mask || !hooks.send_key)
         return;
     uint8_t want[sizeof keys_down];
     memset(want, 0, sizeof want);
@@ -513,10 +513,13 @@ static void padkey_tick(int dos)
         const joypad *p = &pads[i];
         if (p->fd < 0)
             continue;
-        const unsigned b = (p->btn | p->atrig) & padkey_mask;
-        for (int k = 0; k < PADKEY_BITS; k++)
-            if (b & (1u << k))
-                want[padkey[k] >> 3] |= (uint8_t)(1u << (padkey[k] & 7));
+        for (int k = 0; k < MAP_BITS; k++)
+            if (p->mapped & (1u << k))
+                for (int t = 0; t < 2; t++)
+                    if (PT_TYPE(map_act[k][t]) == PT_KEY) {
+                        const int sc = PT_VAL(map_act[k][t]);
+                        want[sc >> 3] |= (uint8_t)(1u << (sc & 7));
+                    }
     }
     for (int sc = 1; sc < 128; sc++) {
         const int w = (want[sc >> 3] >> (sc & 7)) & 1;
@@ -528,107 +531,76 @@ static void padkey_tick(int dos)
     }
 }
 
-static const struct { const char *name; unsigned bit; } pk_buttons[] = {
-    { "a", B_A }, { "b", B_B }, { "x", B_X }, { "y", B_Y },
-    { "lb", B_LB }, { "rb", B_RB }, { "lt", B_LT }, { "rt", B_RT },
-    { "start", B_START }, { "back", B_SELECT }, { "select", B_SELECT },
-    { "l3", B_L3 }, { "r3", B_R3 },
-};
-
-/* ST scancodes (the Atari keyboard's own numbering) */
-static const struct { const char *name; uint8_t sc; } pk_keys[] = {
-    { "esc", 0x01 }, { "minus", 0x0C }, { "equals", 0x0D },
-    { "backspace", 0x0E }, { "tab", 0x0F }, { "lbracket", 0x1A },
-    { "rbracket", 0x1B }, { "return", 0x1C }, { "enter", 0x1C },
-    { "control", 0x1D }, { "ctrl", 0x1D }, { "semicolon", 0x27 },
-    { "quote", 0x28 }, { "backquote", 0x29 }, { "lshift", 0x2A },
-    { "shift", 0x2A }, { "backslash", 0x2B }, { "comma", 0x33 },
-    { "dot", 0x34 }, { "period", 0x34 }, { "slash", 0x35 },
-    { "rshift", 0x36 }, { "alternate", 0x38 }, { "alt", 0x38 },
-    { "space", 0x39 }, { "capslock", 0x3A }, { "home", 0x47 },
-    { "clrhome", 0x47 }, { "up", 0x48 }, { "left", 0x4B },
-    { "right", 0x4D }, { "down", 0x50 }, { "insert", 0x52 },
-    { "delete", 0x53 }, { "undo", 0x61 }, { "help", 0x62 },
-};
-
-static int pk_key(const char *k)
+void joy_usb_map_clear(void)
 {
-    static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm";
-    if (k[0] == '$' || (k[0] == '0' && (k[1] == 'x' || k[1] == 'X'))) {
-        char *end;
-        long v = strtol(k + (k[0] == '$' ? 1 : 2), &end, 16);
-        return (*end == '\0' && v > 0 && v < 128) ? (int)v : -1;
-    }
-    if (k[0] && !k[1]) {
-        const char c = (char)tolower((unsigned char)k[0]);
-        const char *q;
-        if (c >= '1' && c <= '9') return 0x02 + (c - '1');
-        if (c == '0') return 0x0B;
-        if ((q = strchr(row1, c))) return 0x10 + (int)(q - row1);
-        if ((q = strchr(row2, c))) return 0x1E + (int)(q - row2);
-        if ((q = strchr(row3, c))) return 0x2C + (int)(q - row3);
-        if (c == '/') return 0x35;
-        if (c == '.') return 0x34;
-        if (c == ',') return 0x33;
-        if (c == '-') return 0x0C;
-        if (c == '=') return 0x0D;
-        if (c == ';') return 0x27;
+    memset(map_act, 0, sizeof map_act);
+    map_mask = 0;
+    memset(keys_down, 0, sizeof keys_down);
+}
+
+static int bit_index(unsigned bit)
+{
+    int k = 0;
+    while (k < MAP_BITS && !(bit & (1u << k)))
+        k++;
+    return k;
+}
+
+int joy_usb_map_set(const char *button, const char *targets)
+{
+    const int bi = padmap_btn_index(button);
+    if (bi < 0) {
+        printf("[JOY] map: no such button \"%s\" (a b x y lb rb lt rt back start l3 r3 dup ddown dleft dright)\n", button);
         return -1;
     }
-    if ((k[0] == 'f' || k[0] == 'F') && k[1] >= '1' && k[1] <= '9') {
-        char *end;
-        const long n = strtol(k + 1, &end, 10);
-        if (*end == '\0' && n >= 1 && n <= 10)
-            return 0x3B + (int)n - 1;
+    char t[2][32] = { "", "" }, extra[8] = "";
+    const int n = sscanf(targets, "%31s %31s %7s", t[0], t[1], extra);
+    if (n < 1 || n > 2) {
+        printf("[JOY] map %s \"%s\": want one or two targets\n", button, targets);
+        return -1;
     }
-    for (unsigned i = 0; i < sizeof pk_keys / sizeof pk_keys[0]; i++)
-        if (!strcasecmp(k, pk_keys[i].name))
-            return pk_keys[i].sc;
-    return -1;
-}
-
-void joy_usb_set_jaguar(int on)
-{
-    jag_mode = on ? 1 : 0;
-    if (jag_mode)
-        printf("[JOY] pad mode: Jaguar - Xbox X/A/B = Jaguar C/B/A, View = Option, Menu = Pause, "
-               "LB *, RB #, LT 1, RT 2, Y 3, L3 4, R3 5 (pad_key lines not used)\n");
-}
-
-void joy_usb_keys_clear(void)
-{
-    memset(padkey, 0, sizeof padkey);
-    padkey_mask = 0;
-    memset(keys_down, 0, sizeof keys_down);
+    uint16_t a[2] = { 0, 0 };
+    for (int i = 0; i < n; i++) {
+        const int v = padmap_parse(t[i]);
+        if (v < 0) {
+            printf("[JOY] map %s: \"%s\" is not a target\n", button, t[i]);
+            return -1;
+        }
+        a[i] = (uint16_t)v;
+    }
+    const unsigned bit = padmap_btns[bi].bit;
+    const int k = bit_index(bit);
+    map_act[k][0] = a[0];
+    map_act[k][1] = a[1];
+    if (a[0] || a[1]) map_mask |= bit;
+    else map_mask &= ~bit;
+    if (bit == B_A)                 /* a classic joystick's fire is A's */
+    {
+        const int kt = bit_index(B_TRIG);
+        map_act[kt][0] = a[0];
+        map_act[kt][1] = a[1];
+        if (a[0] || a[1]) map_mask |= B_TRIG;
+        else map_mask &= ~B_TRIG;
+    }
+    return 0;
 }
 
 int joy_usb_key_line(const char *line)
 {
-    char btn[16] = "", key[24] = "", extra[8] = "";
+    char btn[16] = "", key[24] = "", extra[8] = "", tgt[32];
     const int n = sscanf(line, "%15s %23s %7s", btn, key, extra);
     if (n != 2) {
         printf("[JOY] pad_key \"%s\": want a button and a key (pad_key lb z)\n", line);
         return -1;
     }
-    unsigned bit = 0;
-    for (unsigned i = 0; i < sizeof pk_buttons / sizeof pk_buttons[0]; i++)
-        if (!strcasecmp(btn, pk_buttons[i].name))
-            bit = pk_buttons[i].bit;
-    if (!bit) {
-        printf("[JOY] pad_key %s: no such button (a b x y lb rb lt rt start back l3 r3)\n", btn);
-        return -1;
-    }
-    const int sc = pk_key(key);
-    if (sc < 0) {
+    if (padmap_key_sc(key) < 0) {
         printf("[JOY] pad_key %s %s: no such key\n", btn, key);
         return -1;
     }
-    int k = 0;
-    while (!(bit & (1u << k)))
-        k++;
-    padkey[k] = (uint8_t)sc;
-    padkey_mask |= bit;
-    printf("[JOY] pad_key: %s presses %s (scancode $%02X)\n", btn, key, sc);
+    snprintf(tgt, sizeof tgt, "key_%s", key);
+    if (joy_usb_map_set(btn, tgt) != 0)
+        return -1;
+    printf("[JOY] pad_key: %s presses %s\n", btn, key);
     return 0;
 }
 
@@ -694,9 +666,9 @@ void joy_usb_tick(void)
                 p->last_sent = key;
         }
 
-        /* Start -> Space: many ST games start or pause on the space bar */
-        /* Start is Space unless it has a pad_key or is the Jaguar's Pause */
-        const int start = (p->fd >= 0) && (p->btn & B_START) && !(padkey_mask & B_START) && !jag_mode;
+        /* Start -> Space: many ST games start or pause on the space bar,
+         * unless the mapping gives Start a job of its own */
+        const int start = (p->fd >= 0) && (p->btn & B_START) && !(map_mask & B_START);
         if (start != p->start_sent && hooks.send_key)
         {
             hooks.send_key(0x39, start);
@@ -811,7 +783,7 @@ static uint8_t pad_nibble(int pad, int sel)      /* sel = 4 column bits */
      * * 7 4 1, column 2 0 8 5 2, column 3 # 9 6 3 (STE/Falcon enhanced
      * joystick, the Jaguar pad's matrix) */
     static const uint8_t col[3][4] = {
-        { KP_STAR, 7, 4, 1 }, { 0, 8, 5, 2 }, { KP_HASH, 9, 6, 3 },
+        { PK_STAR, 7, 4, 1 }, { 0, 8, 5, 2 }, { PK_HASH, 9, 6, 3 },
     };
     const int c = !(sel & 0x02) ? 0 : !(sel & 0x04) ? 1 : !(sel & 0x08) ? 2 : -1;
     if (c < 0)

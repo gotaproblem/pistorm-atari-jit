@@ -94,6 +94,9 @@ shows as *My Machine* too. `PISTORM_NATIVE_PROBE=0` skips the whole thing.
 | `fdd_path` | directory | where bare `fdd` images are looked for |
 | `clock` | `24` or `12` | the page's title-bar clock; `C` on the builds screen switches it |
 | `date` | `dmy` or `mdy` | its date format; `M` switches it |
+| `pad_map` | a mapping name, or `normal` | the pad mapping in use for every build launched. Written by STL's Pad mappings page; see [GAMEPAD_README.md](GAMEPAD_README.md) |
+| `pad_maps` | names | the page's mappings, in its order |
+| `map_<name>_<button>` | one or two targets | what a button does in that mapping (`map_jaguar_a jag_b fire`); a button with no line is left at Normal |
 
 The three paths are relative to the emulator's directory (`../roms`,
 `../dkimages`, `../dkimages/fdd` as installed) and are what the page's

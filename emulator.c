@@ -84,6 +84,7 @@ extern uae_sem_t cpu_wakeup_sema;
 #include "platforms/atari/kbd_usb.h"
 #include "platforms/atari/ikbd_clock.h"
 #include "platforms/atari/joy_usb.h"
+#include "platforms/atari/padmap.h"
 #include "gpio/bus_lock.h"
 #include "pistorm_hugepage.h"
 
@@ -3511,16 +3512,28 @@ int main (int argc, char *argv[])
                      (config->usb_gamepad ? KBD_USB_DEV_GAMEPAD  : 0);
     KBD_USB_enabled = true;
     JOY_USB_enabled = config->usb_gamepad;
-    joy_usb_keys_clear ();
-    /* the pad mode is STL's ([psctrl] pad_mode), for every build: jaguar
-     * lays the pad out as a Jaguar controller and leaves pad_key out */
+    /* the pad mapping is STL's ([psctrl] pad_map, the Mappings page), for
+     * every build; the build's own pad_key lines only under Normal */
+    joy_usb_map_clear ();
     {
       static struct sc_cfg pm;
-      const char *mode = sc_load (&pm, config_file) == 0 ? sc_get (&pm, "psctrl", "pad_mode") : NULL;
-      const int jag = mode && !strcasecmp (mode, "jaguar");
-      joy_usb_set_jaguar (jag);
-      for (int k = 0; !jag && k < config->n_pad_key; k++)
-        joy_usb_key_line (config->pad_key[k]);
+      const char *map = sc_load (&pm, config_file) == 0 ? sc_get (&pm, "psctrl", "pad_map") : NULL;
+      if (map && *map && strcasecmp (map, "normal") && strcasecmp (map, "none"))
+      {
+        int n = 0;
+        for (int i = 0; i < PADMAP_NBTN; i++)
+        {
+          char key[SC_KEY_LEN];
+          snprintf (key, sizeof key, "map_%s_%s", map, padmap_btns[i].name);
+          const char *v = sc_get (&pm, "psctrl", key);
+          if (v && *v && joy_usb_map_set (padmap_btns[i].name, v) == 0)
+            n++;
+        }
+        printf ("[JOY] pad mapping: %s (%d button%s mapped)\n", map, n, n == 1 ? "" : "s");
+      }
+      else
+        for (int k = 0; k < config->n_pad_key; k++)
+          joy_usb_key_line (config->pad_key[k]);
     }
     kbd_usb_force_mode = config->kbd_mode;
     kbd_usb_mouse_div  = config->kbd_mouse_div > 0 ? config->kbd_mouse_div : 1;
