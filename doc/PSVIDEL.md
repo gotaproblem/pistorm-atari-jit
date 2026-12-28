@@ -25,6 +25,23 @@ and `PSVIDEL.PRG` (`atari-tools/psvidel/`) in the AUTO folder, before
 so boot-time probes - EmuTOS looks for a Videl at `$FF8282` - still find
 a plain ST and TOS boots exactly as before.
 
+### On Falcon TOS and `machine ct60`: SuperVidel only
+
+With TOS 4.0x on `machine falcon`, or any ROM on `machine ct60`, TOS
+drives the Videl, DSP and sound itself and the host arms them from reset.
+`PSVIDEL.PRG` in AUTO then becomes what `SV_XBIOS.PRG` is on a real CT60:
+it adds the `SupV` cookie and the SuperVidel calls only - `VsetMode`,
+`VsetScreen`, `VgetSize` and `Vfixmode` with an SV mode (bit 14),
+`Physbase` and `VsetScreen` addresses while an SV mode is on, and
+`ct60_vmalloc` - and leaves the rest, `_VDO` and `_SND` to TOS. Going back
+to a Falcon or ST mode hands the call to TOS again. It needs the video RAM
+window (`addr32` or `ttram`); without it the host refuses as before. At
+boot it prints
+
+```
+PSVIDEL: Falcon TOS keeps the Videl - SuperVidel XBIOS only, video RAM at $A1000000, SupV cookie set
+```
+
 `native_hdmi`, `vga ... FVDI` and ET4000 keep working alongside it: while
 no Falcon/SV mode is on, the HDMI shows the same source as before. When a
 program sets one, PSVIDEL takes the HDMI; when the program puts an ST mode

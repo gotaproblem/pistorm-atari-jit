@@ -7105,7 +7105,8 @@ enum nf_psvidel_ops {
   PSVIDEL_VERSION = 0,  /* -> 0x00010000                                  */
   PSVIDEL_ENABLE,       /* p0 = VsetMode(-1) the TSR computed -> bit0 armed,
                            bit1 video RAM window, bit2 Falcon DSP + sound,
-                           bit3 Videl/SuperVidel video                     */
+                           bit3 Videl/SuperVidel video, bit4 Falcon TOS
+                           owns the Videl: SuperVidel XBIOS only          */
   PSVIDEL_DISABLE,
   PSVIDEL_SETMODE,      /* p0 = mode -> old mode | PSV_SM_* flags          */
   PSVIDEL_FIXMODE,      /* p0 = mode -> Vfixmode                           */
@@ -7139,10 +7140,21 @@ static uae_u32 nf_call_psvidel(uae_u32 subid, uaecptr params)
        * dropping the TOS desktop's Falcon mode off the HDMI, and hook
        * XBIOS over TOS's own. Refused: the PRG says so and exits. */
       if (emulator_falcon_tos()) {
+        /* ... but the SuperVidel half is not TOS's: with the video RAM
+         * window (cfg psvidel + a 32-bit bus) the PRG stays as the
+         * SV_XBIOS a real CT60 runs - SupV cookie and the SV calls only
+         * (bit4), the Videl/DSP/sound left to TOS. */
         static int said;
+        if (psvidel_configured() && psvidel_vram()) {
+          if (!said++)
+            fprintf(stderr, "[PSVIDEL] PSVIDEL.PRG under Falcon TOS - SuperVidel "
+                            "XBIOS only (TOS keeps the Videl)\n");
+          return 1u | 2u | 16u;
+        }
         if (!said++)
           fprintf(stderr, "[PSVIDEL] PSVIDEL.PRG under Falcon TOS - refused "
-                          "(TOS drives the Videl itself)\n");
+                          "(TOS drives the Videl itself; no video RAM window "
+                          "for a SuperVidel)\n");
         return 0;
       }
       if (psvidel_configured()) {

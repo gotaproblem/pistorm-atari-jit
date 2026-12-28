@@ -23,6 +23,15 @@ SuperVidel's SV_XBIOS would provide on real hardware.
 * Also arms the Falcon DSP host port (`$FFA200`) and sound registers
   (`$FF8900-$FF8943`) when the cfg has `falcon_dsp` (`../../doc/FALCON-DSP.md`).
 
+## On Falcon TOS / `machine ct60`
+
+There TOS drives the Videl, DSP and sound and the host arms them from
+reset, so the program installs as the SuperVidel XBIOS only (host flag
+bit 4): the `SupV` cookie, SV-mode `VsetMode` / `VsetScreen` / `VgetSize`
+/ `Vfixmode`, `Physbase` while an SV mode is on, and `ct60_vmalloc`.
+Everything else goes to TOS. Needs the video RAM window (`addr32` or
+`ttram`); without it the host still refuses.
+
 ## Install
 
 * Put `PSVIDEL.PRG` in `AUTO`, **before** `MINT.PRG` (and before anything
