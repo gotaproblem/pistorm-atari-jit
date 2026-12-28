@@ -265,8 +265,27 @@ static void pal_entry_update(uint32_t i)
  * fell back to the ST path and flipped to 320x200 each time. */
 #define PSV_BASE_BLANK 0xFFFFFFFFu
 
+/* PISTORM_PSVIDEL_TRACE=1: every Videl register/shift write and every
+ * picture it leads to (the first 600 lines) - which writes an OS makes
+ * to set its screen up, and what the HDMI was then given */
+static int ptrace_left = -1;
+static int ptrace(void)
+{
+    if (ptrace_left < 0) {
+        const char *e = getenv("PISTORM_PSVIDEL_TRACE");
+        ptrace_left = (e && *e == '1') ? 600 : 0;
+    }
+    return ptrace_left > 0 ? ptrace_left-- : 0;
+}
+
 static void publish(const psvidel_frame_t *f, int active)
 {
+    if (ptrace())
+        fprintf(stderr, "[PSVIDEL] trace: picture %s %ux%u %u-bit fmt %u pitch %u base $%06X "
+                "ydbl %u ste_pal %u (src %d sp16 %d)\n", active ? "ON" : "off",
+                (unsigned)f->w, (unsigned)f->h, (unsigned)f->bpp, (unsigned)f->fmt,
+                (unsigned)f->pitch, (unsigned)f->base, (unsigned)f->ydbl,
+                (unsigned)f->ste_pal, (int)S.src, (int)S.sp16);
     __atomic_add_fetch(&g_seq, 1, __ATOMIC_ACQ_REL);   /* odd: writing */
     g_pub = *f;
     g_pub_active = active;
@@ -917,6 +936,8 @@ int psvidel_hw_write(uint32_t a, uint32_t v, int size)
             uint32_t o = b & 0xFFu;
             if (o == 0x80 || o == 0x81 || o == 0xA0 || o == 0xA1)
                 continue;                  /* counters are read-only */
+            if (ptrace())
+                fprintf(stderr, "[PSVIDEL] trace: $FF82%02X = $%02X\n", (unsigned)o, (unsigned)x);
             S.regs[o] = x;
             reg_effect(o, &mode_dirty);
         }
@@ -947,6 +968,8 @@ void psvidel_video_snoop(uint32_t a, uint32_t v, int size)
         case 0xFF8203u: S.base_mid = x; S.base_lo = 0; changed = 1; break;
         case 0xFF820Du: S.base_lo = x & 0xFEu;         changed = 1; break;
         case 0xFF8260u:
+            if (ptrace())
+                fprintf(stderr, "[PSVIDEL] trace: $FF8260 = $%02X (ST shift)\n", (unsigned)x);
             /* ST shift written last: the Falcon is an ST shifter again */
             S.sp16 = 0;
             if (S.armed && S.src != SRC_NONE) {
