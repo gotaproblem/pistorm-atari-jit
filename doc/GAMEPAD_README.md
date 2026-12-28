@@ -23,7 +23,67 @@ The left stick engages at 50 % of its travel and releases at 35 %
 down the 7812.5 bps IKBD link. Axis ranges come from `EVIOCGABS`: wired
 `xpad` reports ±32767, the Bluetooth HID path 0..65535, and both work.
 
-## Buttons as keys (`pad_key`)
+## Pad mappings (per profile: STL, Input tab)
+
+What each pad button does is set per profile: a profile's settings
+(F2), **Input** tab, **pad mapping**, picks one of the named mappings.
+The list of mappings and their buttons are edited on STL's **Pad
+mappings** page (start menu, *Pad mappings...*); the page shows which
+profiles use each.
+
+- **Normal** (no `pad_map` line) is the table above. It is not edited; a
+  profile's `pad_key` lines (below) apply only under Normal.
+- **jaguar** and **spacecadet** are written in the first time the page
+  opens, and are then ordinary mappings to change, rename or delete.
+- On the page: **Return** edits, **N** makes a new mapping (a copy of the
+  selected one), **R** renames (profiles using it follow), **Delete**
+  (twice) deletes (profiles using it go back to Normal).
+
+The editor lists the buttons - A B X Y, LB RB LT RT, View, Menu, L3 R3
+and the four d-pad directions - each with what it does. Return picks a
+target from the list; **F** makes it the joystick's fire as well;
+Delete puts it back to Normal. Saved as you go. The targets:
+
+- Nothing; Joystick fire; Joystick up / down / left / right
+- Jaguar A / B / C / Option / Pause, and Keypad 0-9 `*` `#` - the Jaguar
+  pad on the STE / Falcon enhanced joypad port, keypad included (columns
+  1-3 of `$FF9202`: `* 7 4 1`, `0 8 5 2`, `# 9 6 3`)
+- Any ST key (held while the button is)
+
+A mapped button does its targets and stops doing its normal job; the
+left stick is always the joystick. Menu presses Space only while it is
+left at Normal.
+
+The built-in **jaguar** mapping:
+
+| Xbox | Jaguar |
+|---|---|
+| X / A / B | C / B / A (left to right, as on the Jaguar pad); A is also the joystick's fire |
+| View / Menu | Option / Pause |
+| LB / RB | keypad `*` / `#` |
+| LT / RT / Y / L3 / R3 | keypad 1 / 2 / 3 / 4 / 5 |
+| D-pad, left stick | directions |
+
+**spacecadet** is the 3D Pinball layout below.
+
+In `psctrl.cfg`:
+
+    [falcon]
+    pad_map jaguar                  this profile's mapping (Input tab)
+
+    [psctrl]                        written by the Pad mappings page
+    pad_maps jaguar spacecadet      the mappings, in page order
+    map_jaguar_a jag_b fire         a button not left at Normal
+
+Targets in the file: `none fire joy_up joy_down joy_left joy_right jag_a
+jag_b jag_c jag_option jag_pause kp_0`..`kp_9 kp_star kp_hash key_<key>`
+(the keys below). The emulator reports the mapping at start
+(`[JOY] pad mapping: jaguar (12 buttons mapped)`).
+
+## Buttons as keys (`pad_key`), under Normal
+
+A profile can still carry `pad_key` lines; they are used only while its
+pad mapping is Normal. A mapping does the same job and can be shared.
 
 A game that plays from the keyboard gets the pad through `pad_key` lines in
 its profile, one per button:

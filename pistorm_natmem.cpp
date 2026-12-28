@@ -4101,6 +4101,22 @@ static int falcon_vbase_read(uaecptr a, int size, uae_u32 *out)
     if (!emulator_falcon_tos())
         return 0;
     a &= 0x00FFFFFFu;
+    /* The ST shift ($FF8260) too, as the guest last wrote it. EmuTOS
+     * reads it back to choose its planes on a Falcon (get_videl_bpp: a
+     * 16-colour SPSHIFT is 4 planes only with ST shift 0, 2 with 1,
+     * else 1); the board's ST Shifter answered with bits it does not
+     * keep, so EmuTOS on machine ct60 drew a 1-plane screen into the
+     * 4-plane Videl picture - four squeezed, overlaid copies (28 Dec
+     * 2026). Falcon TOS 4.0x does not read it back. */
+    if (a == 0x00FF8260u && size <= 2) {
+        uae_u32 s = psvidel_st_shift();
+        *out = size == 1 ? s : (s << 8);
+        static int said;
+        if (said++ < 2)
+            fprintf(stderr, "[FALCON] ST shift read $FF8260.%d = $%0*X (as last written)\n",
+                    size, size * 2, (unsigned)*out);
+        return 1;
+    }
     if (a < 0x00FF8200u || a + (uaecptr)size > 0x00FF820Eu)
         return 0;
     uint32_t phys = psvidel_getphys();

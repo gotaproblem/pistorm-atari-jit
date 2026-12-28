@@ -48,6 +48,7 @@ typedef enum {
   CONFITEM_KBD,
   CONFITEM_USB,
   CONFITEM_PAD_KEY,
+  CONFITEM_PAD_MAP,
   CONFITEM_BLITTER,
   CONFITEM_SHIFTER,
   CONFITEM_MACHINE,
@@ -124,6 +125,7 @@ static const config_switch_def config_switches[] = {
   { "kbd", CONFITEM_KBD },
   { "usb", CONFITEM_USB },
   { "pad_key", CONFITEM_PAD_KEY },
+  { "pad_map", CONFITEM_PAD_MAP },
   { "blitter", CONFITEM_BLITTER },
   { "shifter", CONFITEM_SHIFTER },
   { "machine", CONFITEM_MACHINE },
@@ -217,6 +219,11 @@ void emulator_config_set_current(const struct emulator_config *cfg)
 const struct emulator_config *emulator_config_current(void)
 {
   return current_config;
+}
+
+int emulator_config_ct60(void)
+{
+  return current_config && current_config->machine_set && current_config->ct60;
 }
 
 int emulator_config_machine_kind(void)
@@ -1347,6 +1354,20 @@ struct emulator_config *load_config_file_section(char *filename,
         }
         break;
 
+      case CONFITEM_PAD_MAP:
+        {
+          /* "pad_map <name>": this build's pad mapping, one of STL's Pad
+           * mappings ([psctrl] map_<name>_*); emulator.c loads it */
+          char *arg = parse_line + str_pos;
+          while (*arg == ' ' || *arg == '\t')
+            arg++;
+          snprintf (cfg->pad_map, sizeof cfg->pad_map, "%s", arg);
+          char *e = cfg->pad_map + strlen (cfg->pad_map);
+          while (e > cfg->pad_map && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n'))
+            *--e = '\0';
+        }
+        break;
+
       case CONFITEM_MACHINE:
         {
           char *arg = parse_line + str_pos;
@@ -1368,7 +1389,15 @@ struct emulator_config *load_config_file_section(char *filename,
           /* `tt`: TT TOS 3.0x on the ST board, its own chips answered on
            * the Pi (platforms/atari/tt/tt_hw.c, doc/TT-DESIGN.md). TOS
            * writes the TT _MCH itself; forcing the same value is a no-op */
-          if (strncasecmp(arg, "tt", 2) == 0)
+          /* `ct60`: a Falcon with a CT60/CT63 card - the Falcon's chips
+           * and _MCH with a 68060. Stock Falcon TOS 4.0x cannot boot on a
+           * 68060 (PMOVE to the 68030 MMU right after reset); a CT60 runs
+           * its own patched TOS from flash, and EmuTOS sets a 68060 up
+           * itself - the ROM for this machine. */
+          cfg->ct60 = false;
+          if (strncasecmp(arg, "ct60", 4) == 0)
+            { cfg->machine_mch = 0x00030000u; cfg->machine_kind = 3; cfg->ct60 = true; }
+          else if (strncasecmp(arg, "tt", 2) == 0)
             { cfg->machine_mch = 0x00020000u; cfg->machine_kind = 4; }
           else if (strncasecmp(arg, "falcon", 6) == 0)
             { cfg->machine_mch = 0x00030000u; cfg->machine_kind = 3; }
@@ -1380,7 +1409,7 @@ struct emulator_config *load_config_file_section(char *filename,
           else if (strncasecmp(arg, "st", 2) == 0)
             { cfg->machine_mch = 0x00000000u; cfg->machine_kind = 0; }
           else { cfg->machine_set = false;
-                 printf ("[CFG] machine: unknown '%s' (st / ste / megast / falcon / tt)\n", arg); break; }
+                 printf ("[CFG] machine: unknown '%s' (st / ste / megast / falcon / ct60 / tt)\n", arg); break; }
           /* STE (and the Falcon, whose shifter registers are the STE's)
            * imply the STE shifter personality for the native mirror
            * unless the cfg set shifter explicitly */
@@ -1388,6 +1417,7 @@ struct emulator_config *load_config_file_section(char *filename,
             cfg->shifter_ste = true;
           printf ("[CFG] Machine: %s - _MCH forced to 0x%08X%s\n",
                   cfg->machine_kind == 4 ? "TT030 (TT TOS 3.0x)" :
+                  cfg->ct60 ? "Falcon with CT60 (68060)" :
                   cfg->machine_kind == 3 ? "Falcon (_MCH only)" :
                   cfg->machine_kind == 2 ? "Mega ST" :
                   cfg->machine_kind == 1 ? "STE" : "ST",
@@ -1826,7 +1856,12 @@ struct emulator_config *load_config_file_section(char *filename,
    * vector is set and halts. Below a 68030 there is no 32-bit bus for
    * TT-RAM/PSVIDEL. Whatever order the cpu and machine lines came in,
    * the build boots as a 68030. */
-  if (cfg->machine_set && (cfg->machine_kind == 3 || cfg->machine_kind == 4) &&
+  /* `machine ct60` is a 68060, whatever cpu line came with it */
+  if (cfg->machine_set && cfg->ct60 && cfg->cpu_type != M68K_CPU_TYPE_68060 - 1) {
+    printf ("[CFG] machine ct60: cpu 68060 (a CT60's processor)\n");
+    cfg->cpu_type = M68K_CPU_TYPE_68060 - 1;
+  }
+  if (cfg->machine_set && (cfg->machine_kind == 3 || cfg->machine_kind == 4) && !cfg->ct60 &&
       cfg->cpu_type != M68K_CPU_TYPE_68030 - 1)
   {
     /* TT TOS 3.06 as well: PMOVE to the TC and TTRs right after reset */

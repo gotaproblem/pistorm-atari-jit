@@ -84,6 +84,7 @@ extern uae_sem_t cpu_wakeup_sema;
 #include "platforms/atari/kbd_usb.h"
 #include "platforms/atari/ikbd_clock.h"
 #include "platforms/atari/joy_usb.h"
+#include "platforms/atari/padmap.h"
 #include "gpio/bus_lock.h"
 #include "pistorm_hugepage.h"
 
@@ -3382,7 +3383,21 @@ int main (int argc, char *argv[])
         extern int emulator_config_machine_kind(void);
         const uint8_t *r = config->rom.rom_ptr;
         unsigned ver = (config->rom.rom_size >= 4) ? ((unsigned)r[2] << 8 | r[3]) : 0;
+        extern int emulator_config_ct60(void);
         g_falcon_tos = (emulator_config_machine_kind() == 3 && (ver & 0xFF00u) == 0x0400u);
+        /* machine ct60: the Falcon's chips answer from reset whatever the
+         * ROM (EmuTOS probes Videl and the DSP from its first steps, as
+         * TOS 4.0x does); stock TOS 4.0x itself halts on the 68060 */
+        if (emulator_config_ct60 ()) {
+          g_falcon_tos = 1;
+          if ((ver & 0xFF00u) == 0x0400u)
+            printf ("[INIT] machine ct60: TOS %u.%02X is the stock Falcon TOS - it programs the 68030's "
+                    "MMU (PMOVE) at reset and halts on a 68060; use EmuTOS or a CT60 TOS\n",
+                    ver >> 8, ver & 0xFFu);
+          else
+            printf ("[INIT] machine ct60: Falcon chips armed from reset for a %s ROM on the 68060\n",
+                    ver ? "non-Atari" : "?");
+        }
         const char *e = getenv("PISTORM_FALCON_TOS");
         if (e && *e)
           g_falcon_tos = (*e == '1');
@@ -3511,9 +3526,30 @@ int main (int argc, char *argv[])
                      (config->usb_gamepad ? KBD_USB_DEV_GAMEPAD  : 0);
     KBD_USB_enabled = true;
     JOY_USB_enabled = config->usb_gamepad;
-    joy_usb_keys_clear ();
-    for (int k = 0; k < config->n_pad_key; k++)
-      joy_usb_key_line (config->pad_key[k]);
+    /* the build's pad mapping (its pad_map line, chosen on STL's Input
+     * tab); the mappings themselves are [psctrl] map_<name>_<button>,
+     * edited on STL's Pad mappings page. pad_key lines only under Normal */
+    joy_usb_map_clear ();
+    {
+      static struct sc_cfg pm;
+      const char *map = config->pad_map;
+      if (*map && sc_load (&pm, config_file) == 0 && strcasecmp (map, "normal") && strcasecmp (map, "none"))
+      {
+        int n = 0;
+        for (int i = 0; i < PADMAP_NBTN; i++)
+        {
+          char key[SC_KEY_LEN];
+          snprintf (key, sizeof key, "map_%s_%s", map, padmap_btns[i].name);
+          const char *v = sc_get (&pm, "psctrl", key);
+          if (v && *v && joy_usb_map_set (padmap_btns[i].name, v) == 0)
+            n++;
+        }
+        printf ("[JOY] pad mapping: %s (%d button%s mapped)\n", map, n, n == 1 ? "" : "s");
+      }
+      else
+        for (int k = 0; k < config->n_pad_key; k++)
+          joy_usb_key_line (config->pad_key[k]);
+    }
     kbd_usb_force_mode = config->kbd_mode;
     kbd_usb_mouse_div  = config->kbd_mouse_div > 0 ? config->kbd_mouse_div : 1;
     if (kbd_usb_init (config->kbd_grab || !config->kbd_usb ? 1 : 0, devs) != 0)

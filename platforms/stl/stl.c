@@ -42,6 +42,7 @@
 #include "stl_net.h"
 #include "stl_prefs.h"
 #include "stl_bt.h"
+#include "stl_map.h"
 #include "native_probe.h"
 #include "gpio/ps_protocol.h"
 #include "gpio/bus_lock.h"
@@ -208,11 +209,11 @@ static int icon_toward(int from, int dc, int dr)
 
 /* start menu rows: New environment..., a separator, then Restart /
  * Console / Shut down */
-enum { MI_FILES = 0, MI_NEW, MI_STATUS, MI_HDMI, MI_PREFS, MI_MACHINE, MI_BT, MI_RESTART,
+enum { MI_FILES = 0, MI_NEW, MI_STATUS, MI_HDMI, MI_PREFS, MI_MACHINE, MI_BT, MI_MAP, MI_RESTART,
        MI_CONSOLE, MI_SHUTDOWN, MI_NSYS };
 static const char *const sys_label[MI_NSYS] = {
     "Files...", "New environment...", "Pi status...", "HDMI display",
-    "STL settings...", "My Machine...", "Bluetooth...",
+    "STL settings...", "My Machine...", "Bluetooth...", "Pad mappings...",
     "Restart STL",
     "Exit to console", "Shut down...",
 };
@@ -555,7 +556,7 @@ static void save_clock_keys(void)
 }
 
 /* the keys for the start menu's items, shown at the right of each */
-static const char *const sys_key[MI_NSYS] = { "F3", "F4", "F5", "F6", "F7", "F8", "F9", "", "", "F10" };
+static const char *const sys_key[MI_NSYS] = { "F3", "F4", "F5", "F6", "F7", "F8", "F9", "", "", "", "F10" };
 
 static void draw_menu(void)
 {
@@ -747,6 +748,14 @@ static void render(void)
     }
     if (stat_is_open()) {
         stat_draw();
+        draw_taskbar();
+        if (dlg)
+            draw_dialog();
+        g_pack(&ss);
+        return;
+    }
+    if (map_is_open()) {
+        map_draw();
         draw_taskbar();
         if (dlg)
             draw_dialog();
@@ -1130,6 +1139,7 @@ static int menu_activate(int r, int *exit_code)
     case MI_STATUS:   stat_open(0); return 0;
     case MI_MACHINE:  mach_open = 1; return 0;
     case MI_BT:       bt_open(); return 0;
+    case MI_MAP:      map_open(cfg_path); return 0;
     case MI_RESTART:  *exit_code = STL_EXIT_RESTART; return 1;
     case MI_CONSOLE:  *exit_code = 0; return 1;
     case MI_SHUTDOWN:
@@ -1253,6 +1263,11 @@ static int on_key(struct si_event k, int *exit_code)
         stat_key(key);
         return 0;
     }
+    if (map_is_open()) {
+        if (map_key(k))
+            reload_envs(nenv ? envs[sel].sec : "");
+        return 0;
+    }
     if (bt_is_open()) {
         bt_key(k);
         return 0;
@@ -1306,7 +1321,7 @@ static int on_key(struct si_event k, int *exit_code)
         default:
             /* an item's own key (F3 F4 F5 F6 F7 F8 F9 F10) works with the menu open */
             for (int r = 0; r < menu_rows(); r++) {
-                static const int fk[MI_NSYS] = { SI_F3, SI_F4, SI_F5, SI_F6, SI_F7, SI_F8, SI_F9, 0, 0, SI_F10 };
+                static const int fk[MI_NSYS] = { SI_F3, SI_F4, SI_F5, SI_F6, SI_F7, SI_F8, SI_F9, 0, 0, 0, SI_F10 };
                 if (fk[r] && (int)k.key == fk[r])
                     return menu_activate(r, exit_code);
             }
@@ -1396,6 +1411,11 @@ static int on_click(int x, int y, int *exit_code)
     }
     if (stat_is_open()) {
         stat_click(x, y);
+        return 0;
+    }
+    if (map_is_open()) {
+        if (map_click(x, y))
+            reload_envs(nenv ? envs[sel].sec : "");
         return 0;
     }
     if (bt_is_open()) {
@@ -1881,6 +1901,8 @@ int main(int argc, char **argv)
             case '[': on_wheel(mx, log_y(my), 1); continue;
             case '~': usleep(500000); files_tick(); continue;   /* half a second */
             case '%': bt_wait(); continue;          /* the Bluetooth job's end */
+            case 'M': map_open(cfg_path); continue;  /* the Pad mappings page */
+            case 'B': e.key = SI_DELETE; break;
             case '@': {                         /* @x,y; the pointer to logical x,y */
                 int px, py, used = 0;
                 if (sscanf(k + 1, "%d,%d;%n", &px, &py, &used) == 2 && used) {
@@ -2003,6 +2025,15 @@ int main(int argc, char **argv)
                 cancel_autolaunch();
                 if (stat_is_open() && !dlg) {        /* right = close it */
                     stat_key(SI_ESC);
+                    buttons_prev = e.buttons;
+                    render();
+                    show();
+                    continue;
+                }
+                if (map_is_open() && !dlg) {         /* right = Esc there */
+                    struct si_event esc = { SI_ESC, SI_SRC_ST, 0 };
+                    if (map_key(esc))
+                        reload_envs(nenv ? envs[sel].sec : "");
                     buttons_prev = e.buttons;
                     render();
                     show();

@@ -128,6 +128,7 @@ vanish. Each shows in the journal (`journalctl -u pistorm`) as
 | F8, or *My Machine…* | the real machine: what it is, TOS, ST-RAM, blitter, IDE, ACSI, monitor |
 | F6, or *HDMI display* | HDMI on / off (the menu shows on, off, or *only* with `hdmi_only`) |
 | F9, or *Bluetooth…* | Bluetooth controllers: scan, pair, connect, disconnect, forget (see *Bluetooth* below) |
+| *Pad mappings…* | the named pad mappings and their buttons (Jaguar, Space Cadet, your own); a profile picks one on its Input tab (see [GAMEPAD_README.md](GAMEPAD_README.md)) |
 | F7, or *STL settings…* | STL's own settings: what starts at power-on and after how long, the build floppies play on, the USB/Bluetooth mouse speed |
 | F10, or *Shut down…* | shut the Pi down, after a confirm |
 | wheel of a USB mouse on the Pi | scrolls what is under the pointer: a Files pane or place list, the settings list or a drop-down, the events log (three rows a notch). The ST's own mouse port has no wheel line, so a wheel on an adapter there cannot reach STL; in a launched build a USB wheel gives Up/Down arrow keys, as an Eiffel does |
@@ -450,6 +451,7 @@ nothing installed beyond gcc.
 | `platforms/stl/stl_sys.c` | Pi temperature, clock |
 | `platforms/stl/stl_status.c` | the *Pi status* window and the events log |
 | `platforms/stl/stl_bt.c` | the Bluetooth window (F9); `tools/stl-bt.sh`, `tools/pair-gamepad.sh` do the BlueZ work |
+| `platforms/stl/stl_map.c` | the Pad mappings page; `platforms/atari/padmap.c` is shared with the emulator |
 | `platforms/stl/stl_hw.c` | what the real machine is, for *My Machine* (F8) |
 | `platforms/stl/stl_net.c` | SMB network shares for *Files…* |
 | `platforms/stl/stl_host_stub.c` | the no-board stubs for `stl-host` |
