@@ -3383,7 +3383,21 @@ int main (int argc, char *argv[])
         extern int emulator_config_machine_kind(void);
         const uint8_t *r = config->rom.rom_ptr;
         unsigned ver = (config->rom.rom_size >= 4) ? ((unsigned)r[2] << 8 | r[3]) : 0;
+        extern int emulator_config_ct60(void);
         g_falcon_tos = (emulator_config_machine_kind() == 3 && (ver & 0xFF00u) == 0x0400u);
+        /* machine ct60: the Falcon's chips answer from reset whatever the
+         * ROM (EmuTOS probes Videl and the DSP from its first steps, as
+         * TOS 4.0x does); stock TOS 4.0x itself halts on the 68060 */
+        if (emulator_config_ct60 ()) {
+          g_falcon_tos = 1;
+          if ((ver & 0xFF00u) == 0x0400u)
+            printf ("[INIT] machine ct60: TOS %u.%02X is the stock Falcon TOS - it programs the 68030's "
+                    "MMU (PMOVE) at reset and halts on a 68060; use EmuTOS or a CT60 TOS\n",
+                    ver >> 8, ver & 0xFFu);
+          else
+            printf ("[INIT] machine ct60: Falcon chips armed from reset for a %s ROM on the 68060\n",
+                    ver ? "non-Atari" : "?");
+        }
         const char *e = getenv("PISTORM_FALCON_TOS");
         if (e && *e)
           g_falcon_tos = (*e == '1');

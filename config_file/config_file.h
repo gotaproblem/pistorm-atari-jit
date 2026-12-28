@@ -122,6 +122,7 @@ struct emulator_config {
   bool machine_set;    /* cfg 'machine ...' present */
   uint32_t machine_mch;/* forced _MCH value */
   int machine_kind;    /* 0=st 1=ste 2=megast 3=falcon (_MCH only, STE hardware) */
+  bool ct60;           /* machine ct60: machine_kind 3 with a 68060      */
   bool shifter_set;    /* cfg set shifter explicitly */
   bool lmc_set;       /* an `lmc` line was read (the key itself is a PSCTRL tunable) */
   bool shifter_ste;   /* shifter ste: mirror honours STE video regs ($FF820D/0F/8265); default ST ignores them like the real chip */
@@ -184,6 +185,7 @@ void emulator_config_set_current(const struct emulator_config *cfg);
 const struct emulator_config *emulator_config_current(void);
 bool emulator_config_machine_set(uint32_t *mch);
 int emulator_config_machine_kind(void); /* -1 unset, 0 st, 1 ste, 2 megast, 3 falcon */
+int emulator_config_ct60(void);         /* 1: machine ct60 (a Falcon with a 68060) */
 bool emulator_config_fpu(void);
 int  emulator_config_monitor_force(void); /* GPIP7: 0 real, 1 mono, 2 colour */
 bool emulator_config_shifter_ste(void);

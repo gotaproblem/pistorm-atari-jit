@@ -221,7 +221,7 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
                       !m                                           ? K_ST :
                       !strcasecmp(m, "ste")                        ? K_STE :
                       !strcasecmp(m, "megast") || !strcasecmp(m, "mst") ? K_MEGAST :
-                      !strcasecmp(m, "falcon")                     ? K_FALCON :
+                      !strcasecmp(m, "falcon") || !strcasecmp(m, "ct60") ? K_FALCON :
                       !strcasecmp(m, "tt")                         ? K_TT : K_ST;
         }
 
@@ -234,6 +234,7 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
                             !strcasecmp(mw, "ste") ? "Atari STE" :
                             !strcasecmp(mw, "megast") || !strcasecmp(mw, "mst") ? "Atari Mega ST" :
                             !strcasecmp(mw, "falcon") ? "Atari Falcon" :
+                            !strcasecmp(mw, "ct60") ? "Falcon CT60" :
                             !strcasecmp(mw, "tt") ? "Atari TT030" : "Atari ST";
         const char *rom = sc_get(c, s, "rom");
         char tos[32];
@@ -243,7 +244,7 @@ int env_load(struct sc_cfg *c, struct env *out, int max)
         if (e->metal)
             snprintf(e->line[1], sizeof e->line[1], "Memory  the board's ST-RAM");
         else {
-            int falcon = !strcasecmp(mw, "falcon");
+            int falcon = !strcasecmp(mw, "falcon") || !strcasecmp(mw, "ct60");
             const char *st = sc_get(c, s, falcon ? "falcon_stram" : "stram_size");
             const char *tt = sc_get(c, s, "ttram");
             char ttb[24] = "";

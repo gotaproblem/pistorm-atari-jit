@@ -1585,7 +1585,7 @@ static void use_pick_env(int ei)
         return;
     const char *sec = use_env[ei].sec;
     const char *mach = sc_get(&c, sec, "machine");
-    int falcon = mach && !strcasecmp(mach, "falcon");
+    int falcon = mach && (!strcasecmp(mach, "falcon") || !strcasecmp(mach, "ct60"));
     nslots = 0;
     if (use_floppy) {
         for (int i = 0; i < 2; i++)
