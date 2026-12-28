@@ -1229,6 +1229,50 @@ static int pub_read(psvidel_frame_t *f)
     return act;
 }
 
+/* PISTORM_PSVIDEL_DUMP=<dir>: every 2 s, the ST-RAM frame the VBL just
+ * latched, as the guest left it in the Pi's copy of ST-RAM, written to
+ * <dir>/psv-NNN.ppm (16-bit truecolour frames, the first 12). Tells a
+ * frame the guest never drew from one the display path loses. */
+static void psv_dump(const psvidel_frame_t *f, const uint8_t *src)
+{
+    static const char *dir;
+    static int checked, n;
+    static uint64_t last;
+    if (!checked) {
+        checked = 1;
+        dir = getenv("PISTORM_PSVIDEL_DUMP");
+        if (dir && !*dir)
+            dir = NULL;
+    }
+    if (!dir || n >= 12 || f->fmt != PSV_FMT_RGB565 || !f->w || !f->h || f->w > 2048 || f->h > 2048)
+        return;
+    uint64_t t = now_ns();
+    if (last && t - last < 2000000000ull)
+        return;
+    last = t;
+    char path[512];
+    snprintf(path, sizeof path, "%s/psv-%03d.ppm", dir, n++);
+    FILE *fp = fopen(path, "wb");
+    if (!fp)
+        return;
+    fprintf(fp, "P6\n%u %u\n255\n", (unsigned)f->w, (unsigned)f->h);
+    uint32_t lit = 0;
+    for (uint32_t y = 0; y < f->h; y++) {
+        const uint8_t *r = src + (size_t)y * f->pitch + (size_t)f->hscroll * 2u;
+        for (uint32_t x = 0; x < f->w; x++) {
+            uint16_t v = (uint16_t)((r[2 * x] << 8) | r[2 * x + 1]);
+            uint8_t px[3] = { (uint8_t)(((v >> 11) & 31) << 3), (uint8_t)(((v >> 5) & 63) << 2),
+                              (uint8_t)((v & 31) << 3) };
+            lit += v != 0;
+            fwrite(px, 1, 3, fp);
+        }
+    }
+    fclose(fp);
+    fprintf(stderr, "[PSVIDEL] dump %s: %ux%u base $%06X, %u of %u pixels not black\n", path,
+            (unsigned)f->w, (unsigned)f->h, (unsigned)f->base, (unsigned)lit,
+            (unsigned)(f->w * f->h));
+}
+
 /* ipl_task, at the real VBL: latch the display for the frame starting */
 void psvidel_vbl(void)
 {
@@ -1263,6 +1307,7 @@ void psvidel_vbl(void)
                 sn->base = f.base;
                 sn->bytes = (uint32_t)bytes;
                 __atomic_store_n(&g_snap_pub, i, __ATOMIC_RELEASE);
+                psv_dump(&f, sn->buf);
             }
         }
     }
