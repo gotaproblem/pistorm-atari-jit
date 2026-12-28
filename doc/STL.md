@@ -128,7 +128,7 @@ vanish. Each shows in the journal (`journalctl -u pistorm`) as
 | F8, or *My Machine…* | the real machine: what it is, TOS, ST-RAM, blitter, IDE, ACSI, monitor |
 | F6, or *HDMI display* | HDMI on / off (the menu shows on, off, or *only* with `hdmi_only`) |
 | F9, or *Bluetooth…* | Bluetooth controllers: scan, pair, connect, disconnect, forget (see *Bluetooth* below) |
-| *Pad mappings…* | what the pad's buttons do, for every build: Normal, Jaguar (the Jaguar pad and keypad), Space Cadet, or your own (see [GAMEPAD_README.md](GAMEPAD_README.md)) |
+| *Pad mappings…* | the named pad mappings and their buttons (Jaguar, Space Cadet, your own); a profile picks one on its Input tab (see [GAMEPAD_README.md](GAMEPAD_README.md)) |
 | F7, or *STL settings…* | STL's own settings: what starts at power-on and after how long, the build floppies play on, the USB/Bluetooth mouse speed |
 | F10, or *Shut down…* | shut the Pi down, after a confirm |
 | wheel of a USB mouse on the Pi | scrolls what is under the pointer: a Files pane or place list, the settings list or a drop-down, the events log (three rows a notch). The ST's own mouse port has no wheel line, so a wheel on an adapter there cannot reach STL; in a launched build a USB wheel gives Up/Down arrow keys, as an Eiffel does |

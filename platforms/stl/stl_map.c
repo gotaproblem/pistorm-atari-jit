@@ -120,10 +120,40 @@ static int find(const char *name)
     return -1;
 }
 
-static const char *in_use(void)
+/* the profiles ([sections] other than psctrl/stl) whose pad_map is `map`
+ * ("normal": no line, or normal), listed into out; the count */
+static int used_by(const char *map, char *out, int n)
 {
-    const char *u = sc_get(&cfg, "psctrl", "pad_map");
-    return (u && *u && strcasecmp(u, "none") && find(u) >= 0) ? u : "normal";
+    static char secs[128][SC_SEC_LEN];
+    const int ns = sc_sections(&cfg, secs, 128);
+    int c = 0;
+    if (out && n) out[0] = '\0';
+    for (int i = 0; i < ns; i++) {
+        if (!strcasecmp(secs[i], "psctrl") || !strcasecmp(secs[i], "stl"))
+            continue;
+        const char *v = sc_get(&cfg, secs[i], "pad_map");
+        const char *m = (v && *v) ? v : "normal";
+        if (strcasecmp(m, map))
+            continue;
+        if (out && n) {
+            if (c) strncat(out, " ", (size_t)n - strlen(out) - 1);
+            strncat(out, secs[i], (size_t)n - strlen(out) - 1);
+        }
+        c++;
+    }
+    return c;
+}
+
+/* every profile on `from` moves to `to` (NULL: the line goes) */
+static void retarget(const char *from, const char *to)
+{
+    static char secs[128][SC_SEC_LEN];
+    const int ns = sc_sections(&cfg, secs, 128);
+    for (int i = 0; i < ns; i++) {
+        const char *v = sc_get(&cfg, secs[i], "pad_map");
+        if (v && !strcasecmp(v, from))
+            sc_set(&cfg, secs[i], "pad_map", to);
+    }
 }
 
 static void load(void)
@@ -141,6 +171,11 @@ static void load(void)
              w = strtok_r(NULL, " ,", &save_p))
             if (padmap_name_ok(w) && find(w) < 0)
                 snprintf(names[nmaps++], sizeof names[0], "%s", w);
+    }
+    /* a mapping is a profile's choice now (its Input tab), not [psctrl]'s */
+    if (sc_get(&cfg, "psctrl", "pad_map")) {
+        sc_set(&cfg, "psctrl", "pad_map", NULL);
+        save();
     }
     /* the built-ins, once: after that they are the user's to change or delete */
     if (!sc_get(&cfg, "psctrl", "pad_maps_seeded")) {
@@ -169,15 +204,6 @@ static void load(void)
 /* ---- the page's jobs ------------------------------------------------ */
 
 static const char *row_name(int r) { return r == 0 ? "normal" : names[r - 1]; }
-
-static void use_selected(void)
-{
-    sc_set(&cfg, "psctrl", "pad_map", row_name(sel));
-    save();
-    char b[96];
-    snprintf(b, sizeof b, "%s is in use: every profile launched from now on.", row_name(sel));
-    say(b, NULL);
-}
 
 static void name_begin(int how)
 {
@@ -222,8 +248,7 @@ static void name_done(void)
         set_act(name_buf, b, a);
     }
     if (how == NAME_RENAME) {
-        if (!strcmp(in_use(), names[sel - 1]))
-            sc_set(&cfg, "psctrl", "pad_map", name_buf);
+        retarget(names[sel - 1], name_buf);
         snprintf(names[sel - 1], sizeof names[0], "%s", name_buf);
     } else {
         snprintf(names[nmaps++], sizeof names[0], "%s", name_buf);
@@ -232,7 +257,8 @@ static void name_done(void)
     }
     write_list();
     save();
-    say(how == NAME_NEW ? "Made. E edits it, Return puts it in use." : "Renamed.", NULL);
+    say(how == NAME_NEW ? "Made. Return edits it; a profile's Input tab picks it (pad_map)."
+                        : "Renamed, and the profiles using it follow.", NULL);
 }
 
 static void delete_selected(void)
@@ -248,15 +274,14 @@ static void delete_selected(void)
     const uint16_t z[2] = { 0, 0 };
     for (int b = 0; b < PADMAP_NBTN; b++)
         set_act(names[i], b, z);
-    if (!strcmp(in_use(), names[i]))
-        sc_set(&cfg, "psctrl", "pad_map", "normal");
+    retarget(names[i], NULL);
     memmove(names[i], names[i + 1], (size_t)(nmaps - i - 1) * sizeof names[0]);
     nmaps--;
     if (sel > nmaps) sel = nmaps;
     if (sel < top) top = sel;
     write_list();
     save();
-    say("Deleted.", NULL);
+    say("Deleted; any profile that used it is back to Normal.", NULL);
 }
 
 static void edit_selected(void)
@@ -374,8 +399,7 @@ static void act_text(const uint16_t a[2], char *out, int n)
 static void draw_list(void)
 {
     frame("Pad mappings");
-    g_text(16, WY + 15, "Mapping            Buttons mapped   ", C_ACCENT);
-    const char *u = in_use();
+    g_text(16, WY + 15, "Mapping            Buttons  Used by (profile pad_map)", C_ACCENT);
     for (int r = 0; r < NV && top + r <= nmaps; r++) {
         const int i = top + r, y = LIST_Y + r * RH, on = i == sel;
         if (on)
@@ -387,8 +411,9 @@ static void draw_list(void)
         if (i == 0) snprintf(b, sizeof b, "-");
         else snprintf(b, sizeof b, "%d", mapped_count(nm));
         g_text(16 + 19 * 8, y, b, on ? C_WHITE : C_DIM);
-        if (!strcmp(u, nm))
-            g_text(16 + 36 * 8, y, "<- in use", c);
+        char ub[256];
+        used_by(nm, ub, sizeof ub);
+        g_textn(16 + 28 * 8, y, ub[0] ? ub : "-", 46, on ? C_WHITE : C_DIM);
     }
     if (top > 0)
         g_text(WX + WW - 20, LIST_Y, "^", C_ACCENT);
@@ -415,13 +440,13 @@ static void draw_list(void)
         g_textn(16, MSG_Y, "Normal: A fire, B X Y the STE pad's B C Option, Menu Space + Pause,", 76, C_DIM);
         g_textn(16, MSG_Y + RH, "the d-pad and stick the joystick; a profile's pad_key lines apply.", 76, C_DIM);
     } else {
-        g_textn(16, MSG_Y, "Return puts it in use for every profile; E changes its buttons.", 76, C_DIM);
+        g_textn(16, MSG_Y, "Return changes its buttons. A profile uses it when its Input tab's", 76, C_DIM);
+        g_textn(16, MSG_Y + RH, "pad_map names it (STL: the profile's settings, Input).", 76, C_DIM);
     }
-    button(0, "(Ret)Use", 1);
-    button(1, "(E)dit", sel != 0);
-    button(2, "(N)ew", nmaps < PADMAP_MAX);
-    button(3, "(R)ename", sel != 0);
-    button(4, "(Del)Delete", sel != 0);
+    button(0, "(Ret)Edit", sel != 0);
+    button(1, "(N)ew", nmaps < PADMAP_MAX);
+    button(2, "(R)ename", sel != 0);
+    button(3, "(Del)Delete", sel != 0);
     button(5, "(Esc)Close", 1);
 }
 
@@ -501,12 +526,8 @@ void map_open(const char *cfg_path)
     del_armed = 0;
     say(NULL, NULL);
     load();
-    sel = 0;
-    const char *u = in_use();
-    for (int i = 0; i < nmaps; i++)
-        if (!strcmp(names[i], u))
-            sel = i + 1;
-    top = sel >= NV ? sel - NV + 1 : 0;
+    sel = nmaps ? 1 : 0;
+    top = 0;
 }
 
 int map_is_open(void) { return open_; }
@@ -610,7 +631,7 @@ int map_key(struct si_event k)
         sel = top = 0;
         break;
     case SI_ENTER: case SI_SPACE:
-        use_selected();
+        edit_selected();
         break;
     case SI_DELETE: case SI_BACKSPACE:
         del_armed = was_armed;
@@ -687,17 +708,16 @@ int map_click(int x, int y)
     }
     switch (b) {
     case 0: return press(SI_ENTER, 0);
-    case 1: return press(SI_CHAR, 'e');
-    case 2: return press(SI_CHAR, 'n');
-    case 3: return press(SI_CHAR, 'r');
-    case 4: return press(SI_DELETE, 0);
+    case 1: return press(SI_CHAR, 'n');
+    case 2: return press(SI_CHAR, 'r');
+    case 3: return press(SI_DELETE, 0);
     case 5: return press(SI_ESC, 0);
     default: break;
     }
     if (y >= LIST_Y - 1 && y < LIST_Y - 1 + NV * RH) {
         const int r = top + (y - LIST_Y + 1) / RH;
         if (r <= nmaps) {
-            if (r == sel) use_selected();
+            if (r == sel) edit_selected();
             else { sel = r; say(NULL, NULL); }
             del_armed = 0;
         }

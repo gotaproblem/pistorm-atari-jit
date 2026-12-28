@@ -116,6 +116,7 @@ struct emulator_config {
   bool usb_gamepad;    /* "usb gamepad": pads on the Pi = ST joysticks    */
   char pad_key[24][40];/* "pad_key <button> <key>" lines, as written      */
   int  n_pad_key;
+  char pad_map[24];    /* "pad_map <name>": STL's Pad mappings, [psctrl] */
   bool blitter;
   bool blitter_set;    /* cfg had an explicit blitter line (override) */
   bool machine_set;    /* cfg 'machine ...' present */

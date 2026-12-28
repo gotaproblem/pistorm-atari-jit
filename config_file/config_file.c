@@ -48,6 +48,7 @@ typedef enum {
   CONFITEM_KBD,
   CONFITEM_USB,
   CONFITEM_PAD_KEY,
+  CONFITEM_PAD_MAP,
   CONFITEM_BLITTER,
   CONFITEM_SHIFTER,
   CONFITEM_MACHINE,
@@ -124,6 +125,7 @@ static const config_switch_def config_switches[] = {
   { "kbd", CONFITEM_KBD },
   { "usb", CONFITEM_USB },
   { "pad_key", CONFITEM_PAD_KEY },
+  { "pad_map", CONFITEM_PAD_MAP },
   { "blitter", CONFITEM_BLITTER },
   { "shifter", CONFITEM_SHIFTER },
   { "machine", CONFITEM_MACHINE },
@@ -1344,6 +1346,20 @@ struct emulator_config *load_config_file_section(char *filename,
             snprintf (cfg->pad_key[cfg->n_pad_key++], sizeof cfg->pad_key[0], "%s", arg);
           else
             printf ("[CFG] pad_key on line %d: too many pad_key lines - ignored\n", cur_line);
+        }
+        break;
+
+      case CONFITEM_PAD_MAP:
+        {
+          /* "pad_map <name>": this build's pad mapping, one of STL's Pad
+           * mappings ([psctrl] map_<name>_*); emulator.c loads it */
+          char *arg = parse_line + str_pos;
+          while (*arg == ' ' || *arg == '\t')
+            arg++;
+          snprintf (cfg->pad_map, sizeof cfg->pad_map, "%s", arg);
+          char *e = cfg->pad_map + strlen (cfg->pad_map);
+          while (e > cfg->pad_map && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n'))
+            *--e = '\0';
         }
         break;
 

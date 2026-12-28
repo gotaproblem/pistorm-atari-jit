@@ -3512,13 +3512,14 @@ int main (int argc, char *argv[])
                      (config->usb_gamepad ? KBD_USB_DEV_GAMEPAD  : 0);
     KBD_USB_enabled = true;
     JOY_USB_enabled = config->usb_gamepad;
-    /* the pad mapping is STL's ([psctrl] pad_map, the Mappings page), for
-     * every build; the build's own pad_key lines only under Normal */
+    /* the build's pad mapping (its pad_map line, chosen on STL's Input
+     * tab); the mappings themselves are [psctrl] map_<name>_<button>,
+     * edited on STL's Pad mappings page. pad_key lines only under Normal */
     joy_usb_map_clear ();
     {
       static struct sc_cfg pm;
-      const char *map = sc_load (&pm, config_file) == 0 ? sc_get (&pm, "psctrl", "pad_map") : NULL;
-      if (map && *map && strcasecmp (map, "normal") && strcasecmp (map, "none"))
+      const char *map = config->pad_map;
+      if (*map && sc_load (&pm, config_file) == 0 && strcasecmp (map, "normal") && strcasecmp (map, "none"))
       {
         int n = 0;
         for (int i = 0; i < PADMAP_NBTN; i++)

@@ -260,6 +260,8 @@ const char *sp_row_label(const char *key, const char *val)
         return "usb/bt kbd/mouse";
     if (!strcasecmp(key, "usb"))       /* "gamepad" is the only class */
         return "usb/bt gamepad";
+    if (!strcasecmp(key, "pad_map"))
+        return "pad mapping";
     return key;
 }
 
@@ -1196,6 +1198,12 @@ static const char *image_base_key(const char *key)
     return NULL;
 }
 
+/* keys picked from a list in psctrl.cfg rather than a directory */
+static int cfg_list_key(const char *key)
+{
+    return !strcasecmp(key, "pad_map");
+}
+
 /* ~ is the invoking user's home, as config_file.c reads it */
 static const char *page_home(void)
 {
@@ -1216,6 +1224,25 @@ static int name_cmp(const void *a, const void *b)
  * to offer (no path set, no such directory, or empty) */
 static int open_picker(struct state *st, const char *key, const char *current)
 {
+    if (cfg_list_key(key)) {
+        /* pad_map: Normal, then STL's mappings in page order */
+        const char *l = sc_get(&st->cfg, "psctrl", "pad_maps");
+        char buf[SC_LINE_LEN], *sp = NULL;
+        st->nfiles = 0;
+        snprintf(st->files[st->nfiles++], MAX_FNAME, "normal");
+        snprintf(buf, sizeof buf, "%s", l ? l : "");
+        for (char *w = strtok_r(buf, " ,", &sp); w && st->nfiles < MAX_FILES; w = strtok_r(NULL, " ,", &sp))
+            snprintf(st->files[st->nfiles++], MAX_FNAME, "%.*s", MAX_FNAME - 1, w);
+        st->pickvar = "pad_maps";
+        st->pickdir[0] = '\0';
+        st->pick = 1;
+        for (int i = 0; current && *current && i < st->nfiles; i++)
+            if (!strcasecmp(st->files[i], current)) { st->pick = i + 1; break; }
+        st->ptop = 0;
+        st->picking = 1;
+        snprintf(st->msg, sizeof st->msg, "pad mappings: STL's start menu, Pad mappings...");
+        return 1;
+    }
     const char *var = image_base_key(key);
     const char *base = var ? sc_get(&st->cfg, "psctrl", var) : NULL;
     if (!base || !*base)
@@ -2191,7 +2218,7 @@ void spm_row(int i, struct spm_row *o)
             }
         }
         snprintf(o->value, sizeof o->value, "%s", val);
-        o->is_file = image_base_key(k) != NULL;
+        o->is_file = image_base_key(k) != NULL || cfg_list_key(k);
         o->is_text = !o->is_file;
         return;
     }
@@ -2217,6 +2244,8 @@ void spm_row(int i, struct spm_row *o)
     }
     if ((r->why || r->blocked) && !r->ticked)
         val = "empty";
+    if (!r->ticked && cfg_list_key(k) && !r->why && !r->blocked)
+        val = "normal";
     /* metal: the box has the real ST's RAM */
     if ((!strcasecmp(k, "stram_size") || !strcasecmp(k, "machine")) &&
         engine_metal(&mst.cfg, mst.sec))
@@ -2228,7 +2257,7 @@ void spm_row(int i, struct spm_row *o)
     }
     snprintf(o->value, sizeof o->value, "%s", val);
     o->is_list = se_count(k) > 0;
-    o->is_file = !o->is_list && image_base_key(k) != NULL;
+    o->is_file = !o->is_list && (image_base_key(k) != NULL || cfg_list_key(k));
     o->is_text = !o->is_list && !o->is_file;
     long lo, hi;
     if (!o->why && se_kind(k) == SE_K_INT) {

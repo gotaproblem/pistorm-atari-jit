@@ -1,8 +1,9 @@
 /*
- * stl_map.h - STL's Pad mappings page (start menu *Pad mappings...*): named mappings of the Xbox pad's buttons,
- * one of them in use for every profile launched. Kept in psctrl.cfg
- * [psctrl] (pad_map, pad_maps, map_<name>_<button>; padmap.h); the
- * emulator reads the one in use at each launch.
+ * stl_map.h - STL's Pad mappings page (start menu *Pad mappings...*):
+ * named mappings of the Xbox pad's buttons, kept in psctrl.cfg [psctrl]
+ * (pad_maps, map_<name>_<button>; padmap.h). A profile picks one with
+ * its own pad_map line, on its settings' Input tab; the emulator loads
+ * it at launch.
  *
  * The first time the page opens it writes the built-in mappings (Jaguar,
  * Space Cadet) into psctrl.cfg, where they can be edited like any other.

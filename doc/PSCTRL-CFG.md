@@ -94,9 +94,8 @@ shows as *My Machine* too. `PISTORM_NATIVE_PROBE=0` skips the whole thing.
 | `fdd_path` | directory | where bare `fdd` images are looked for |
 | `clock` | `24` or `12` | the page's title-bar clock; `C` on the builds screen switches it |
 | `date` | `dmy` or `mdy` | its date format; `M` switches it |
-| `pad_map` | a mapping name, or `normal` | the pad mapping in use for every build launched. Written by STL's Pad mappings page; see [GAMEPAD_README.md](GAMEPAD_README.md) |
 | `pad_maps` | names | the page's mappings, in its order |
-| `map_<name>_<button>` | one or two targets | what a button does in that mapping (`map_jaguar_a jag_b fire`); a button with no line is left at Normal |
+| `map_<name>_<button>` | one or two targets | what a button does in that mapping (`map_jaguar_a jag_b fire`); a button with no line is left at Normal. Builds pick a mapping with `pad_map` (Input) |
 
 The three paths are relative to the emulator's directory (`../roms`,
 `../dkimages`, `../dkimages/fdd` as installed) and are what the page's
@@ -186,6 +185,7 @@ All HDMI sound shares one audio device; any one of these brings it up.
 |---|---|---|
 | `kbd` | `usb` [`nograb`] [`merge` or `standalone`] [`mousediv N`] | a USB or Bluetooth keyboard and mouse on the Pi, injected into the IKBD stream; the real ST keyboard and mouse keep working. Default mode merges the real IKBD when it is healthy and quarantines it when absent or noisy; `merge` always trusts it, `standalone` ignores it. Devices are grabbed from the Pi console unless `nograb` (F12 toggles the grab at run time). `mousediv N` (1-16) slows a fast USB mouse. E.g. `kbd usb nograb mousediv 2`. `kbd disabled` turns it off. See `KBD_USB_README.md` |
 | `usb` | `gamepad` [`off`] | USB or Bluetooth game controllers as the ST's joysticks and STE joypads: pad 0 is joystick 1 and pad A, pad 1 is joystick 0 and pad B. Joystick only, never the GEM pointer. Works in STBOX too. See `GAMEPAD_README.md` |
+| `pad_map` | a mapping name, or `normal` | what the pad's buttons do in this build: one of STL's Pad mappings (`[psctrl]` `map_<name>_*`). Set on STL's Input tab. No key: Normal (and `pad_key` lines apply). See `GAMEPAD_README.md` |
 
 ## Blitter
 

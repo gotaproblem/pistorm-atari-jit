@@ -354,6 +354,7 @@ static const struct { const char *key; int tab; int kind; const char *tick; } ca
     { "usb",            SE_TAB_INPUT,   SE_K_SWITCH, "gamepad" },
     { "mouse_thresh",   SE_TAB_INPUT,   SE_K_INT,    "0"       },
     { "mouse_scale",    SE_TAB_INPUT,   SE_K_INT,    "1"       },
+    { "pad_map",        SE_TAB_INPUT,   SE_K_TEXT,   ""        },   /* STL's Pad mappings */
     /* Drives - the page expands hdd/acsi/hostfs into slots (step 3) */
     { "ide",            SE_TAB_DRIVES,  SE_K_SWITCH, "enabled" },
     { "hdd",            SE_TAB_DRIVES,  SE_K_TEXT,   ""        },
