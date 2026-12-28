@@ -38,10 +38,16 @@ list() {
     bluetoothctl devices 2>/dev/null | while read -r _ mac name; do
         is_mac "$mac" || continue
         info=$(bluetoothctl info "$mac" 2>/dev/null)
-        p=$(awk '/^\s*Paired:/{print $2; exit}' <<< "$info")
-        c=$(awk '/^\s*Connected:/{print $2; exit}' <<< "$info")
-        i=$(awk '/^\s*Icon:/{print $2; exit}' <<< "$info")
-        n=$(awk -F': ' '/^\s*Name:/{print $2; exit}' <<< "$info")
+        p=$(awk '/^[[:space:]]*Paired:/{print $2; exit}' <<< "$info")
+        c=$(awk '/^[[:space:]]*Connected:/{print $2; exit}' <<< "$info")
+        i=$(awk '/^[[:space:]]*Icon:/{print $2; exit}' <<< "$info")
+        n=$(awk -F': ' '/^[[:space:]]*Name:/{print $2; exit}' <<< "$info")
+        # a pad in pairing mode often advertises no name (an Xbox pad sends
+        # only "Gamepad" and Microsoft's id): say what it is, not its address
+        if [ -z "$n" ] && [ "$i" = "input-gaming" ]; then
+            if grep -q 'ManufacturerData.Key: 0x0006' <<< "$info"; then n="Xbox pad (no name yet)"
+            else n="Gamepad (no name yet)"; fi
+        fi
         printf 'D\t%s\t%s\t%s\t%s\t%s\n' "$mac" "${p:-no}" "${c:-no}" "${i:--}" "${n:-$name}"
     done
 }
