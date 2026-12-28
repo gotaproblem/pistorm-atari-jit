@@ -9,7 +9,8 @@ Output on screen and in `FPUJIT.TXT` beside the program.
 The routines copy the FPU instruction forms bench.prg (arasys16, a Falcon
 3D benchmark) uses: its projection and transform loops, its edge setup
 with variables kept in the code, fmove.l/.w to Dn, fint/fintrz, fcmp/ftst
-with fbcc, immediates and memory singles, an FP loop. Program flags 7, so
+with fbcc, immediates and memory singles, an FP loop, extended-precision
+immediates and the indexed forms. Program flags 7, so
 it loads into TT-RAM like bench.prg. Run it with compfpu on.
 
 Build: `sh mk.sh` (m68k-linux-gnu binutils, python3; mkprg.py writes the

@@ -131,8 +131,14 @@ STATIC_INLINE int comp_fp_get (uae_u32 opcode, uae_u16 extra, int treg)
               wrd2 = comp_get_ilong(m68k_pc_offset - 8);
               wrd1 = comp_get_iword(m68k_pc_offset - 12) << 16;
 			  fp_to_exten(&tmp, wrd1, wrd2, wrd3);
-              mov_l_ri(S1, ((uae_u32*)&tmp)[0]);
-              mov_l_ri(S2, ((uae_u32*)&tmp)[1]);
+              /* the double is tmp.fp: with WITH_SOFTFLOAT, fpdata starts
+               * with the floatx80 fpx, which fp_to_exten leaves alone on
+               * the JIT path - reading &tmp loaded stack garbage, so every
+               * extended immediate (fmul.x #1.1,fp3) was a random number */
+              uae_u32 dw[2];
+              memcpy(dw, &tmp.fp, sizeof dw);
+              mov_l_ri(S1, dw[0]);
+              mov_l_ri(S2, dw[1]);
               fmov_d_rrr (treg, S1, S2);
       				return 0;
             }

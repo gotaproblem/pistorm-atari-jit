@@ -428,6 +428,47 @@ t_arith:
 	fmove.s	%fp2,(%a1)+
 	rts
 
+| extended-precision immediates (bench.prg: fmul.x #1.1 and friends) and
+| the indexed forms (d8,An,Xn*4)
+t_ximm:
+	fmove.s	#0x40400000,%fp3	| 3.0
+	.word	0xf23c, 0x49a3, 0x3fff, 0x0000, 0x8ccc, 0xcccc, 0xcccc, 0xcccd	| fmul.x #1.1,fp3
+	fmove.s	%fp3,(%a1)+
+	.word	0xf23c, 0x49a0, 0x3ffd, 0x0000, 0x8000, 0x0000, 0x0000, 0x0000	| fdiv.x #0.25,fp3
+	fmove.s	%fp3,(%a1)+
+	.word	0xf23c, 0x49a2, 0xc005, 0x0000, 0xc900, 0x0000, 0x0000, 0x0000	| fadd.x #-100.5,fp3
+	fmove.s	%fp3,(%a1)+
+	.word	0xf23c, 0x49a8, 0x4000, 0x0000, 0xb000, 0x0000, 0x0000, 0x0000	| fsub.x #2.75,fp3
+	fmove.s	%fp3,(%a1)+
+	.word	0xf23c, 0x4a00, 0x400c, 0x0000, 0xc0e6, 0x0000, 0x0000, 0x0000	| fmove.x #12345.5,fp4
+	fmove.s	%fp4,(%a1)+
+	moveq	#0,%d0
+	.word	0xf23c, 0x4a38, 0x4008, 0x0000, 0xfa00, 0x0000, 0x0000, 0x0000	| fcmp.x #1000.0,fp4
+	fbgt	1f
+	moveq	#1,%d0
+1:	move.l	%d0,(%a1)+
+	fcmp.s	#0x447a0000,%fp4	| 1000.0
+	fblt	2f
+	moveq	#2,%d0
+2:	move.l	%d0,(%a1)+
+	lea	pin(%pc),%a0
+	moveq	#1,%d1
+	fmove.s	(%a0,%d1.w*4),%fp0
+	fmove.s	%fp0,(%a1)+
+	fmove.s	8(%a0,%d1.w*4),%fp0
+	fmove.s	%fp0,(%a1)+
+	fadd.s	8(%a0,%d1.w*4),%fp0
+	fmove.s	%fp0,(%a1)+
+	moveq	#3,%d1
+	fmove.s	4(%a0,%d1.l),%fp0
+	fmove.s	%fp0,(%a1)+
+	move.w	#-1234,%d2
+	fmove.w	%d2,%fp1
+	fmove.s	%fp1,(%a1)+
+	fmove.l	4(%a0),%fp1
+	fmove.s	%fp1,(%a1)+
+	rts
+
 | an FP chain in a dbf loop (loop register retention)
 t_loop:
 	fmove.s	#0x3f800000,%fp0	| 1.0
@@ -456,6 +497,7 @@ tests:
 	.long	n_cmp, t_cmp
 	.long	n_arith, t_arith
 	.long	n_loop, t_loop
+	.long	n_ximm, t_ximm
 	.long	0, 0
 | 4 points x, y, z
 pin:	.long	0x41200000, 0x41a00000, 0x40a00000	| 10 20 5
@@ -479,6 +521,7 @@ n_raster: .asciz "edge setup"
 n_cmp:	.asciz	"fcmp/ftst/fbcc"
 n_arith: .asciz	"arithmetic"
 n_loop:	.asciz	"FP loop"
+n_ximm:	.asciz	"extended immediates, indexed"
 fname:	.asciz	"FPUJIT.TXT"
 s_title: .asciz	"FPUJIT - the JIT's FPU against the interpreter (i = interpreter, j = JIT)\r\n"
 s_ok:	.asciz	": OK\r\n"
