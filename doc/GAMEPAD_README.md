@@ -23,6 +23,29 @@ The left stick engages at 50 % of its travel and releases at 35 %
 down the 7812.5 bps IKBD link. Axis ranges come from `EVIOCGABS`: wired
 `xpad` reports ±32767, the Bluetooth HID path 0..65535, and both work.
 
+## Jaguar pad mode (STL, F9)
+
+STL's Bluetooth window (F9) has a **(P)ad** button that switches the pad
+mode between **Joystick** (the table above, plus the build's `pad_key`
+lines) and **Jaguar**. It is kept as `pad_mode jaguar|joystick` in
+`[psctrl]` and read at every launch, whatever the build - no game needs
+its own profile.
+
+In Jaguar mode the pad is a Jaguar controller on the enhanced joypad port
+(STE / Falcon), keypad included, and the build's `pad_key` lines are not
+loaded:
+
+| Xbox | Jaguar |
+|---|---|
+| X / A / B | C / B / A (left to right, as on the Jaguar pad) |
+| View / Menu | Option / Pause |
+| LB / RB | keypad `*` / `#` |
+| LT / RT / Y / L3 / R3 | keypad 1 / 2 / 3 / 4 / 5 |
+| D-pad, left stick | directions |
+
+The ST joystick packets get A as fire. The keypad is answered on columns
+1-3 of `$FF9202` (`* 7 4 1`, `0 8 5 2`, `# 9 6 3`).
+
 ## Buttons as keys (`pad_key`)
 
 A game that plays from the keyboard gets the pad through `pad_key` lines in

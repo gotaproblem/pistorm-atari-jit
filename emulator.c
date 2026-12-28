@@ -3512,8 +3512,16 @@ int main (int argc, char *argv[])
     KBD_USB_enabled = true;
     JOY_USB_enabled = config->usb_gamepad;
     joy_usb_keys_clear ();
-    for (int k = 0; k < config->n_pad_key; k++)
-      joy_usb_key_line (config->pad_key[k]);
+    /* the pad mode is STL's ([psctrl] pad_mode), for every build: jaguar
+     * lays the pad out as a Jaguar controller and leaves pad_key out */
+    {
+      static struct sc_cfg pm;
+      const char *mode = sc_load (&pm, config_file) == 0 ? sc_get (&pm, "psctrl", "pad_mode") : NULL;
+      const int jag = mode && !strcasecmp (mode, "jaguar");
+      joy_usb_set_jaguar (jag);
+      for (int k = 0; !jag && k < config->n_pad_key; k++)
+        joy_usb_key_line (config->pad_key[k]);
+    }
     kbd_usb_force_mode = config->kbd_mode;
     kbd_usb_mouse_div  = config->kbd_mouse_div > 0 ? config->kbd_mouse_div : 1;
     if (kbd_usb_init (config->kbd_grab || !config->kbd_usb ? 1 : 0, devs) != 0)

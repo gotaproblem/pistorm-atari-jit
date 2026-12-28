@@ -22,7 +22,7 @@
 #define WW 632
 #define WH 186
 #define RH 10
-#define BTN_W 128
+#define BTN_W 112
 #define FOOT_Y (WY + WH - 18)
 #define LIST_Y (WY + 28)
 #define NV 11                          /* device rows on screen          */
@@ -307,6 +307,31 @@ void bt_wait(void)
     bt_tick();
 }
 
+/* ---- pad mode --------------------------------------------------------- */
+
+static int (*pm_get)(void);
+static void (*pm_set)(int);
+
+void bt_pad_mode_hooks(int (*get)(void), void (*set)(int jaguar))
+{
+    pm_get = get;
+    pm_set = set;
+}
+
+static void toggle_pad_mode(void)
+{
+    if (!pm_get || !pm_set)
+        return;
+    const int jag = !pm_get();
+    pm_set(jag);
+    pthread_mutex_lock(&mu);
+    snprintf(msg[0], sizeof msg[0], "%s", "Pad mode for the next launch:");
+    snprintf(msg[1], sizeof msg[1], "%s", jag
+             ? "Jaguar - X/A/B = C/B/A, View Option, Menu Pause, LB * RB #, LT 1 RT 2 Y 3 L3 4 R3 5"
+             : "Joystick - fire, STE pad buttons, and the build's pad_key lines");
+    pthread_mutex_unlock(&mu);
+}
+
 /* ---- drawing -------------------------------------------------------- */
 
 static void frame(const char *title)
@@ -387,7 +412,8 @@ void bt_draw(void)
     button(0, "(S)can", idle);
     button(1, enter_label(), idle && any);
     button(2, "(Del)Forget", idle && any && vis[sel].paired);
-    button(3, "(Esc)Close", 1);
+    button(3, pm_get && pm_get() ? "(P)ad: Jaguar" : "(P)ad: Joystick", pm_get != NULL);
+    button(4, "(Esc)Close", 1);
 }
 
 /* ---- keys and the mouse --------------------------------------------- */
@@ -437,6 +463,7 @@ int bt_key(struct si_event k)
         break;
     case SI_CHAR:
         if ((k.ch | 0x20) == 's' && !busy) start(J_SCAN, NULL);
+        else if ((k.ch | 0x20) == 'p') toggle_pad_mode();
         break;
     default:
         break;
@@ -454,7 +481,8 @@ int bt_click(int x, int y)
     if (y >= FOOT_Y && y < FOOT_Y + 12) {
         int b = (x - 16) / (BTN_W + 8);
         if (x < 16 || (x - 16) % (BTN_W + 8) >= BTN_W) return 0;
-        if (b == 3) { open_ = 0; return 1; }
+        if (b == 4) { open_ = 0; return 1; }
+        if (b == 3) { toggle_pad_mode(); return 0; }
         if (busy) return 0;
         if (b == 0) start(J_SCAN, NULL);
         else if (b == 1) do_enter();

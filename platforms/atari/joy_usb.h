@@ -117,6 +117,11 @@ void joy_usb_set_hooks(const joy_usb_emit_hooks *h);
  * Both pads. Returns 0, or -1 with a [JOY] line saying what was wrong.
  * Before the pads open (emulator start). */
 void joy_usb_keys_clear(void);
+/* Jaguar pad mode ([psctrl] pad_mode jaguar, set in STL's Bluetooth
+ * window): Xbox X/A/B are the Jaguar's C/B/A (left to right, as on its
+ * pad), View/Menu Option/Pause, LB/RB the keypad's * and #, LT/RT/Y/L3/R3
+ * keypad 1-5; the ST joystick's fire is A. pad_key lines are not loaded */
+void joy_usb_set_jaguar(int on);
 int  joy_usb_key_line(const char *line);
 
 /* The IKBD (re)entered joystick event mode ($14): a real IKBD forgets its

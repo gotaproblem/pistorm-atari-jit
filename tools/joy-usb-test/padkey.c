@@ -40,4 +40,20 @@ int main(void){ int fails=0;
  /* no pad_key lines: old behaviour */
  joy_usb_keys_clear(); fd=open("/dev/null",0); joy_usb_dev_open(fd,"t2");
  nl=0;log_[0]=0; ev(EV_KEY,BTN_SOUTH,1); ev(EV_KEY,BTN_START,1); syn(); CHK((lj&STJOY_FIRE)&&(lp&STPAD_A)&&(lp&STPAD_PAUSE)&&!strcmp(log_,"+39 "),"default j%02X p%02X %s",lj,lp,log_);
+ /* Jaguar mode: buttons by position, keypad on the enhanced port */
+ joy_usb_dev_close(0); joy_usb_keys_clear(); joy_usb_set_jaguar(1); JOY_USB_enabled=1; fd=open("/dev/null",0); joy_usb_dev_open(fd,"jag");
+ #define COL(c) (joy_usb_ste_write(0xFF9202,2,(uint16_t)(0xFFF0|(0xF & ~(1<<(c))))), (joy_usb_ste_read(0xFF9202,2,0xFFFF)>>8)&0xF)
+ #define BTN(c) (joy_usb_ste_write(0xFF9202,2,(uint16_t)(0xFFF0|(0xF & ~(1<<(c))))), (joy_usb_ste_read(0xFF9200,2,0xFFFF))&0x3)
+ nl=0;log_[0]=0; ev(EV_KEY,BTN_EAST,1); syn(); CHK((lp&STPAD_A) && !(lp&STPAD_B) && !(lj&STJOY_FIRE),"Xbox B = Jag A p%02X j%02X",lp,lj); CHK(BTN(0)==0x1,"col0 fire A btn %x",BTN(0)); ev(EV_KEY,BTN_EAST,0);
+ ev(EV_KEY,BTN_SOUTH,1); syn(); CHK((lp&STPAD_B) && (lj&STJOY_FIRE),"Xbox A = Jag B + fire p%02X",lp); CHK(BTN(1)==0x1,"col1 B btn %x",BTN(1)); ev(EV_KEY,BTN_SOUTH,0);
+ ev(EV_KEY,BTN_NORTH,1); syn(); CHK(lp&STPAD_C,"Xbox X = Jag C"); CHK(BTN(2)==0x1,"col2 C"); ev(EV_KEY,BTN_NORTH,0);
+ ev(EV_KEY,BTN_SELECT,1); ev(EV_KEY,BTN_START,1); syn(); CHK((lp&STPAD_OPTION)&&(lp&STPAD_PAUSE)&&!strcmp(log_,""),"View/Menu = Option/Pause, no Space '%s'",log_); CHK(BTN(3)==0x1,"col3 option"); CHK(BTN(0)==0x2,"col0 pause %x",BTN(0)); ev(EV_KEY,BTN_SELECT,0); ev(EV_KEY,BTN_START,0); syn();
+ ev(EV_KEY,BTN_TL,1); syn(); CHK(COL(1)==0xE,"LB = * (col1 bit0) %x",COL(1)); ev(EV_KEY,BTN_TL,0);
+ ev(EV_KEY,BTN_TR,1); syn(); CHK(COL(3)==0xE,"RB = # (col3 bit0) %x",COL(3)); ev(EV_KEY,BTN_TR,0);
+ ev(EV_KEY,BTN_TL2,1); syn(); CHK(COL(1)==0x7,"LT = 1 (col1 bit3) %x",COL(1)); ev(EV_KEY,BTN_TL2,0);
+ ev(EV_KEY,BTN_WEST,1); syn(); CHK(COL(3)==0x7,"Y = 3 (col3 bit3) %x",COL(3)); ev(EV_KEY,BTN_WEST,0);
+ ev(EV_KEY,BTN_THUMBL,1); syn(); CHK(COL(1)==0xB,"L3 = 4 (col1 bit2) %x",COL(1)); ev(EV_KEY,BTN_THUMBL,0); syn();
+ CHK(COL(1)==0xF && COL(2)==0xF && COL(3)==0xF,"all keys up");
+ ev(EV_ABS,ABS_HAT0Y,-1); syn(); CHK(COL(0)==0xE,"up on col0 %x",COL(0)); ev(EV_ABS,ABS_HAT0Y,0); syn();
+ joy_usb_set_jaguar(0);
  printf("%s: %d failure(s)\n", fails?"FAILED":"PASSED", fails); return fails!=0; }

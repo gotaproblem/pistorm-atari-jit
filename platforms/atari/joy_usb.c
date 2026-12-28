@@ -82,6 +82,7 @@ typedef struct {
     /* published (any thread reads) */
     _Atomic uint8_t joy;       /* STJOY_* byte                           */
     _Atomic uint8_t pad;       /* STPAD_* extras                         */
+    _Atomic uint16_t kp;       /* Jaguar keypad: bit n = n, 10 *, 11 #   */
     /* emission bookkeeping (input thread) */
     int  last_sent;            /* -1 = nothing sent yet                  */
     int  start_sent;
@@ -103,6 +104,13 @@ static joy_usb_emit_hooks hooks;
 /* pad_key: JOYB_* bit -> ST scancode (0 = none), and the bits that have
  * one; keys_down is what the Atari has been sent as held */
 #define PADKEY_BITS 17
+
+/* Jaguar pad mode (STL's Bluetooth window, [psctrl] pad_mode jaguar): the
+ * Xbox pad laid out as a Jaguar controller for the enhanced joypad port,
+ * keypad included - see joy_usb.h */
+static int jag_mode;
+#define KP_STAR 10
+#define KP_HASH 11
 static uint8_t  padkey[PADKEY_BITS];
 static unsigned padkey_mask;
 static uint8_t  keys_down[128 / 8];
@@ -314,11 +322,34 @@ static void publish(joypad *p)
         joy &= (uint8_t)~(STJOY_LEFT | STJOY_RIGHT);
     if (b & (B_A | B_TRIG))      joy |= STJOY_FIRE;
 
-    if (b & (B_A | B_TRIG))      pad |= STPAD_A;
-    if (b & B_B)                 pad |= STPAD_B;
-    if (b & B_X)                 pad |= STPAD_C;
-    if (b & B_Y)                 pad |= STPAD_OPTION;
-    if (b & B_START)             pad |= STPAD_PAUSE;
+    uint16_t kp = 0;
+    if (jag_mode) {
+        /* the Jaguar's three buttons run C B A from left to right, the
+         * Xbox row X A B: by position. View/Menu are Option/Pause; the
+         * shoulders, triggers, Y and the stick clicks are the keypad
+         * keys games use most (* # with Option resets; 1-5 weapons) */
+        joy &= (uint8_t)~STJOY_FIRE;
+        if (b & B_A)                 joy |= STJOY_FIRE;
+        if (b & B_B)                 pad |= STPAD_A;
+        if (b & B_A)                 pad |= STPAD_B;
+        if (b & B_X)                 pad |= STPAD_C;
+        if (b & B_SELECT)            pad |= STPAD_OPTION;
+        if (b & B_START)             pad |= STPAD_PAUSE;
+        if (b & B_LB)                kp |= 1u << KP_STAR;
+        if (b & B_RB)                kp |= 1u << KP_HASH;
+        if (b & B_LT)                kp |= 1u << 1;
+        if (b & B_RT)                kp |= 1u << 2;
+        if (b & B_Y)                 kp |= 1u << 3;
+        if (b & B_L3)                kp |= 1u << 4;
+        if (b & B_R3)                kp |= 1u << 5;
+    } else {
+        if (b & (B_A | B_TRIG))      pad |= STPAD_A;
+        if (b & B_B)                 pad |= STPAD_B;
+        if (b & B_X)                 pad |= STPAD_C;
+        if (b & B_Y)                 pad |= STPAD_OPTION;
+        if (b & B_START)             pad |= STPAD_PAUSE;
+    }
+    atomic_store_explicit(&p->kp, kp, memory_order_relaxed);
 
     atomic_store_explicit(&p->joy, joy, memory_order_relaxed);
     atomic_store_explicit(&p->pad, pad, memory_order_relaxed);
@@ -556,6 +587,14 @@ static int pk_key(const char *k)
     return -1;
 }
 
+void joy_usb_set_jaguar(int on)
+{
+    jag_mode = on ? 1 : 0;
+    if (jag_mode)
+        printf("[JOY] pad mode: Jaguar - Xbox X/A/B = Jaguar C/B/A, View = Option, Menu = Pause, "
+               "LB *, RB #, LT 1, RT 2, Y 3, L3 4, R3 5 (pad_key lines not used)\n");
+}
+
 void joy_usb_keys_clear(void)
 {
     memset(padkey, 0, sizeof padkey);
@@ -656,7 +695,8 @@ void joy_usb_tick(void)
         }
 
         /* Start -> Space: many ST games start or pause on the space bar */
-        const int start = (p->fd >= 0) && (p->btn & B_START) && !(padkey_mask & B_START);
+        /* Start is Space unless it has a pad_key or is the Jaguar's Pause */
+        const int start = (p->fd >= 0) && (p->btn & B_START) && !(padkey_mask & B_START) && !jag_mode;
         if (start != p->start_sent && hooks.send_key)
         {
             hooks.send_key(0x39, start);
@@ -767,7 +807,21 @@ static uint8_t pad_nibble(int pad, int sel)      /* sel = 4 column bits */
         return 0x0F;                        /* no column: all high      */
     if (!(sel & 0x01))
         return (uint8_t)(~atomic_load_explicit(&p->joy, memory_order_relaxed) & 0x0F);
-    return 0x0F;                            /* keypad rows: nothing     */
+    /* keypad rows, bits 0-3 top to bottom of the column: column 1
+     * * 7 4 1, column 2 0 8 5 2, column 3 # 9 6 3 (STE/Falcon enhanced
+     * joystick, the Jaguar pad's matrix) */
+    static const uint8_t col[3][4] = {
+        { KP_STAR, 7, 4, 1 }, { 0, 8, 5, 2 }, { KP_HASH, 9, 6, 3 },
+    };
+    const int c = !(sel & 0x02) ? 0 : !(sel & 0x04) ? 1 : !(sel & 0x08) ? 2 : -1;
+    if (c < 0)
+        return 0x0F;
+    const uint16_t kp = atomic_load_explicit(&p->kp, memory_order_relaxed);
+    uint8_t v = 0x0F;
+    for (int r = 0; r < 4; r++)
+        if (kp & (1u << col[c][r]))
+            v &= (uint8_t)~(1u << r);
+    return v;
 }
 
 static uint8_t pad_buttons(int pad, int sel)     /* 2 bits: fire, pause */

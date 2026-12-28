@@ -542,6 +542,20 @@ static void draw_taskbar(void)
 static void message(const char *a, const char *b);
 
 
+/* [psctrl] pad_mode jaguar|joystick (the Bluetooth window's (P)ad) */
+static int pad_mode_get(void)
+{
+    const char *m = sc_get(&cfg, "psctrl", "pad_mode");
+    return m && !strcasecmp(m, "jaguar");
+}
+
+static void pad_mode_set(int jaguar)
+{
+    sc_set(&cfg, "psctrl", "pad_mode", jaguar ? "jaguar" : "joystick");
+    if (!no_board && sc_save(&cfg, cfg_path) != 0)
+        fprintf(stderr, "[STL] could not save %s\n", cfg_path);
+}
+
 /* [psctrl] clock 24|12 and date dmy|mdy, as the page writes them */
 static void save_clock_keys(void)
 {
@@ -1129,7 +1143,7 @@ static int menu_activate(int r, int *exit_code)
     case MI_FILES:    files_open(cfg_path); return 0;
     case MI_STATUS:   stat_open(0); return 0;
     case MI_MACHINE:  mach_open = 1; return 0;
-    case MI_BT:       bt_open(); return 0;
+    case MI_BT:       bt_pad_mode_hooks(pad_mode_get, pad_mode_set); bt_open(); return 0;
     case MI_RESTART:  *exit_code = STL_EXIT_RESTART; return 1;
     case MI_CONSOLE:  *exit_code = 0; return 1;
     case MI_SHUTDOWN:
@@ -1344,6 +1358,7 @@ static int on_key(struct si_event k, int *exit_code)
         mach_open = 1;
         break;
     case SI_F9:                                         /* Bluetooth controllers */
+        bt_pad_mode_hooks(pad_mode_get, pad_mode_set);
         bt_open();
         break;
     case SI_F10:                                        /* shut down, asked */
