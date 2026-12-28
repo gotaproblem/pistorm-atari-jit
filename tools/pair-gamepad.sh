@@ -23,7 +23,10 @@ set -u
 SCAN_SECS=${SCAN_SECS:-12}
 TRIES=${TRIES:-3}
 FRESH=0
+RETRIED=0
 if [ "${1:-}" = "--fresh" ]; then FRESH=1; shift; fi
+# --retried: internal - the second run after clearing BlueZ's cache
+if [ "${1:-}" = "--retried" ]; then RETRIED=1; shift; fi
 WANT=${1:-Xbox}
 
 say()  { printf '[pair] %s\n' "$*"; }
@@ -102,6 +105,26 @@ else
     line=$(waitfor "$SCAN_SECS" "\[NEW\] Device .*$WANT|Device [0-9A-F:]{17} .*$WANT" "$m") \
         || { cmd devices; sleep 1; line=$(grep -i "Device [0-9A-F:]\{17\} .*$WANT" "$LOG" | tail -1); }
     MAC=$(echo "$line" | grep -oE '([0-9A-F]{2}:){5}[0-9A-F]{2}' | head -1)
+    # An Xbox pad in pairing mode advertises no name - only "Gamepad"
+    # (appearance 0x03c4) and Microsoft's company id - so a Pi that has
+    # not seen it before, or has forgotten it, finds no "Xbox" among the
+    # names (28 Dec 2026). Then take a device that says it is a gamepad,
+    # a Microsoft one first when looking for an Xbox pad.
+    if [ -z "$MAC" ]; then
+        cmd devices; sleep 1
+        best= any=
+        for d in $(grep -oE 'Device ([0-9A-F]{2}:){5}[0-9A-F]{2}' "$LOG" | awk '{print $2}' | sort -u); do
+            m=$(mark); cmd info "$d"; sleep 0.4
+            inf=$(tail -c +$((m + 1)) "$LOG")
+            echo "$inf" | grep -qE 'Icon: input-gaming|Appearance: 0x03c4' || continue
+            [ -z "$any" ] && any=$d
+            if echo "$WANT" | grep -qi xbox && echo "$inf" | grep -q 'ManufacturerData.Key: 0x0006'; then
+                best=$d; break
+            fi
+        done
+        MAC=${best:-$any}
+        [ -n "$MAC" ] && say "no device named '$WANT' - taking the gamepad advertising at $MAC (pads in pairing mode often send no name)"
+    fi
     [ -n "$MAC" ] || die "no device matching '$WANT' seen (in pairing mode? bonded to the PC? - turn the PC's Bluetooth off)"
 fi
 say "pad: $MAC"
@@ -193,6 +216,22 @@ node=$(find_node 15)
 if [ -n "$node" ]; then
     say "OK: $MAC connected, /dev/input/$node - the emulator will pick it up (usb gamepad)"
 else
-    say "connected, but no evdev node yet - check: lsmod | grep -E 'uhid|hid_microsoft'; dmesg | tail"
+    # Paired and connected but no input device: BlueZ keeps what it read
+    # of the pad's services (its GATT cache) and uses it on the next
+    # connection instead of reading the pad again - a cache written while
+    # the pad refused this Pi's old key leaves the HID service unset up
+    # for good (28 Dec 2026: "HID Information read failed ... unlikely
+    # error"). Clear that cache, restart bluetoothd, pair once more.
+    if [ $RETRIED = 0 ]; then
+        say "connected, but no input device - clearing BlueZ's cache for $MAC and pairing once more"
+        cleanup
+        systemctl stop bluetooth
+        find /var/lib/bluetooth -path "*/cache/$MAC" -delete 2>/dev/null
+        systemctl start bluetooth
+        sleep 2
+        say "put the pad in pairing mode again: hold the small pair button until the logo flashes FAST"
+        exec bash "$0" --fresh --retried "$MAC"
+    fi
+    say "connected, but no evdev node yet - check: lsmod | grep -E 'uhid|hid_microsoft'; journalctl -u bluetooth -b | tail"
     exit 2
 fi
