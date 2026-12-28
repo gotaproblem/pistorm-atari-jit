@@ -346,7 +346,10 @@ static void recompute(void)
      * test. Lines skipped at the top still move the first visible one. */
     uint32_t vbb = rw(0xA4) & 0x7FFu, vbe = rw(0xA6) & 0x7FFu;
     uint32_t top = vdb, bot = vde, skip = 0;
-    if (vbe && vbb > vbe) {
+    /* Not for SuperVidel modes: their window is set in half-lines too,
+     * and 1080 or 1200 lines (2160+ half-lines) do not fit the Videl's
+     * 11-bit VBB - masked, 1920x1080 was clipped to 56 lines. */
+    if (S.src != SRC_SV && vbe && vbb > vbe) {
         if (top < vbe) { skip = vbe - top; top = vbe; }
         if (bot > vbb) bot = vbb;
     }
