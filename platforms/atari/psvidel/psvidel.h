@@ -57,6 +57,9 @@ uint32_t psvidel_hw_read(uint32_t a, int size);
 int      psvidel_hw_write(uint32_t a, uint32_t v, int size);
 /* every $FF82xx write that goes to the real bus (base, ST shift) */
 void     psvidel_video_snoop(uint32_t a, uint32_t v, int size);
+/* $FF8260 as the guest last wrote it: the read of the ST shift on a
+ * Falcon (the board's ST Shifter answers with bits it does not hold) */
+uint8_t  psvidel_st_shift(void);
 
 /* ---- CPU thread: VRAM and the SuperVidel register window -------------- */
 void     psvidel_vram_dirty(uint32_t off, uint32_t len);

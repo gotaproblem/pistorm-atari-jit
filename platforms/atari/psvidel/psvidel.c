@@ -73,6 +73,7 @@ static struct {
 
     int      src;                /* SRC_*                                  */
     int      sp16;               /* SPSHIFT last written as 16 colours     */
+    uint8_t  st_shift;   /* $FF8260 as last written (bits 1-0) */
     uint32_t bpp_override;       /* XBIOS modes: bpp from the mode word    */
     uint32_t cur_mode;           /* what VsetMode(-1) answers              */
     uint32_t sv_w, sv_h, sv_bpp, sv_fmt;
@@ -851,6 +852,12 @@ static uint8_t reg_read8(uint32_t a)
     return S.regs[o];
 }
 
+/* The ST shift ($FF8260) as last written, for reads: see psvidel.h */
+uint8_t psvidel_st_shift(void)
+{
+    return S.st_shift;
+}
+
 uint32_t psvidel_hw_read(uint32_t a, int size)
 {
     uint32_t v = 0;
@@ -968,6 +975,7 @@ void psvidel_video_snoop(uint32_t a, uint32_t v, int size)
         case 0xFF8203u: S.base_mid = x; S.base_lo = 0; changed = 1; break;
         case 0xFF820Du: S.base_lo = x & 0xFEu;         changed = 1; break;
         case 0xFF8260u:
+            S.st_shift = x & 0x03u;
             if (ptrace())
                 fprintf(stderr, "[PSVIDEL] trace: $FF8260 = $%02X (ST shift)\n", (unsigned)x);
             /* ST shift written last: the Falcon is an ST shifter again */
