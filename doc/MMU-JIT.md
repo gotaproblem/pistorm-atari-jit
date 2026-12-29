@@ -39,12 +39,12 @@ accesses as an inline lookup instead of a call:
 
 ```
 [add w2, adr, #size-1 ; eor w2, w2, adr ; tbnz w2, #12, SLOW]   word/long
-lsr w2, adr, #12 ; ldr x3, [x28, #rtab] ; ldr x2, [x3, x2, lsl #3]
+lsr w2, adr, #12 ; mov x3, #rtab ; ldr x2, [x3, x2, lsl #3]
 tbnz w2, #0, SLOW ; ldr w, [x2, adr, uxtw]
 ```
 
-The tables (`regs.mmujit_rtab` / `mmujit_wtab`, 8 MB each, allocated on
-first use) hold, per logical 4 KB page, the host address of its physical
+The tables (`mmujit_rtab` / `mmujit_wtab`, 8 MB each, allocated on
+first use and never moved, so their address is a constant in the code) hold, per logical 4 KB page, the host address of its physical
 page minus the logical page, or 1 for "slow". An entry is filled when the
 slow path walks a page that translates the same way for supervisor and
 user (URP = SRP, no supervisor-only bit, the same TT register in both

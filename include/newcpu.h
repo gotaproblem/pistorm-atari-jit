@@ -305,10 +305,6 @@ struct regstruct
 	uae_u32* raw_cputbl_count;
 	uintptr mem_banks;
 	uintptr cache_tags;
-	/* cfg `mmu jit` phase 2 (mmu_jit.cpp): per-4K-page host deltas for
-	 * the translated inline path; bit 0 set = take the slow path */
-	uintptr mmujit_rtab;
-	uintptr mmujit_wtab;
 #endif
 #endif
 };

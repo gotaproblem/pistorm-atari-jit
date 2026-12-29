@@ -76,11 +76,13 @@ static unsigned nfilled;
 static int fill_overflow;
 
 /* Phase 2: one host delta per logical 4 KB page for the JIT's inline
- * path (regs.mmujit_rtab / mmujit_wtab): host address of the physical
+ * path (mmujit_rtab / mmujit_wtab): host address of the physical
  * page minus the logical page. 1 = slow path. Filled only for pages that
  * translate the same way for supervisor and user and whose physical bank
  * the JIT may access inline (jit_grd_tab bit clear). */
-static uintptr *ftab_r, *ftab_w;
+uintptr *mmujit_rtab, *mmujit_wtab;     /* read by compiled code */
+#define ftab_r mmujit_rtab
+#define ftab_w mmujit_wtab
 static int fast_ok;                  /* the inline path is in use */
 
 static int dbg;                      /* PISTORM_MMU_JIT_DEBUG=1 */
@@ -414,8 +416,6 @@ static void layer_on(void)
     jit_fast_len = 0;
     mem_banks_saved = regs.mem_banks;
     regs.mem_banks = (uintptr)banktab;
-    regs.mmujit_rtab = (uintptr)ftab_r;
-    regs.mmujit_wtab = (uintptr)ftab_w;
     /* phase 2: compiled accesses take the translated inline path (E68
      * accessors). Any other accessor set: every access through the bank
      * calls (phase 1). */

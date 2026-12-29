@@ -9092,17 +9092,18 @@ extern "C" void pistorm_grd_wslow2_b(void);
  *
  * Compiled while the guest has translation on (mmu_jit.cpp). The page's
  * host delta (host address of the physical page minus the logical page)
- * comes from regs.mmujit_rtab / mmujit_wtab; bit 0 set means the page is
+ * comes from mmujit_rtab / mmujit_wtab; bit 0 set means the page is
  * not cached, not plain RAM, or differs between supervisor and user, and
  * the access takes the ordinary slow path (the dispatchers translate).
  * A word or long that crosses a 4 KB page also takes the slow path.
  *   [add w2, adr, #size-1 ; eor w2, w2, adr ; tbnz w2, #12, SLOW]
- *   lsr w2, adr, #12 ; ldr x3, [x28, #tab] ; ldr x2, [x3, x2, lsl #3]
+ *   lsr w2, adr, #12 ; mov x3, #tab ; ldr x2, [x3, x2, lsl #3]
  *   tbnz w2, #0, SLOW ; access [adr + x2]
  * Blocks compiled this way stay correct after translation goes off or the
  * mapping changes: the tables are reset to 1 and every access goes slow.
  *************************************************************************/
 extern int mmujit_on, mmujit_fast;
+extern uintptr *mmujit_rtab, *mmujit_wtab;
 static inline int e68_mmu(void) { return mmujit_on && mmujit_fast; }
 
 struct mgrd { uae_u32 *b1, *b2; };
@@ -9117,9 +9118,9 @@ static void mmu_head(struct mgrd *m, int adr, int size, int wr)
 		TBNZ_wii(REG_WORK1, 12, 0);
 	}
 	LSR_wwi(REG_WORK1, adr, 12);
-	uintptr idx = wr ? (uintptr)(&regs.mmujit_wtab) - (uintptr)(&regs)
-	                 : (uintptr)(&regs.mmujit_rtab) - (uintptr)(&regs);
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+	/* the tables are allocated once and never move: their address is a
+	 * constant in the code */
+	LOAD_U64(REG_WORK2, wr ? (uintptr)mmujit_wtab : (uintptr)mmujit_rtab);
 	LDR_xXxLSLi(REG_WORK1, REG_WORK2, REG_WORK1, 1);   // shift by 3
 	m->b2 = (uae_u32 *)get_target();
 	TBNZ_wii(REG_WORK1, 0, 0);
