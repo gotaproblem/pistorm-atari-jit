@@ -5081,20 +5081,49 @@ MENDFUNC(3,jnf_MVMLE_l,(RR4 d, RR4 s, IM8 offset))
  * Flags: Not affected.
  *
  */
+/* MOVE16 copies one 16-byte line. The line never crosses a 64 KB page,
+ * so one guard test per side covers it: a source page behind a read
+ * handler or a destination page behind a write handler (ST-RAM, I/O, no
+ * memory at all) goes to the C copy, which takes the bus error a 68040
+ * would. It used to touch natmem unguarded: a destination in no bank
+ * (Basilisk II, MOVE16 (A4)+,(A5)+ with A5 = $2004EC80) was a host
+ * SIGSEGV that killed the emulator. */
+extern "C" void pistorm_grd_move16_slow(void);
 MIDFUNC(2,jnf_MOVE16,(RR4 d, RR4 s))
 {
+	clobber_flags();
+	ns_evict_fp_scratch();
+
 	s = readreg(s);
 	d = readreg(d);
 
 	CLEAR_LOW4_xx(REG_WORK3, s);
 	CLEAR_LOW4_xx(REG_WORK4, d);
 
-	ADD_xxx(REG_WORK3, REG_WORK3, R_MEMSTART);
-	ADD_xxx(REG_WORK4, REG_WORK4, R_MEMSTART);
+	LSR_wwi(REG_WORK1, REG_WORK3, 16);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);
+	uae_u32 *b_rs = (uae_u32 *)get_target();
+	TBNZ_wii(REG_WORK1, 0, 0);
+	LSR_wwi(REG_WORK1, REG_WORK4, 16);
+	LDRB_wXx(REG_WORK1, REG_WORK1, R_GRDTAB);
+	uae_u32 *b_ws = (uae_u32 *)get_target();
+	TBNZ_wii(REG_WORK1, 1, 0);
 
-	LDP_xxXi(REG_WORK1, REG_WORK2, REG_WORK3, 0);
-	STP_xxXi(REG_WORK1, REG_WORK2, REG_WORK4, 0);
+	ADD_xxx(REG_WORK1, REG_WORK3, R_MEMSTART);
+	ADD_xxx(REG_WORK2, REG_WORK4, R_MEMSTART);
+	LDP_xxXi(REG_WORK3, REG_WORK4, REG_WORK1, 0);
+	STP_xxXi(REG_WORK3, REG_WORK4, REG_WORK2, 0);
+	uae_u32 *b_done = (uae_u32 *)get_target();
+	B_i(0);
 
+	write_jmp_target(b_rs, (uintptr)get_target());
+	write_jmp_target(b_ws, (uintptr)get_target());
+	ns_writeback_dirty();
+	MOV_ww(REG_WORK2, REG_WORK3);          // x3 = source line
+	MOV_ww(REG_WORK3, REG_WORK4);          // x4 = destination line
+	compemu_raw_call((uintptr)&pistorm_grd_move16_slow);
+
+	write_jmp_target(b_done, (uintptr)get_target());
 	unlock2(d);
 	unlock2(s);
 }
