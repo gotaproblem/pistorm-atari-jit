@@ -1144,7 +1144,7 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
   <div class="wrap">
     <span class="eyebrow">Benchmarks</span>
     <h1>How fast is it?</h1>
-    <p class="lede">The benchmark in APJ-OS Settings (PSCTRL) on APJ-OS 1.0: a JIT 68040 with FPU on a Raspberry Pi 4B 2&nbsp;GB, at its stock 1.5&nbsp;GHz and overclocked to 2.1&nbsp;GHz, both with <code>jit_power 6</code> (8192 chain budget). Run on 8 October 2026. The same stock Pi 4 with <a href="#pi4-dec">the JIT as of December 2026</a>, and the same benchmark on <a href="#pi5">a Pi 5</a> and <a href="#pi3b">a Pi 3B</a>, follow.</p>
+    <p class="lede">The benchmark in APJ-OS Settings (PSCTRL) on APJ-OS 1.0: a JIT 68040 with FPU on a Raspberry Pi 4B 2&nbsp;GB, at its stock 1.5&nbsp;GHz and overclocked to 2.1&nbsp;GHz, both with <code>jit_power 6</code> (8192 chain budget). Run on 8 October 2026. The same stock Pi 4 with <a href="#pi4-dec">the JIT as of December 2026</a>, and the same benchmark on <a href="#pi5">a Pi 5</a> (with <a href="#pi5-dec">its December run at <code>jit_power 8</code></a>) and <a href="#pi3b">a Pi 3B</a>, follow.</p>
   </div>
 </header>
 
@@ -1200,7 +1200,7 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
     <div class="sec-head" style="margin-bottom:0">
       <span class="eyebrow">Raspberry Pi 4, latest JIT</span>
       <h2>The same Pi 4, eleven weeks of JIT work later</h2>
-      <p>The same benchmark on the same Raspberry Pi 4B 2&nbsp;GB, at its stock 1.5&nbsp;GHz and overclocked to 2.1&nbsp;GHz as in October, with the JIT as it stood on 29 December 2026 and <code>jit_power 8</code> (32768 chain budget). Two power levels have been added since October, when the top was <code>jit_power 6</code> (8192). Set beside the October runs on the same clocks, they show what the JIT work and the higher power level have gained together. A stock Pi 4 now beats the October overclock on Dhrystone, CoreMark and the 3D frame rate, and at 2.1&nbsp;GHz a Pi 4 reaches 91% of a stock Pi 5&apos;s October-JIT Dhrystone.</p>
+      <p>The same benchmark on the same Raspberry Pi 4B 2&nbsp;GB, at its stock 1.5&nbsp;GHz and overclocked to 2.1&nbsp;GHz as in October, with the JIT as it stood on 29 December 2026 and <code>jit_power 8</code> (32768 chain budget). Two power levels have been added since October, when the top was <code>jit_power 6</code> (8192). Set beside the October runs on the same clocks, they show what the JIT work and the higher power level have gained together. A stock Pi 4 now beats the October overclock on Dhrystone, CoreMark and the 3D frame rate, and at 2.1&nbsp;GHz a Pi 4 matches 91% of the Pi 5&apos;s 5 December Dhrystone at <code>jit_power 6</code>. On the same JIT and power level, a stock <a href="#pi5-dec">Pi 5</a> scores 2.4× the stock Pi 4.</p>
     </div>
     <div class="hero-num">
       <div><span class="big">808×</span><span class="lbl">an 8&nbsp;MHz ST by Dhrystone 2.1 at 2.1&nbsp;GHz (555× stock; 531× and 382× in October)</span></div>
@@ -1296,6 +1296,61 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
         <h3>Metal stays on the Pi 4</h3>
         <p class="muted">Metal times each write to the real Shifter to within a single 500&nbsp;ns bus slot. Through the RP1, one bus write takes 2.7&ndash;6.8&nbsp;&micro;s (measured with <code>beamtest</code>), so metal can't calibrate on a Pi 5. On a Pi 5, STL says so rather than launching a metal build.</p>
       </div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="pi5-dec">
+  <div class="wrap" style="display:grid;gap:28px">
+    <div class="sec-head" style="margin-bottom:0">
+      <span class="eyebrow">Raspberry Pi 5, latest JIT</span>
+      <h2>The Pi 5 with <code>jit_power 8</code>, stock and overclocked</h2>
+      <p>The same benchmark on the same Pi 5 4&nbsp;GB on 24 December 2026, with the newer JIT and <code>jit_power 8</code> (32768 chain budget), at its stock 2.4&nbsp;GHz and overclocked to 2.8 and 3.0&nbsp;GHz. Set beside the 5 December run at 2.4&nbsp;GHz and <code>jit_power 6</code>, the stock column shows what the JIT work and the higher power level have gained on this board.</p>
+    </div>
+    <div class="hero-num">
+      <div><span class="big">1662×</span><span class="lbl">an 8&nbsp;MHz ST by Dhrystone 2.1, at 3.0&nbsp;GHz (1316× stock)</span></div>
+      <div><span class="big">1324</span><span class="lbl">DMIPS at 3.0&nbsp;GHz (1049 stock, +48% on the same clock)</span></div>
+      <div><span class="big">4585</span><span class="lbl">CoreMark, 020+ build, at 3.0&nbsp;GHz (3684 stock, +44% on the same clock)</span></div>
+    </div>
+
+    <div class="tbl-wrap"><table class="cmp">
+      <thead><tr><th>Test</th><th>2.4&nbsp;GHz, 5 Dec, power 6</th><th>2.4&nbsp;GHz, 24 Dec, power 8</th><th>Change</th><th>2.8&nbsp;GHz, power 8</th><th>3.0&nbsp;GHz, power 8</th></tr></thead>
+      <tbody>
+        <tr><td>Dhrystone 2.1</td><td class="num">707.02 DMIPS</td><td class="num">1048.52 DMIPS</td><td class="num">+48%</td><td class="num">1242.13 DMIPS</td><td class="num">1324.08 DMIPS</td></tr>
+        <tr><td>&nbsp;&nbsp;vs an 8&nbsp;MHz ST</td><td class="num">×887.3</td><td class="num">×1315.8</td><td class="num">+48%</td><td class="num">×1558.8</td><td class="num">×1661.7</td></tr>
+        <tr><td>CoreMark (020+ build)</td><td class="num">2565.74</td><td class="num">3684.37</td><td class="num">+44%</td><td class="num">4281.12</td><td class="num">4585.40</td></tr>
+        <tr><td>ALU</td><td class="num">2276.51 MIPS</td><td class="num">2436.83 MIPS</td><td class="num">+7%</td><td class="num">2845.64 MIPS</td><td class="num">3046.03 MIPS</td></tr>
+        <tr><td>FPU</td><td class="num">884.87 MFLOPS</td><td class="num">1344.32 MFLOPS</td><td class="num">+52%</td><td class="num">1572.86 MFLOPS</td><td class="num">1677.72 MFLOPS</td></tr>
+        <tr><td>Tight loop</td><td class="num">287.54 MIPS</td><td class="num">455.90 MIPS</td><td class="num">+59%</td><td class="num">530.92 MIPS</td><td class="num">563.75 MIPS</td></tr>
+        <tr><td>&nbsp;&nbsp;per JIT block exit</td><td class="num">~3.0 ns</td><td class="num">~1.7 ns</td><td class="num"></td><td class="num">~1.5 ns</td><td class="num">~1.4 ns</td></tr>
+        <tr class="grp"><td colspan="6">Memory</td></tr>
+        <tr><td>Mixed (ALU, branch, ld/st, jsr)</td><td class="num">573.44 MIPS</td><td class="num">745.93 MIPS</td><td class="num">+30%</td><td class="num">871.32 MIPS</td><td class="num">921.18 MIPS</td></tr>
+        <tr><td>ST-RAM (<code>move.l</code>)</td><td class="num">188.02 MIPS</td><td class="num">196.47 MIPS</td><td class="num">+4%</td><td class="num">229.22 MIPS</td><td class="num">247.02 MIPS</td></tr>
+        <tr><td>Mix parts: alu / +ld/st / +br / +jsr / +movem</td><td class="num">3 / 7 / 10 / 23 / 31 ns</td><td class="num">2 / 6 / 6 / 20 / 23 ns</td><td class="num"></td><td class="num">2 / 5 / 5 / 17 / 20 ns</td><td class="num">2 / 4 / 5 / 16 / 18 ns</td></tr>
+        <tr class="grp"><td colspan="6">Graphics, 160×120 32-bit</td></tr>
+        <tr><td>Frame rate</td><td class="num">4928.7 fps</td><td class="num">7710.8 fps</td><td class="num">+56%</td><td class="num">8797.2 fps</td><td class="num">9208.6 fps</td></tr>
+        <tr><td>Per frame</td><td class="num">202 µs</td><td class="num">129 µs</td><td class="num"></td><td class="num">113 µs</td><td class="num">108 µs</td></tr>
+        <tr><td>Rasterise / blit</td><td class="num">81% / 18%</td><td class="num">73% / 26%</td><td class="num"></td><td class="num">72% / 27%</td><td class="num">71% / 28%</td></tr>
+        <tr><td>Triangles</td><td class="num">240.3 M/s</td><td class="num">416.1 M/s</td><td class="num">+73%</td><td class="num">478.9 M/s</td><td class="num">507.6 M/s</td></tr>
+        <tr><td>Pixels</td><td class="num">35.0 M/s</td><td class="num">60.5 M/s</td><td class="num">+73%</td><td class="num">69.7 M/s</td><td class="num">73.9 M/s</td></tr>
+        <tr><td>fVDI blit throughput</td><td class="num">1,979,076 KB/s</td><td class="num">2,181,818 KB/s</td><td class="num">+10%</td><td class="num">2,430,379 KB/s</td><td class="num">2,461,538 KB/s</td></tr>
+      </tbody>
+    </table></div>
+    <p class="caption">At the stock clock, the newer JIT and <code>jit_power 8</code> lift Dhrystone 48%, CoreMark 44%, FPU 52%, the tight loop 59% and the 3D frame rate 56%, close to the Pi 4's gains at its stock clock. ALU (+7%) and ST-RAM (+4%) barely move: ST-RAM goes over the real bus. Overclocking from 2.4 to 3.0&nbsp;GHz is a 25% clock rise and gives 24&ndash;26% on Dhrystone, CoreMark, ALU, FPU, the mixed loop and ST-RAM, but 19% on the frame rate and 13% on the fVDI blit, which flattens between 2.8 and 3.0&nbsp;GHz. CoreMark 1.0 : 3684.372122, 16.2&nbsp;s at 2.4&nbsp;GHz; 4281.127364, 14.0&nbsp;s at 2.8&nbsp;GHz; 4585.403133, 13.0&nbsp;s at 3.0&nbsp;GHz (GCC12.3.0 -O2 -m68020-60 / STACK). PSCTRL noted 7 JIT cache flushes in every run.</p>
+
+    <div class="two">
+      <figure style="margin:0;min-width:0">
+        <a href="pi5-bench-2400-p8.png" class="shot"><img src="pi5-bench-2400-p8.png" width="1920" height="1080" loading="lazy" alt="The Bench tab of APJ-OS Settings on a Pi 5 at 2.4 GHz with jit_power 8: Dhrystone 1048.52 DMIPS (x1315.8 ST), CoreMark 3684.37, frame rate 7710.8 fps; the taskbar shows 56.2°C, 68040+FPU, Pi5 4GB"></a>
+        <figcaption class="caption">Stock 2.4&nbsp;GHz, <code>jit_power 8</code>, 56.2&nbsp;°C.</figcaption>
+      </figure>
+      <figure style="margin:0;min-width:0">
+        <a href="pi5-bench-3000.png" class="shot"><img src="pi5-bench-3000.png" width="1920" height="1080" loading="lazy" alt="The Bench tab of APJ-OS Settings on a Pi 5 at 3.0 GHz with jit_power 8: Dhrystone 1324.08 DMIPS (x1661.7 ST), CoreMark 4585.40, frame rate 9208.6 fps; the taskbar shows 59.5°C, 68040+FPU, Pi5 4GB"></a>
+        <figcaption class="caption">3.0&nbsp;GHz, <code>jit_power 8</code>, 59.5&nbsp;°C.</figcaption>
+      </figure>
+      <figure style="margin:0;min-width:0">
+        <a href="pi5-bench-2800.png" class="shot"><img src="pi5-bench-2800.png" width="1920" height="1080" loading="lazy" alt="The Bench tab of APJ-OS Settings on a Pi 5 at 2.8 GHz with jit_power 8: Dhrystone 1242.13 DMIPS (x1558.8 ST), CoreMark 4281.12, frame rate 8797.2 fps; the taskbar shows 56.7°C, 68040+FPU, Pi5 4GB"></a>
+        <figcaption class="caption">2.8&nbsp;GHz, <code>jit_power 8</code>, 56.7&nbsp;°C.</figcaption>
+      </figure>
     </div>
   </div>
 </section>
