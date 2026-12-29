@@ -210,10 +210,21 @@ static const char *const spacecadet[] = {
     "x key_x", "b key_dot", "y key_up", "start key_p", "back key_f2",
     NULL
 };
-const struct padmap_builtin padmap_builtins[] = {
-    { "jaguar", jaguar }, { "spacecadet", spacecadet },
+/* Basilisk II (Mac): the Atari port does nothing with joystick packets and
+ * Mac games play from the keyboard, so the pad is keys. D-pad = cursor
+ * keys; the face buttons are the keys games use most. Basilisk maps the
+ * ST's Alternate to the Mac's Command (apple) key; the Mac's Option has
+ * no ST key. The left stick stays the joystick (nothing in Basilisk). */
+static const char *const basilisk[] = {
+    "dup key_up", "ddown key_down", "dleft key_left", "dright key_right",
+    "a key_space", "b key_return", "x key_control", "y key_alternate",
+    "lb key_lshift", "rb key_rshift", "start key_esc", "back key_tab",
+    NULL
 };
-const int padmap_nbuiltins = 2;
+const struct padmap_builtin padmap_builtins[] = {
+    { "jaguar", jaguar }, { "spacecadet", spacecadet }, { "basilisk", basilisk },
+};
+const int padmap_nbuiltins = 3;
 
 int padmap_name_ok(const char *s)
 {

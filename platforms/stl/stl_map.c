@@ -177,10 +177,33 @@ static void load(void)
         sc_set(&cfg, "psctrl", "pad_map", NULL);
         save();
     }
-    /* the built-ins, once: after that they are the user's to change or delete */
-    if (!sc_get(&cfg, "psctrl", "pad_maps_seeded")) {
+    /* the built-ins, each once: after that they are the user's to change or
+     * delete. pad_maps_seeded lists the ones already written ("1" = the
+     * first two, jaguar and spacecadet, from before it was a list), so a
+     * built-in added later still arrives on an existing install. */
+    const char *seeded_v = sc_get(&cfg, "psctrl", "pad_maps_seeded");
+    char seeded[SC_LINE_LEN];
+    snprintf(seeded, sizeof seeded, "%s",
+             !seeded_v ? "" : strcmp(seeded_v, "1") == 0 ? "jaguar spacecadet" : seeded_v);
+    int fresh = 0;
+    for (int i = 0; i < padmap_nbuiltins; i++) {
+        char pad[SC_LINE_LEN];
+        snprintf(pad, sizeof pad, " %s ", seeded);
+        char want[PADMAP_NAME + 3];
+        snprintf(want, sizeof want, " %s ", padmap_builtins[i].name);
+        if (!strstr(pad, want))
+            fresh = 1;
+    }
+    if (fresh) {
         for (int i = 0; i < padmap_nbuiltins && nmaps < PADMAP_MAX; i++) {
             const struct padmap_builtin *bi = &padmap_builtins[i];
+            char pad[SC_LINE_LEN], want[PADMAP_NAME + 3];
+            snprintf(pad, sizeof pad, " %s ", seeded);
+            snprintf(want, sizeof want, " %s ", bi->name);
+            if (strstr(pad, want))
+                continue;                /* written before: deleted or kept */
+            size_t sl = strlen(seeded);
+            snprintf(seeded + sl, sizeof seeded - sl, "%s%s", sl ? " " : "", bi->name);
             if (find(bi->name) >= 0)
                 continue;
             snprintf(names[nmaps++], sizeof names[0], "%s", bi->name);
@@ -196,7 +219,7 @@ static void load(void)
             }
         }
         write_list();
-        sc_set(&cfg, "psctrl", "pad_maps_seeded", "1");
+        sc_set(&cfg, "psctrl", "pad_maps_seeded", seeded);
         save();
     }
 }
