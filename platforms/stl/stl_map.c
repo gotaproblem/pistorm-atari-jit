@@ -335,7 +335,7 @@ static void pick_begin(void)
     uint16_t a[2];
     get_act(emap(), ebtn, a);
     const uint16_t *c;
-    const int n = padmap_choices(&c);
+    const int n = padmap_choices(ebtn, &c);
     psel = ptop = 0;
     for (int i = 0; i < n; i++)
         if (c[i] == a[0])
@@ -347,7 +347,7 @@ static void pick_begin(void)
 static void pick_done(void)
 {
     const uint16_t *c;
-    const int n = padmap_choices(&c);
+    const int n = padmap_choices(ebtn, &c);
     if (psel < 0 || psel >= n)
         return;
     uint16_t a[2];
@@ -366,6 +366,10 @@ static void toggle_fire(void)
     uint16_t a[2];
     get_act(emap(), ebtn, a);
     const uint16_t f = PT(PT_FIRE, 0);
+    if (ebtn >= PADMAP_STICK0) {
+        say("A stick has no fire to add.", NULL);
+        return;
+    }
     if (a[1] == f)
         a[1] = 0;
     else if (a[0] && a[0] != f && PT_TYPE(a[0]) != PT_NONE)
@@ -491,7 +495,7 @@ static void draw_edit(void)
         g_textn(x, y, padmap_btns[b].label, 18, on ? C_WHITE : C_TEXT);
         g_textn(x + 19 * 8, y, t, 18, on ? C_WHITE : (a[0] || a[1]) ? C_TEXT : C_DIM);
     }
-    g_text(16, LIST_Y + EROWS * RH + 4, "The left stick stays the joystick.", C_DIM);
+    g_text(16, LIST_Y + EROWS * RH + 4, "Sticks at Normal: the left is the joystick, the right does nothing.", C_DIM);
     g_hline(12, MSG_Y - 3, WW - 20, C_DIM);
     if (msg[0][0]) {
         g_textn(16, MSG_Y, msg[0], 76, C_TEXT);
@@ -512,7 +516,7 @@ static void draw_pick(void)
     snprintf(t, sizeof t, "Pad mapping: %s - %s does", emap(), padmap_btns[ebtn].label);
     frame(t);
     const uint16_t *c;
-    const int n = padmap_choices(&c);
+    const int n = padmap_choices(ebtn, &c);
     for (int k = 0; k < PCOLS * NV && ptop + k < n; k++) {
         const int i = ptop + k, x = 16 + (k / NV) * PCOL_W, y = LIST_Y + (k % NV) * RH;
         if (i == psel)
@@ -580,7 +584,7 @@ static int name_key(struct si_event k)
 static int pick_key(struct si_event k)
 {
     const uint16_t *c;
-    const int n = padmap_choices(&c);
+    const int n = padmap_choices(ebtn, &c);
     switch (k.key) {
     case SI_ESC:   view = V_EDIT; return 0;
     case SI_ENTER: case SI_SPACE: pick_done(); return 0;
@@ -699,7 +703,7 @@ int map_click(int x, int y)
         if (y >= LIST_Y - 1 && y < LIST_Y - 1 + NV * RH && x >= 12) {
             const int col = (x - 12) / PCOL_W, row = (y - LIST_Y + 1) / RH;
             const uint16_t *c;
-            const int n = padmap_choices(&c);
+            const int n = padmap_choices(ebtn, &c);
             const int i = ptop + col * NV + row;
             if (col < PCOLS && i < n) {
                 if (i == psel) pick_done();

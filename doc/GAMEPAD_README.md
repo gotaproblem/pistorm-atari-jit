@@ -33,7 +33,7 @@ profiles use each.
 
 - **Normal** (no `pad_map` line) is the table above. It is not edited; a
   profile's `pad_key` lines (below) apply only under Normal.
-- **jaguar**, **spacecadet** and **basilisk** are written in the first
+- **jaguar**, **spacecadet**, **basilisk** and **dread** are written in the first
   time the page opens, and are then ordinary mappings to change, rename or
   delete. `pad_maps_seeded` in `[psctrl]` lists the ones already written,
   so a built-in added in a later version still arrives on an existing
@@ -42,20 +42,33 @@ profiles use each.
   selected one), **R** renames (profiles using it follow), **Delete**
   (twice) deletes (profiles using it go back to Normal).
 
-The editor lists the buttons - A B X Y, LB RB LT RT, View, Menu, L3 R3
-and the four d-pad directions - each with what it does. Return picks a
-target from the list; **F** makes it the joystick's fire as well;
-Delete puts it back to Normal. Saved as you go. The targets:
+The editor lists the buttons - A B X Y, LB RB LT RT, View, Menu, L3 R3,
+the four d-pad directions and the two sticks - each with what it does.
+Return picks a target from the list; **F** makes a button the joystick's
+fire as well; Delete puts it back to Normal. Saved as you go. A button's
+targets:
 
 - Nothing; Joystick fire; Joystick up / down / left / right
 - Jaguar A / B / C / Option / Pause, and Keypad 0-9 `*` `#` - the Jaguar
   pad on the STE / Falcon enhanced joypad port, keypad included (columns
   1-3 of `$FF9202`: `* 7 4 1`, `0 8 5 2`, `# 9 6 3`)
+- Mouse left button / Mouse right button (the IKBD mouse's, with the real
+  mouse's)
 - Any ST key (held while the button is)
 
-A mapped button does its targets and stops doing its normal job; the
-left stick is always the joystick. Menu presses Space only while it is
-left at Normal.
+A stick's targets:
+
+- Nothing
+- Keys W A S D, or Cursor keys: up / left / down / right held while the
+  stick is pushed past half way (on at 50 %, off below 35 %)
+- Mouse: moves the IKBD mouse - nothing inside 20 %, then faster the
+  further it is pushed (900 ST counts a second at full, before the
+  profile's mouse scale); it adds to the real mouse
+
+A mapped button does its targets and stops doing its normal job; so does
+a mapped left stick, which is otherwise the joystick (the right stick
+does nothing at Normal). Menu presses Space only while it is left at
+Normal.
 
 The built-in **jaguar** mapping:
 
@@ -83,6 +96,22 @@ steer with the D-pad.
 | LB / RB | left / right Shift |
 | Menu / View | Esc / Tab |
 
+**dread** is for Dread (KK/Altair, Atari ST). Its controls were read
+from the game itself (its IKBD handler and the keys its code tests):
+W / S forward and back, A / D strafe, Q / E turn, mouse X turns, 1-9
+weapons, Space opens doors and uses, Esc the menu (the menu also takes
+W S A D, the cursor keys, Return and Space), and a mouse button fires.
+
+| Xbox | Dread |
+|---|---|
+| Left stick | W A S D: walk and strafe (and the menu) |
+| Right stick | the mouse: turn |
+| RT / LT | left / right mouse button |
+| LB / RB | Q / E: turn |
+| A / B | Space (use, open) / Return |
+| D-pad up / right / down / left, X, Y | keys 1 / 2 / 3 / 4, 5, 6: weapons |
+| Menu | Esc |
+
 In `psctrl.cfg`:
 
     [falcon]
@@ -94,7 +123,8 @@ In `psctrl.cfg`:
 
 Targets in the file: `none fire joy_up joy_down joy_left joy_right jag_a
 jag_b jag_c jag_option jag_pause kp_0`..`kp_9 kp_star kp_hash key_<key>`
-(the keys below). The emulator reports the mapping at start
+(the keys below) `mouse_left mouse_right`; for the sticks (`map_<name>_ls`,
+`map_<name>_rs`) `none stick_wasd stick_arrows stick_mouse`. The emulator reports the mapping at start
 (`[JOY] pad mapping: jaguar (12 buttons mapped)`).
 
 ## Buttons as keys (`pad_key`), under Normal

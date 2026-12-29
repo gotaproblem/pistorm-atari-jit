@@ -71,6 +71,11 @@ typedef struct {
     int (*send_joy)(int st_port, uint8_t state, uint8_t pad_buttons);
     /* Pad 0's fire while the IKBD mouse is on = right mouse button. */
     void (*set_joy_rbutton)(int down);
+    /* The mouse buttons the pads' mappings hold (bit1 left, bit0 right,
+     * as in the IKBD's F8 header), and mouse motion from a stick mapped
+     * stick_mouse, in ST mouse counts. NULL: not offered. */
+    void (*set_pad_mbuttons)(int buttons);
+    void (*add_pad_mouse)(int dx, int dy);
     /* Start button -> Space bar tap (ST scancode $39). */
     void (*send_key)(uint8_t st_scan, int pressed);
     /* Raw bytes for the guest (monitoring-mode reports). */
@@ -105,6 +110,8 @@ typedef struct {
 #define JOYB_R3      0x04000
 #define JOYB_LT      0x08000   /* digital trigger (TL2), or the analogue one past half */
 #define JOYB_RT      0x10000
+#define JOYB_LS      0x20000   /* the sticks: never pressed, only mapped */
+#define JOYB_RS      0x40000
 void joy_usb_set_hooks(const joy_usb_emit_hooks *h);
 
 /* The pad mapping (padmap.h; STL's Mappings page, [psctrl] pad_map):

@@ -27,6 +27,8 @@ const struct padmap_btn padmap_btns[PADMAP_NBTN] = {
     { "ddown",  "D-pad down",         JOYB_DDOWN },
     { "dleft",  "D-pad left",         JOYB_DLEFT },
     { "dright", "D-pad right",        JOYB_DRIGHT },
+    { "ls",     "Left stick",         JOYB_LS },
+    { "rs",     "Right stick",        JOYB_RS },
 };
 
 int padmap_btn_index(const char *name)
@@ -103,6 +105,10 @@ static const char *const joy_tok[] = { "joy_up", "joy_down", "joy_left", "joy_ri
 static const char *const joy_lab[] = { "Joystick up", "Joystick down", "Joystick left", "Joystick right" };
 static const char *const jag_tok[] = { "jag_a", "jag_b", "jag_c", "jag_option", "jag_pause" };
 static const char *const jag_lab[] = { "Jaguar A", "Jaguar B", "Jaguar C", "Jaguar Option", "Jaguar Pause" };
+static const char *const mouse_tok[] = { "mouse_left", "mouse_right" };
+static const char *const mouse_lab[] = { "Mouse left button", "Mouse right button" };
+static const char *const stick_tok[] = { "stick_wasd", "stick_arrows", "stick_mouse" };
+static const char *const stick_lab[] = { "Keys W A S D", "Cursor keys", "Mouse" };
 
 int padmap_parse(const char *t)
 {
@@ -113,6 +119,10 @@ int padmap_parse(const char *t)
         if (!strcasecmp(t, joy_tok[i])) return PT(PT_JOY, i);
     for (int i = 0; i < 5; i++)
         if (!strcasecmp(t, jag_tok[i])) return PT(PT_JAG, i);
+    for (int i = 0; i < 2; i++)
+        if (!strcasecmp(t, mouse_tok[i])) return PT(PT_MOUSE, i);
+    for (int i = 0; i < 3; i++)
+        if (!strcasecmp(t, stick_tok[i])) return PT(PT_STICK, i);
     if (!strncasecmp(t, "kp_", 3)) {
         const char *v = t + 3;
         if (!strcasecmp(v, "star")) return PT(PT_KP, PK_STAR);
@@ -135,6 +145,8 @@ void padmap_token(uint16_t x, char *out, int n)
     case PT_FIRE: snprintf(out, n, "fire"); break;
     case PT_JOY:  snprintf(out, n, "%s", joy_tok[v & 3]); break;
     case PT_JAG:  snprintf(out, n, "%s", jag_tok[v % 5]); break;
+    case PT_MOUSE: snprintf(out, n, "%s", mouse_tok[v & 1]); break;
+    case PT_STICK: snprintf(out, n, "%s", stick_tok[v % 3]); break;
     case PT_KP:
         if (v == PK_STAR) snprintf(out, n, "kp_star");
         else if (v == PK_HASH) snprintf(out, n, "kp_hash");
@@ -158,6 +170,8 @@ void padmap_label(uint16_t x, char *out, int n)
     case PT_FIRE: snprintf(out, n, "Joystick fire"); break;
     case PT_JOY:  snprintf(out, n, "%s", joy_lab[v & 3]); break;
     case PT_JAG:  snprintf(out, n, "%s", jag_lab[v % 5]); break;
+    case PT_MOUSE: snprintf(out, n, "%s", mouse_lab[v & 1]); break;
+    case PT_STICK: snprintf(out, n, "%s", stick_lab[v % 3]); break;
     case PT_KP:
         if (v == PK_STAR) snprintf(out, n, "Keypad *");
         else if (v == PK_HASH) snprintf(out, n, "Keypad #");
@@ -173,16 +187,36 @@ void padmap_label(uint16_t x, char *out, int n)
     }
 }
 
-int padmap_choices(const uint16_t **list)
+int padmap_fits(int btn, uint16_t t)
 {
-    static uint16_t c[128];
-    static int nc;
+    const int stick = btn >= PADMAP_STICK0;
+    switch (PT_TYPE(t)) {
+    case PT_NORMAL: case PT_NONE: return 1;
+    case PT_STICK:  return stick;
+    default:        return !stick;
+    }
+}
+
+int padmap_choices(int btn, const uint16_t **list)
+{
+    static uint16_t c[128], s[8];
+    static int nc, ns;
+    if (btn >= PADMAP_STICK0) {
+        if (!ns) {
+            s[ns++] = PT_NORMAL;
+            s[ns++] = PT(PT_NONE, 0);
+            for (int i = 0; i < 3; i++) s[ns++] = PT(PT_STICK, i);
+        }
+        *list = s;
+        return ns;
+    }
     if (!nc) {
         c[nc++] = PT_NORMAL;
         c[nc++] = PT(PT_NONE, 0);
         c[nc++] = PT(PT_FIRE, 0);
         for (int i = 0; i < 4; i++) c[nc++] = PT(PT_JOY, i);
         for (int i = 0; i < 5; i++) c[nc++] = PT(PT_JAG, i);
+        for (int i = 0; i < 2; i++) c[nc++] = PT(PT_MOUSE, i);
         for (int i = 1; i <= 9; i++) c[nc++] = PT(PT_KP, i);
         c[nc++] = PT(PT_KP, 0);
         c[nc++] = PT(PT_KP, PK_STAR);
@@ -221,10 +255,24 @@ static const char *const basilisk[] = {
     "lb key_lshift", "rb key_rshift", "start key_esc", "back key_tab",
     NULL
 };
+/* Dread (KK/Altair, Atari ST): read from the game's own IKBD handler
+ * and key tests - W S forward/back, A D strafe, Q E turn, 1-9 weapons,
+ * Space opens and uses, Esc the menu (whose cursor keys, W S A D, Return
+ * and Space work too), mouse X turns, a mouse button fires. The left
+ * stick walks and strafes, the right one turns like the mouse. */
+static const char *const dread[] = {
+    "ls stick_wasd", "rs stick_mouse",
+    "rt mouse_left", "lt mouse_right",
+    "lb key_q", "rb key_e", "a key_space", "b key_return",
+    "dup key_1", "dright key_2", "ddown key_3", "dleft key_4",
+    "x key_5", "y key_6", "start key_esc",
+    NULL
+};
 const struct padmap_builtin padmap_builtins[] = {
     { "jaguar", jaguar }, { "spacecadet", spacecadet }, { "basilisk", basilisk },
+    { "dread", dread },
 };
-const int padmap_nbuiltins = 3;
+const int padmap_nbuiltins = 4;
 
 int padmap_name_ok(const char *s)
 {

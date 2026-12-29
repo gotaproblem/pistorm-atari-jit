@@ -4,15 +4,17 @@
 #include "../../platforms/atari/padmap.c"
 #include <assert.h>
 #include <fcntl.h>
+#include <unistd.h>
 static char log_[4096]; static int nl;
 static void sk(uint8_t s, int p){ nl+=sprintf(log_+nl,"%c%02X ",p?'+':'-',s); }
 static uint8_t lj, lp; static int sj(int port, uint8_t st, uint8_t pb){ (void)port; lj=st; lp=pb; return 1; }
+static int mb_, mdx, mdy; static void smb(int b){ mb_=b; } static void amo(int dx,int dy){ mdx+=dx; mdy+=dy; }
 static void ev(int type,int code,int val){ struct input_event e={0}; e.type=type;e.code=code;e.value=val; joy_usb_handle_event(0,&e); }
 static void syn(void){ ev(EV_SYN,0,0); joy_usb_tick(); }
 #define CHK(c,...) do{ if(!(c)){printf("FAIL %s: ",#c);printf(__VA_ARGS__);puts("");fails++;} }while(0)
 static void load_builtin(const char *name){ for(int i=0;i<padmap_nbuiltins;i++) if(!strcmp(padmap_builtins[i].name,name)) for(int j=0;padmap_builtins[i].lines[j];j++){ char b[16],t[48]; sscanf(padmap_builtins[i].lines[j],"%15s %47[^\n]",b,t); joy_usb_map_set(b,t);} }
 int main(void){ int fails=0;
- joy_usb_emit_hooks h={0}; h.send_key=sk; h.send_joy=sj; joy_usb_set_hooks(&h);
+ joy_usb_emit_hooks h={0}; h.send_key=sk; h.send_joy=sj; h.set_pad_mbuttons=smb; h.add_pad_mouse=amo; joy_usb_set_hooks(&h);
  const char *cfg[]={"lb z","lt z","rb slash","rt slash","a down","x x","b dot","y up","start p","back f2"};
  joy_usb_map_clear(); for(unsigned i=0;i<10;i++) CHK(joy_usb_key_line(cfg[i])==0,"%s",cfg[i]);
  CHK(joy_usb_key_line("zz q")<0,""); CHK(joy_usb_key_line("lb nokey")<0,""); CHK(joy_usb_key_line("lb")<0,""); CHK(joy_usb_key_line("lb $2C")==0,"");
@@ -68,5 +70,26 @@ int main(void){ int fails=0;
  CHK(joy_usb_map_set("dleft","normal")==0,""); nl=0;log_[0]=0; ev(EV_ABS,ABS_HAT0X,-1); syn(); CHK((lj&STJOY_LEFT)&&!strcmp(log_,""),"dleft normal j%02X '%s'",lj,log_); ev(EV_ABS,ABS_HAT0X,0); syn();
  /* every built-in line parses, and every choice round-trips */
  for(int i=0;i<padmap_nbuiltins;i++) for(int j=0;padmap_builtins[i].lines[j];j++){ char b[16],t[48]; sscanf(padmap_builtins[i].lines[j],"%15s %47[^\n]",b,t); CHK(joy_usb_map_set(b,t)==0,"%s",padmap_builtins[i].lines[j]); }
- { const uint16_t *c; int n=padmap_choices(&c); for(int i=0;i<n;i++){ char t[32]; padmap_token(c[i],t,sizeof t); CHK(padmap_parse(t)==c[i],"round trip %s",t);} CHK(n>70,"choices %d",n); }
+ { const uint16_t *c; int n=padmap_choices(0,&c); for(int i=0;i<n;i++){ char t[32]; padmap_token(c[i],t,sizeof t); CHK(padmap_parse(t)==c[i],"round trip %s",t); CHK(padmap_fits(0,c[i]),"fits %s",t);} CHK(n>70,"choices %d",n);
+   n=padmap_choices(PADMAP_STICK0,&c); CHK(n==5,"stick choices %d",n); for(int i=0;i<n;i++){ char t[32]; padmap_token(c[i],t,sizeof t); CHK(padmap_parse(t)==c[i],"stick round trip %s",t);} }
+ /* sticks take stick targets only, buttons the rest */
+ CHK(joy_usb_map_set("ls","key_w")<0,"ls key"); CHK(joy_usb_map_set("a","stick_mouse")<0,"a stick"); CHK(joy_usb_map_set("rs","stick_arrows")==0,"rs arrows");
+ /* Dread: left stick W A S D, right stick the mouse, triggers its buttons */
+ joy_usb_dev_close(0); joy_usb_map_clear(); load_builtin("dread"); fd=open("/dev/null",0); joy_usb_dev_open(fd,"dread");
+ for(int a=0;a<AX_RT+1;a++){ pads[0].an[a].ok=1; pads[0].an[a].min=-32768; pads[0].an[a].max=32767; }
+ pads[0].an[AX_LX].code=ABS_X; pads[0].an[AX_LY].code=ABS_Y; pads[0].an[AX_RX].code=ABS_RX; pads[0].an[AX_RY].code=ABS_RY;
+ pads[0].an[AX_LT].code=ABS_Z; pads[0].an[AX_RT].code=ABS_RZ; pads[0].an[AX_LT].min=pads[0].an[AX_RT].min=0; pads[0].an[AX_LT].max=pads[0].an[AX_RT].max=1023;
+ pads[0].ax[0].centre=pads[0].ax[1].centre=0; pads[0].ax[0].on=pads[0].ax[1].on=16384; pads[0].ax[0].off=pads[0].ax[1].off=11469;
+ nl=0;log_[0]=0; ev(EV_ABS,ABS_Y,-30000); syn(); CHK(!strcmp(log_,"+11 ") && !(lj&STJOY_UP),"ls up = W, no joystick '%s' j%02X",log_,lj);
+ nl=0;log_[0]=0; ev(EV_ABS,ABS_X,30000); syn(); CHK(!strcmp(log_,"+20 "),"ls right = D '%s'",log_);
+ nl=0;log_[0]=0; ev(EV_ABS,ABS_Y,0); ev(EV_ABS,ABS_X,0); syn(); CHK(!strcmp(log_,"-11 -20 "),"ls centre lets go '%s'",log_);
+ nl=0;log_[0]=0; ev(EV_KEY,BTN_TL,1); ev(EV_KEY,BTN_SOUTH,1); syn(); CHK(!strcmp(log_,"+10 +39 "),"LB Q, A Space '%s'",log_); ev(EV_KEY,BTN_TL,0); ev(EV_KEY,BTN_SOUTH,0); syn();
+ nl=0;log_[0]=0; ev(EV_ABS,ABS_HAT0Y,-1); syn(); CHK(!strcmp(log_,"+02 "),"dup 1 '%s'",log_); ev(EV_ABS,ABS_HAT0Y,0); syn();
+ mb_=0; ev(EV_ABS,ABS_RZ,900); syn(); CHK(mb_==2,"RT left button %d",mb_); ev(EV_ABS,ABS_RZ,0); syn(); CHK(mb_==0,"RT up %d",mb_);
+ ev(EV_ABS,ABS_Z,900); syn(); CHK(mb_==1,"LT right button %d",mb_); ev(EV_ABS,ABS_Z,0); syn(); CHK(mb_==0,"LT up %d",mb_);
+ /* right stick: nothing inside the dead zone, then motion that grows with the push */
+ mdx=mdy=0; ev(EV_ABS,ABS_RX,5000); for(int i=0;i<50;i++){ usleep(2000); syn(); } CHK(mdx==0&&mdy==0,"dead zone %d,%d",mdx,mdy);
+ mdx=0; ev(EV_ABS,ABS_RX,32767); for(int i=0;i<100;i++){ usleep(2000); syn(); } { int full=mdx; CHK(full>100 && full<260,"full right ~0.2 s: %d",full);
+ mdx=0; ev(EV_ABS,ABS_RX,-20000); for(int i=0;i<100;i++){ usleep(2000); syn(); } CHK(mdx<0 && -mdx<full/2,"part left %d (full %d)",mdx,full); }
+ ev(EV_ABS,ABS_RX,0); syn(); nl=0;log_[0]=0; CHK(!(lj&(STJOY_LEFT|STJOY_RIGHT)),"rs is not the joystick");
  printf("%s: %d failure(s)\n", fails?"FAILED":"PASSED", fails); return fails!=0; }
