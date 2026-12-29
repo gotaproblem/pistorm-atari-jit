@@ -67,6 +67,8 @@ bool JOY_USB_enabled = false;
 #define B_R3     JOYB_R3
 #define B_LT     JOYB_LT
 #define B_RT     JOYB_RT
+#define B_LS     JOYB_LS
+#define B_RS     JOYB_RS
 
 /* the analogue axes DOS gets: sticks and triggers */
 enum { AX_LX, AX_LY, AX_RX, AX_RY, AX_LT, AX_RT, AX_N };
@@ -76,6 +78,9 @@ typedef struct {
     char name[64];
     struct { int on, off, centre; } ax[2];   /* X, Y thresholds        */
     int  stick[2];             /* -1 / 0 / 1 after hysteresis           */
+    int  rstick[2];            /* the right stick the same way (mapped)  */
+    unsigned mbtn;             /* mouse buttons its mapping holds (F8)   */
+    int  mfrac[2];             /* stick_mouse: motion carried, 1/65536   */
     int  hat[2];               /* ABS_HAT0X/Y                           */
     unsigned btn;              /* B_* bitmask                            */
     unsigned atrig;            /* B_LT/B_RT from the analogue triggers   */
@@ -107,12 +112,14 @@ static joy_usb_emit_hooks hooks;
  * up to two targets; map_mask = the bits not left at normal, which stop
  * doing their usual job. keys_down is what the Atari has been sent as
  * held by key targets */
-#define MAP_BITS 17
+#define MAP_BITS 19
 static uint16_t map_act[MAP_BITS][2];
 static unsigned map_mask;
 static uint8_t  keys_down[128 / 8];
 
 /* monitoring modes ($17 / $18): what the IKBD reports, and how often */
+static int mbtn_sent;                      /* what set_pad_mbuttons last got */
+static uint64_t mouse_last_us;             /* stick_mouse: the last tick     */
 static _Atomic int mon_mode;
 static _Atomic int mon_rate_cs;
 static _Atomic int mon_idx;                /* byte parity of real reports */
@@ -267,7 +274,10 @@ void joy_usb_dev_close(int pad)
         return;
     joypad *p = &pads[pad];
     /* release everything it was holding */
-    p->btn = p->atrig = p->mapped = 0; p->stick[0] = p->stick[1] = p->hat[0] = p->hat[1] = 0;
+    p->btn = p->atrig = p->mapped = p->mbtn = 0; p->stick[0] = p->stick[1] = p->hat[0] = p->hat[1] = 0;
+    p->rstick[0] = p->rstick[1] = 0;
+    for (int a = 0; a < AX_N; a++)         /* sticks centred, triggers out */
+        p->raw[a] = a < AX_LT ? (p->an[a].min + p->an[a].max) / 2 : p->an[a].min;
     atomic_store(&p->kp, 0);
     atomic_store(&p->joy, 0);
     atomic_store(&p->pad, 0);
@@ -312,7 +322,10 @@ static void publish(joypad *p)
     if (p->hat[1] > 0) all |= B_DDOWN;
     /* a mapped button does its targets and not its usual job */
     const unsigned b = all & ~map_mask;
-    const int x = p->stick[0], y = p->stick[1];
+    /* a mapped left stick is keys or the mouse, not the joystick */
+    const int x = (map_mask & B_LS) ? 0 : p->stick[0];
+    const int y = (map_mask & B_LS) ? 0 : p->stick[1];
+    unsigned mb = 0;
 
     if (y < 0 || (b & B_DUP))    joy |= STJOY_UP;
     if (y > 0 || (b & B_DDOWN))  joy |= STJOY_DOWN;
@@ -340,6 +353,7 @@ static void publish(joypad *p)
             case PT_JOY:  joy |= jdir[v & 3]; break;
             case PT_JAG:  pad |= jag[v % 5]; break;
             case PT_KP:   kp |= (uint16_t)(1u << v); break;
+            case PT_MOUSE: mb |= v == PM_LEFT ? 0x02u : 0x01u; break;
             default: break;                 /* none; keys: padkey_tick */
             }
         }
@@ -350,6 +364,7 @@ static void publish(joypad *p)
     if ((joy & (STJOY_LEFT | STJOY_RIGHT)) == (STJOY_LEFT | STJOY_RIGHT))
         joy &= (uint8_t)~(STJOY_LEFT | STJOY_RIGHT);
 
+    p->mbtn = mb;
     atomic_store_explicit(&p->kp, kp, memory_order_relaxed);
     atomic_store_explicit(&p->joy, joy, memory_order_relaxed);
     atomic_store_explicit(&p->pad, pad, memory_order_relaxed);
@@ -357,6 +372,7 @@ static void publish(joypad *p)
 }
 
 static int16_t an_norm(const joypad *p, int a);
+static int bit_index(unsigned bit);
 
 void joy_usb_handle_event(int pad, const struct input_event *ev)
 {
@@ -500,6 +516,94 @@ static int dos_tick(joypad *p, int i, int dos)
     return 1;
 }
 
+/* a stick mapped stick_wasd / stick_arrows: its four keys, held while it
+ * is pushed past half way (the left stick's own hysteresis; the right
+ * one gets the same here: on at 50 %, off below 35 %) */
+static void rstick_update(joypad *p)
+{
+    for (int i = 0; i < 2; i++) {
+        const int v = an_norm(p, AX_RX + i), s = p->rstick[i];
+        int n = s;
+        if (s == 0) n = v > 16384 ? 1 : v < -16384 ? -1 : 0;
+        else if (s > 0) n = v < 11469 ? (v < -16384 ? -1 : 0) : 1;
+        else n = v > -11469 ? (v > 16384 ? 1 : 0) : -1;
+        p->rstick[i] = n;
+    }
+}
+
+static void stick_keys(joypad *p, uint8_t *want)
+{
+    static const uint8_t sc[2][4] = {
+        { 0x11, 0x1F, 0x1E, 0x20 },        /* W S A D: up down left right */
+        { 0x48, 0x50, 0x4B, 0x4D },        /* the cursor keys            */
+    };
+    for (int s = 0; s < 2; s++) {
+        const unsigned bit = s ? B_RS : B_LS;
+        if (!(map_mask & bit))
+            continue;
+        const uint16_t a = map_act[bit_index(bit)][0];
+        if (PT_TYPE(a) != PT_STICK || PT_VAL(a) > PS_ARROWS)
+            continue;
+        if (s) rstick_update(p);
+        const int x = s ? p->rstick[0] : p->stick[0];
+        const int y = s ? p->rstick[1] : p->stick[1];
+        const uint8_t *k = sc[PT_VAL(a)];
+        const int on[4] = { y < 0, y > 0, x < 0, x > 0 };
+        for (int d = 0; d < 4; d++)
+            if (on[d])
+                want[k[d] >> 3] |= (uint8_t)(1u << (k[d] & 7));
+    }
+}
+
+/* a stick mapped stick_mouse moves the IKBD mouse: nothing inside 20 %,
+ * then speed rising with the square of the push to STICK_MOUSE_MAX ST
+ * counts a second at full; fractions carry to the next tick. The mapped
+ * mouse buttons (mouse_left / mouse_right) go with it. */
+#define STICK_MOUSE_MAX 900
+static void pad_mouse_tick(int dos)
+{
+    const uint64_t now = mon_now_us();
+    uint64_t dt = mouse_last_us ? now - mouse_last_us : 0;
+    mouse_last_us = now;
+    if (dt > 50000) dt = 50000;            /* a stalled tick is no jump  */
+    int mb = 0, dx = 0, dy = 0;
+    for (int i = 0; i < JOY_USB_MAX_PADS && !dos; i++) {
+        joypad *p = &pads[i];
+        if (p->fd < 0)
+            continue;
+        mb |= (int)p->mbtn;
+        for (int s = 0; s < 2; s++) {
+            const unsigned bit = s ? B_RS : B_LS;
+            if (!(map_mask & bit) || map_act[bit_index(bit)][0] != PT(PT_STICK, PS_MOUSE))
+                continue;
+            for (int c = 0; c < 2; c++) {
+                const int v = an_norm(p, (s ? AX_RX : AX_LX) + c);
+                const int m = v < 0 ? -v : v;
+                if (m <= 6553) {
+                    p->mfrac[c] = 0;
+                    continue;
+                }
+                /* f = (m - dz) / (1 - dz), 0..1 in 1/32768 */
+                const int64_t f = ((int64_t)(m - 6553) * 32768) / (32767 - 6553);
+                /* counts in 1/65536: MAX * f^2 * dt */
+                int64_t q = (int64_t)STICK_MOUSE_MAX * f * f / 32768;   /* MAX*f in 1/32768 units */
+                q = q * 2 * (int64_t)dt / 1000000;                      /* to 1/65536 per dt */
+                if (v < 0) q = -q;
+                p->mfrac[c] += (int)q;
+                const int whole = p->mfrac[c] / 65536;
+                p->mfrac[c] -= whole * 65536;
+                if (c) dy += whole; else dx += whole;
+            }
+        }
+    }
+    if ((dx || dy) && hooks.add_pad_mouse)
+        hooks.add_pad_mouse(dx, dy);
+    if (mb != mbtn_sent && hooks.set_pad_mbuttons) {
+        hooks.set_pad_mbuttons(mb);
+        mbtn_sent = mb;
+    }
+}
+
 /* the keys the pads' mapped buttons hold, both pads together (LB and
  * LT on one key: held while either is); the DOS window has the pads
  * whole, so the Atari's keys are let go while it is on top */
@@ -510,7 +614,7 @@ static void padkey_tick(int dos)
     uint8_t want[sizeof keys_down];
     memset(want, 0, sizeof want);
     for (int i = 0; i < JOY_USB_MAX_PADS && !dos; i++) {
-        const joypad *p = &pads[i];
+        joypad *p = &pads[i];
         if (p->fd < 0)
             continue;
         for (int k = 0; k < MAP_BITS; k++)
@@ -520,6 +624,7 @@ static void padkey_tick(int dos)
                         const int sc = PT_VAL(map_act[k][t]);
                         want[sc >> 3] |= (uint8_t)(1u << (sc & 7));
                     }
+        stick_keys(p, want);
     }
     for (int sc = 1; sc < 128; sc++) {
         const int w = (want[sc >> 3] >> (sc & 7)) & 1;
@@ -550,7 +655,7 @@ int joy_usb_map_set(const char *button, const char *targets)
 {
     const int bi = padmap_btn_index(button);
     if (bi < 0) {
-        printf("[JOY] map: no such button \"%s\" (a b x y lb rb lt rt back start l3 r3 dup ddown dleft dright)\n", button);
+        printf("[JOY] map: no such button \"%s\" (a b x y lb rb lt rt back start l3 r3 dup ddown dleft dright ls rs)\n", button);
         return -1;
     }
     char t[2][32] = { "", "" }, extra[8] = "";
@@ -564,6 +669,11 @@ int joy_usb_map_set(const char *button, const char *targets)
         const int v = padmap_parse(t[i]);
         if (v < 0) {
             printf("[JOY] map %s: \"%s\" is not a target\n", button, t[i]);
+            return -1;
+        }
+        if (!padmap_fits(bi, (uint16_t)v)) {
+            printf("[JOY] map %s: \"%s\" is not for a %s\n", button, t[i],
+                   bi >= PADMAP_STICK0 ? "stick" : "button");
             return -1;
         }
         a[i] = (uint16_t)v;
@@ -678,6 +788,9 @@ void joy_usb_tick(void)
             p->last_sent = 0;              /* release flushed, slot idle */
     }
     padkey_tick(dos);
+    if (map_mask & (B_LS | B_RS) || mbtn_sent ||
+        pads[0].mbtn || pads[1].mbtn)
+        pad_mouse_tick(dos);
 }
 
 /* ------------------------------------------------------------------ */
