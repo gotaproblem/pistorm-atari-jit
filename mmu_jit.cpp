@@ -86,6 +86,7 @@ static int fast_ok;                  /* the inline path is in use */
 static int dbg;                      /* PISTORM_MMU_JIT_DEBUG=1 */
 static int nofast;                   /* PISTORM_MMU_JIT_FAST=0 */
 static unsigned nfault;
+static unsigned long long nwalk;     /* table walks (debug rate line) */
 
 static void tables_alloc(void)
 {
@@ -262,7 +263,7 @@ static uae_u32 walk(uae_u32 a, int s, int write, int instr)
 /* PISTORM_MMU_JIT_DEBUG=1: the rate of translated accesses that took
  * the slow path (handlers), printed every 4M of them */
 #include <time.h>
-static uae_u64 nslow, nwalk;
+static uae_u64 nslow;
 static void slow_count(void)
 {
     if (!dbg || (++nslow & ((1u << 22) - 1)))
@@ -273,7 +274,7 @@ static void slow_count(void)
     if (t0.tv_sec) {
         double ms = (t.tv_sec - t0.tv_sec) * 1e3 + (t.tv_nsec - t0.tv_nsec) / 1e6;
         printf("[MMUJIT] 4M slow accesses in %.0f ms (%.1f M/s), walks so far %llu\n",
-               ms, 4194.304 / ms, (unsigned long long)nwalk);
+               ms, 4194.304 / ms, nwalk);
     }
     t0 = t;
 }
