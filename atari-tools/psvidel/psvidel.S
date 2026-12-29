@@ -17,6 +17,13 @@
 |             locksnd .. buffptr (128-141)               - cfg falcon_dsp
 | Each group is hooked only when the host has it switched on.
 |
+| On Falcon TOS (and `machine ct60`) TOS drives the Videl, DSP and sound
+| itself, and the host arms them from reset. There this program is the
+| SV_XBIOS a real CT60 runs: it adds only the SupV cookie and the
+| SuperVidel calls - VsetMode / VsetScreen / VgetSize / Vfixmode with an
+| SV mode (bit 14), Physbase and VsetScreen addresses while an SV mode is
+| on, ct60_vmalloc - and leaves everything else, _VDO and _SND to TOS.
+|
 | and it arms the host's register emulation ($FF8266, $FF8210, the
 | $FF8282-$FF82C2 timing block, $FF9800 palette, $FF8006 monitor type),
 | which stays invisible until now so the boot-time Videl probes still
@@ -93,7 +100,12 @@ _start:
         bmi     refused
 
         move.l  host_flags(pc),d0
-        btst    #3,d0
+        btst    #4,d0
+        beq.s   5f
+        lea     msg_svonly(pc),a0       | Falcon TOS: SuperVidel only
+        bsr     print
+        bra.s   4f
+5:      btst    #3,d0
         beq.s   3f
         lea     msg_ok(pc),a0
         bsr     print
@@ -285,6 +297,8 @@ xbios:
         addq.l  #2,a0                   | 68010+ frame has a format word
 1:      move.w  (a0)+,d0
         move.l  host_flags(pc),d1
+        btst    #4,d1
+        bne     svx                     | Falcon TOS: SuperVidel only
         btst    #2,d1
         beq.s   2f
         cmp.w   #104,d0                 | Dsp_Lock / Dsp_Unlock
@@ -564,10 +578,132 @@ x_vmalloc:                              | ct60_vmalloc(mode.w, value.l)
         addq.l  #8,sp
         rte
 
+| --- SuperVidel only (Falcon TOS / machine ct60) ---------------------------
+| TOS owns the Videl, DSP and sound; this is the SV_XBIOS part. sv_on is
+| set while an SV mode (bit 14) is on: then the screen address is the
+| host's (32-bit, video RAM) and TOS does not see it.
+svx:    cmp.w   #88,d0
+        beq     sv_setmode
+        cmp.w   #5,d0
+        beq     sv_setscreen
+        cmp.w   #2,d0
+        beq.s   sv_physbase
+        cmp.w   #91,d0
+        beq.s   sv_getsize
+        cmp.w   #95,d0
+        beq.s   sv_fixmode
+        cmp.w   #0xC60E,d0
+        beq     x_vmalloc
+        bra     pass
+
+sv_physbase:
+        lea     sv_on(pc),a1
+        tst.w   (a1)
+        beq     pass
+        NF      P_GETPHYS
+        rte
+
+sv_getsize:                             | an SV mode: the host's size
+        btst    #6,(a0)
+        beq     pass
+        bra     x_getsize
+
+sv_fixmode:
+        btst    #6,(a0)
+        beq     pass
+        bra     x_fixmode
+
+| VsetMode(mode) -> old mode
+sv_setmode:
+        move.w  (a0),d1
+        cmp.w   #-1,d1
+        bne.s   1f
+        lea     sv_on(pc),a1            | -1: asking
+        tst.w   (a1)
+        beq     pass
+        bra     x_vsetmode              | the host's SV mode
+1:      btst    #14,d1
+        beq.s   3f
+        lea     sv_on(pc),a1
+        tst.w   (a1)
+        bne     x_vsetmode              | SV to SV: the host has the old one
+        bsr     tos_mode                | going SV: the old mode is TOS's
+        move.l  d0,-(sp)
+        move.w  (a0),d1
+        ext.l   d1
+        move.l  d1,-(sp)
+        NF      P_SETMODE
+        addq.l  #4,sp
+        btst    #20,d0
+        bne.s   2f                      | refused: nothing changed
+        lea     sv_on(pc),a1
+        move.w  #1,(a1)
+2:      move.l  (sp)+,d0
+        and.l   #0xFFFF,d0
+        rte
+3:      bsr     sv_leave                | a Falcon / ST mode: TOS's
+        bra     pass
+
+| VsetScreen / Setscreen(log.l, phys.l, rez.w, mode.w)
+sv_setscreen:
+        move.w  8(a0),d1
+        cmp.w   #3,d1
+        bne.s   3f
+        move.w  10(a0),d1
+        cmp.w   #-1,d1
+        beq.s   4f                      | rez 3, mode -1: addresses only
+        btst    #14,d1
+        beq.s   5f                      | a Falcon mode: TOS's
+        ext.l   d1                      | an SV mode: valid?
+        move.l  d1,-(sp)
+        NF      P_GETSIZE
+        addq.l  #4,sp
+        tst.l   d0
+        beq     ss_done                 | no: nothing changed
+        lea     sv_on(pc),a1
+        move.w  #1,(a1)
+        bra     x_setscreen             | mode, memory, addresses
+3:      cmp.w   #-1,d1
+        bne.s   5f                      | an ST rez: TOS's
+4:      lea     sv_on(pc),a1
+        tst.w   (a1)
+        beq     pass
+        bra     ss_host                 | SV on: the host's addresses
+5:      bsr     sv_leave
+        bra     pass
+
+| Leaving an SV mode for one of TOS's: give the host TOS's screen address
+| until TOS reprograms the Videl. Keeps a0.
+sv_leave:
+        lea     sv_on(pc),a1
+        tst.w   (a1)
+        beq.s   1f
+        clr.w   (a1)
+        move.l  a0,-(sp)
+        move.w  #2,-(sp)                | Physbase: TOS's, sv_on is off now
+        trap    #14
+        addq.l  #2,sp
+        move.l  d0,-(sp)
+        NF      P_SETPHYS
+        addq.l  #4,sp
+        move.l  (sp)+,a0
+1:      rts
+
+| d0 = TOS's VsetMode(-1) (through this hook: sv_on is off). Keeps a0.
+tos_mode:
+        move.l  a0,-(sp)
+        move.w  #-1,-(sp)
+        move.w  #88,-(sp)
+        trap    #14
+        addq.l  #4,sp
+        move.l  (sp)+,a0
+        rts
+
 | --- data (kept in text: position independent, resident) -----------------
 nf_id:          .long   0
 host_flags:     .long   0
 init_mode:      .word   0
+sv_on:          .word   0
 | Getrez 0/1/2 -> the Falcon ST-compatible VGA mode (ST low, medium, high)
 rez2mode:       .word   0x0192, 0x0199, 0x0098, 0x0192
 ste_buf:        .space  32
@@ -577,6 +713,7 @@ nf_name:        .asciz  "PSVIDEL"
 msg_ok:         .asciz  "PSVIDEL: Falcon Videl + SuperVidel XBIOS on the HDMI output\r\n"
 msg_vram:       .asciz  "PSVIDEL: video RAM at $A1000000, SupV cookie set\r\n"
 msg_novram:     .asciz  "PSVIDEL: 24-bit bus - no video RAM, no SupV cookie\r\n"
+msg_svonly:     .asciz  "PSVIDEL: Falcon TOS keeps the Videl - SuperVidel XBIOS only, video RAM at $A1000000, SupV cookie set\r\n"
 msg_dsp:        .asciz  "PSVIDEL: Falcon DSP56001 + sound matrix, XBIOS 104-105 109-110 128-141\r\n"
 msg_nonf:       .asciz  "PSVIDEL: no PSVIDEL NatFeat (cfg psvidel / falcon_dsp) - not installed\r\n"
 msg_refused:    .asciz  "PSVIDEL: the host refused - not installed\r\n"
