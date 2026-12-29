@@ -757,3 +757,19 @@ const char *se_default_word(const char *key, const char *machine)
         return "gamepad off";
     return "disabled";                          /* kbd: not "usb ..." = off */
 }
+
+/* ---- notes: what a setting is for ------------------------------------ */
+
+static const struct { const char *key, *note; } notes[] = {
+    { "hbl",
+      "HBL: the video chip's interrupt at the end of every scanline (level 2).\n"
+      "Some ST games need it on. Off for APJ-OS: with it on, MiNT never idles." },
+};
+
+const char *se_note(const char *key)
+{
+    for (unsigned i = 0; key && i < sizeof notes / sizeof notes[0]; i++)
+        if (!strcasecmp(key, notes[i].key))
+            return notes[i].note;
+    return NULL;
+}

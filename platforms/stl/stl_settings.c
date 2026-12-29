@@ -27,7 +27,8 @@
 #define CAT_W   144
 #define LIST_Y  30
 #define ROW_H   10
-#define NVIS    13                      /* rows on screen               */
+#define NVIS    11                      /* rows on screen               */
+#define NOTE_Y  (LIST_Y + NVIS * ROW_H + 3)   /* the selected row's note  */
 #define NAME_X  16
 #define VAL_X   212
 #define VAL_W   264
@@ -349,6 +350,20 @@ void set_draw(void)
         const char *tail = r.why ? r.why : r.hint;
         if (tail)
             g_textn(TAIL_X + 4, y + 1, tail, (WX + WW - TAIL_X - 12) / 8, C_DIM);
+    }
+    /* what the selected setting is for, when it has a note */
+    if (sel >= 0 && sel < n && pop != POP_CAT) {
+        struct spm_row r;
+        spm_row(sel, &r);
+        const char *note = r.kind == SPM_KEY ? se_note(r.key) : NULL;
+        if (note) {
+            const char *nl = strchr(note, '\n');
+            int len = nl ? (int)(nl - note) : (int)strlen(note);
+            g_hline(WX + 4, NOTE_Y - 2, WW - 8, C_FACE);
+            g_textn(16, NOTE_Y + 1, note, len < 76 ? len : 76, C_DIM);
+            if (nl)
+                g_textn(16, NOTE_Y + 11, nl + 1, 76, C_DIM);
+        }
     }
     if (top > 0)
         g_text(WX + WW - 20, LIST_Y, "^", C_ACCENT);
