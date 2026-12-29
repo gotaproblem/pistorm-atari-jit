@@ -465,6 +465,9 @@ static addrbank *banktab[MEMORY_BANKS];
 static uae_u32 fast_len_saved;
 static uintptr mem_banks_saved;
 
+static void bank_flags_clear(void);
+static void bank_flags_restore(void);
+
 static void jit_flush(void)
 {
     if (flush_icache)
