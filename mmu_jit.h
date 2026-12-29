@@ -4,6 +4,7 @@
 
 extern int mmujit_enabled;
 extern int mmujit_on;
+extern int mmujit_flush_pending;   /* hard JIT flush at the next block boundary */
 
 uae_u32 mmujit_bget(uae_u32 a);
 uae_u32 mmujit_wget(uae_u32 a);

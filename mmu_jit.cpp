@@ -57,6 +57,7 @@ extern "C" uae_u32 jit_fast_len;
 int mmujit_enabled;          /* cfg/env: the layer may be used */
 int mmujit_on;               /* translation active now (TC.E set) */
 int mmujit_fast;             /* phase 2: compiled code uses the inline path */
+int mmujit_flush_pending;
 
 extern int pistorm_jit_e68_active(void);
 
@@ -531,6 +532,7 @@ void mmujit_update(void)
     if (!mmujit_enabled)
         want = 0;
     tables_flush();
+    int toggled = want != mmujit_on;
     if (want && !mmujit_on) {
         nslow = 0;
         layer_on();
@@ -545,6 +547,15 @@ void mmujit_update(void)
     /* the host pointer of the PC came from the old mapping */
     m68k_setpc(m68k_getpc());
     jit_flush();
+    /* On/off: the lazy flush revalidates unchanged blocks by checksum, so
+     * blocks compiled for the other state would come back - those still
+     * work (every guard is the slow path) but never use the inline path.
+     * A hard flush is not safe here (this can run inside a compiled
+     * block): park it for the run loop's next block boundary. */
+    if (toggled) {
+        mmujit_flush_pending = 1;
+        set_special(SPCFLAG_END_COMPILE);
+    }
 }
 
 /* the mode the tables are walked for is chosen per access (regs.s), so a

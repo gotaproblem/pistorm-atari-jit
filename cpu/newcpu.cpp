@@ -69,6 +69,7 @@ static unsigned pistorm_pc_ring_i;
 #include "custom.h"
 #include "newcpu.h"
 #include "mmu_jit.h"
+extern "C" void psctrl_jit_flush_now(void);
 #include "platforms/atari/psctrl/psctrl_tunables.h"
 #include "platforms/atari/psctrl/psctrl_settings.h"
 #include "cpummu.h"
@@ -9922,6 +9923,14 @@ static void m68k_run_jit(void)
 						 * function. One predictable load when idle. */
 						if (psctrl_pending_armed)
 							psctrl_apply_pending();
+						/* cfg `mmu jit`: translation went on or off - drop
+						 * every compiled block, here where no compiled frame
+						 * is on the stack (the lazy flush would revalidate
+						 * blocks compiled for the other state) */
+						if (mmujit_flush_pending) {
+							mmujit_flush_pending = 0;
+							psctrl_jit_flush_now();
+						}
 						if (do_specialties(0))
 						{
 							STOPTRY;
