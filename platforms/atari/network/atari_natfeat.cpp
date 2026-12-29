@@ -37,6 +37,7 @@
 #include <limits.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
@@ -95,11 +96,19 @@ extern "C" uint32_t pistorm_stram_top(void);   /* pistorm_natmem.cpp: 4MB, or 14
 #define TOS_ERANGE ((uae_u32)-64)
 #define TOS_EIO ((uae_u32)-90)
 #define TOS_ENOSYS ((uae_u32)-32)
+#define TOS_EFILNF ((uae_u32)-33)
+#define TOS_EPTHNF ((uae_u32)-34)
+#define TOS_EISDIR ((uae_u32)-24)
+#define TOS_ENSAME ((uae_u32)-48)
+#define TOS_EEXIST ((uae_u32)-85)
+#define TOS_ENOSPC ((uae_u32)-91)
+#define TOS_ENSMEM ((uae_u32)-39)
 
 #define MINT_FIONREAD ((uae_u16)(('F' << 8) | 1))
 #define MINT_FIONWRITE ((uae_u16)(('F' << 8) | 2))
 #define MINT_FIOEXCEPT ((uae_u16)(('F' << 8) | 5))
 #define MINT_FSTAT64 ((uae_u16)(('F' << 8) | 6))
+#define MINT_FTRUNCATE ((uae_u16)(('F' << 8) | 4))
 #define MINT_MX_KER_XFSNAME ((uae_u16)(('m' << 8) | 5))
 
 #define MINT_O_WRONLY 0x0001u
@@ -109,6 +118,7 @@ extern "C" uint32_t pistorm_stram_top(void);   /* pistorm_natmem.cpp: 4MB, or 14
 #define MINT_O_APPEND 0x0008u
 #define MINT_O_CREAT 0x0200u
 #define MINT_O_TRUNC 0x0400u
+#define MINT_O_EXCL 0x0800u
 
 #ifndef NAME_MAX
 #define NAME_MAX 255
@@ -570,6 +580,12 @@ static void nf_write_buffer(uaecptr addr, const uae_u8 *src, uae_u32 len)
 {
   for (uae_u32 i = 0; i < len; i++)
     nf_write_byte(addr + i, src[i]);
+}
+
+static void nf_read_buffer(uaecptr addr, uae_u8 *dst, uae_u32 len)
+{
+  for (uae_u32 i = 0; i < len; i++)
+    dst[i] = nf_read_byte(addr + i);
 }
 
 static void nf_write_string(uaecptr addr, uae_u32 max_len, const char *text)
@@ -1212,6 +1228,74 @@ static void hostfs_write_stat64(uaecptr statp, const struct stat *st)
   nf_write_long(statp + 96, 0);
   for (unsigned i = 0; i < 7; i++)
     nf_write_long(statp + 100 + i * 4, 0);
+}
+
+/* ---- writes (MiNT hostfs.xfs) -----------------------------------------
+ * The emulator runs as root, so everything it creates is handed to the
+ * owner of the directory it lands in - the Pi user who shares the folder
+ * over Samba can still change or delete it. A drive configured
+ * `hostfs X path ro` refuses every write with EROFS. */
+static uae_u32 hostfs_errno_to_tos(int e, uae_u32 dflt)
+{
+  switch (e) {
+    case EACCES: case EPERM: case ENFILE: return TOS_EACCDN;
+    case EBADF:   return TOS_EIHNDL;
+    case ENOTDIR: return TOS_EPTHNF;
+    case EROFS:   return TOS_EROFS;
+    case ENOENT:  return TOS_EFILNF;
+    case EIO:     return TOS_EIO;
+    case ENOMEM:  return TOS_ENSMEM;
+    case EEXIST:  return TOS_EEXIST;
+    case ENOTEMPTY: return TOS_EACCDN;
+    case EXDEV:   return TOS_ENSAME;
+    case EMFILE:  return TOS_ENHNDL;
+    case ENOSPC:  return TOS_ENOSPC;
+    case EISDIR:  return TOS_EISDIR;
+    case ENAMETOOLONG: return TOS_ERANGE;
+  }
+  return dflt;
+}
+
+static bool hostfs_mount_readonly(int idx)
+{
+  return idx >= 0 && g_hostfs_mounts[idx].drive && g_hostfs_mounts[idx].drive->readonly;
+}
+
+/* the host path a new or existing entry `name` in directory `base` is at:
+ * an existing entry of any letter case, else base/name as spelled */
+static bool hostfs_child_path(char *dst, size_t dst_len, const char *base,
+                              const char *name)
+{
+  if (!name[0] || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+    return false;
+  if (hostfs_resolve_child(dst, dst_len, base, name))
+    return true;
+  return snprintf(dst, dst_len, "%s/%s", base, name) < (int)dst_len;
+}
+
+static void hostfs_give_to_parent_owner(const char *path)
+{
+  char parent[HOSTFS_HOST_PATH_MAX];
+  struct stat pst;
+  if (!hostfs_parent_path(parent, sizeof(parent), path) || stat(parent, &pst) != 0)
+    return;
+  if (chown(path, pst.st_uid, pst.st_gid) != 0)
+    (void)0;   /* not fatal: the file stays root-owned */
+}
+
+static time_t hostfs_dos_to_time(uae_u32 datetime)
+{
+  struct tm tmv;
+  uae_u16 t = (uae_u16)(datetime >> 16), d = (uae_u16)datetime;
+  memset(&tmv, 0, sizeof tmv);
+  tmv.tm_sec = (t & 0x1f) * 2;
+  tmv.tm_min = (t >> 5) & 0x3f;
+  tmv.tm_hour = (t >> 11) & 0x1f;
+  tmv.tm_mday = d & 0x1f;
+  tmv.tm_mon = ((d >> 5) & 0x0f) - 1;
+  tmv.tm_year = ((d >> 9) & 0x7f) + 80;
+  tmv.tm_isdst = -1;
+  return mktime(&tmv);
 }
 
 static bool hostfs_debug_enabled(void)
@@ -5321,13 +5405,181 @@ static uae_u32 nf_call_hostfs(uae_u32 subid, uaecptr params)
     }
 
     case HOSTFS_XFS_CREATE:
-    case HOSTFS_XFS_CHATTR:
-    case HOSTFS_XFS_CHOWN:
-    case HOSTFS_XFS_CHMOD:
+    {
+      /* (dir cookie, name, mode, attrib, out cookie): make the empty file;
+       * DEV_OPEN then opens it (ARAnyM's order) */
+      uaecptr dir_cookie = nf_get_param(params, 0);
+      uaecptr name_ptr = nf_get_param(params, 1);
+      uae_u16 mode = (uae_u16)nf_get_param(params, 2);
+      uae_u16 attrib = (uae_u16)nf_get_param(params, 3);
+      uaecptr out_cookie = nf_get_param(params, 4);
+      char name[256], path[HOSTFS_HOST_PATH_MAX];
+      int idx = hostfs_mounted_index_from_cookie(dir_cookie);
+      const char *base = hostfs_path_from_cookie(dir_cookie);
+
+      nf_read_string(name_ptr, name, sizeof(name));
+      if (idx < 0 || !base || !out_cookie)
+        return TOS_EPTHNF;
+      if (hostfs_mount_readonly(idx))
+        return TOS_EROFS;
+      if (!hostfs_name_is_safe(name) ||
+          !hostfs_child_path(path, sizeof(path), base, name))
+        return TOS_EACCDN;
+      mode_t perm = mode & 0777;
+      if (!perm)
+        perm = 0644;
+      if (attrib & 0x01)              /* FA_RDONLY */
+        perm &= ~0222u;
+      int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, perm);
+      if (fd < 0) {
+        HOSTFS_LOG("[NF] HOSTFS.XFS_CREATE '%s' errno=%d\n", path, errno);
+        return hostfs_errno_to_tos(errno, TOS_EACCDN);
+      }
+      close(fd);
+      hostfs_give_to_parent_owner(path);
+      hostfs_node_t *node = hostfs_alloc_path_node(idx,
+                                                   (uae_u16)nf_read_word(dir_cookie + 4),
+                                                   path);
+      if (!node)
+        return TOS_ENSMEM;
+      hostfs_write_cookie(out_cookie, g_hostfs_mounts[idx].fs_ptr,
+                          node->dev, 0, node->cookie);
+      HOSTFS_LOG("[NF] HOSTFS.XFS_CREATE '%s' mode=%o -> 0\n", path, (unsigned)perm);
+      return TOS_E_OK;
+    }
+
     case HOSTFS_XFS_MKDIR:
+    {
+      uaecptr dir_cookie = nf_get_param(params, 0);
+      uaecptr name_ptr = nf_get_param(params, 1);
+      uae_u16 mode = (uae_u16)nf_get_param(params, 2);
+      char name[256], path[HOSTFS_HOST_PATH_MAX];
+      int idx = hostfs_mounted_index_from_cookie(dir_cookie);
+      const char *base = hostfs_path_from_cookie(dir_cookie);
+
+      nf_read_string(name_ptr, name, sizeof(name));
+      if (idx < 0 || !base)
+        return TOS_EPTHNF;
+      if (hostfs_mount_readonly(idx))
+        return TOS_EROFS;
+      if (!hostfs_name_is_safe(name) ||
+          !hostfs_child_path(path, sizeof(path), base, name))
+        return TOS_EACCDN;
+      mode_t perm = mode & 0777;
+      if (!perm)
+        perm = 0755;
+      if (mkdir(path, perm) != 0) {
+        HOSTFS_LOG("[NF] HOSTFS.XFS_MKDIR '%s' errno=%d\n", path, errno);
+        return hostfs_errno_to_tos(errno, TOS_EACCDN);
+      }
+      hostfs_give_to_parent_owner(path);
+      HOSTFS_LOG("[NF] HOSTFS.XFS_MKDIR '%s' -> 0\n", path);
+      return TOS_E_OK;
+    }
+
     case HOSTFS_XFS_RMDIR:
     case HOSTFS_XFS_REMOVE:
+    {
+      uaecptr dir_cookie = nf_get_param(params, 0);
+      uaecptr name_ptr = nf_get_param(params, 1);
+      char name[256], path[HOSTFS_HOST_PATH_MAX];
+      int idx = hostfs_mounted_index_from_cookie(dir_cookie);
+      const char *base = hostfs_path_from_cookie(dir_cookie);
+      bool dir = subid == HOSTFS_XFS_RMDIR;
+
+      nf_read_string(name_ptr, name, sizeof(name));
+      if (idx < 0 || !base)
+        return TOS_EPTHNF;
+      if (hostfs_mount_readonly(idx))
+        return TOS_EROFS;
+      if (!hostfs_name_is_safe(name) ||
+          !hostfs_resolve_child(path, sizeof(path), base, name))
+        return dir ? TOS_EPTHNF : TOS_EFILNF;
+      if ((dir ? rmdir(path) : unlink(path)) != 0) {
+        HOSTFS_LOG("[NF] HOSTFS.XFS_%s '%s' errno=%d\n", dir ? "RMDIR" : "REMOVE",
+                   path, errno);
+        return hostfs_errno_to_tos(errno, TOS_EACCDN);
+      }
+      HOSTFS_LOG("[NF] HOSTFS.XFS_%s '%s' -> 0\n", dir ? "RMDIR" : "REMOVE", path);
+      return TOS_E_OK;
+    }
+
     case HOSTFS_XFS_RENAME:
+    {
+      /* (old dir cookie, old name, new dir cookie, new name) */
+      uaecptr odir = nf_get_param(params, 0);
+      uaecptr oname_ptr = nf_get_param(params, 1);
+      uaecptr ndir = nf_get_param(params, 2);
+      uaecptr nname_ptr = nf_get_param(params, 3);
+      char oname[256], nname[256];
+      char opath[HOSTFS_HOST_PATH_MAX], npath[HOSTFS_HOST_PATH_MAX];
+      int oidx = hostfs_mounted_index_from_cookie(odir);
+      int nidx = hostfs_mounted_index_from_cookie(ndir);
+      const char *obase = hostfs_path_from_cookie(odir);
+      const char *nbase = hostfs_path_from_cookie(ndir);
+
+      nf_read_string(oname_ptr, oname, sizeof(oname));
+      nf_read_string(nname_ptr, nname, sizeof(nname));
+      if (oidx < 0 || nidx < 0 || !obase || !nbase)
+        return TOS_EPTHNF;
+      if (oidx != nidx)
+        return TOS_ENSAME;
+      if (hostfs_mount_readonly(oidx))
+        return TOS_EROFS;
+      if (!hostfs_name_is_safe(oname) || !hostfs_name_is_safe(nname) ||
+          !hostfs_resolve_child(opath, sizeof(opath), obase, oname) ||
+          !hostfs_child_path(npath, sizeof(npath), nbase, nname))
+        return TOS_EFILNF;
+      /* a change of letter case only: the new name as spelled */
+      if (strcmp(opath, npath) == 0 &&
+          snprintf(npath, sizeof(npath), "%s/%s", nbase, nname) >= (int)sizeof(npath))
+        return TOS_ERANGE;
+      if (rename(opath, npath) != 0) {
+        HOSTFS_LOG("[NF] HOSTFS.XFS_RENAME '%s' -> '%s' errno=%d\n", opath, npath, errno);
+        return hostfs_errno_to_tos(errno, TOS_EACCDN);
+      }
+      HOSTFS_LOG("[NF] HOSTFS.XFS_RENAME '%s' -> '%s' -> 0\n", opath, npath);
+      return TOS_E_OK;
+    }
+
+    case HOSTFS_XFS_CHATTR:
+    {
+      uaecptr cookie = nf_get_param(params, 0);
+      uae_u16 attr = (uae_u16)nf_get_param(params, 1);
+      int idx = hostfs_mounted_index_from_cookie(cookie);
+      const char *path = hostfs_path_from_cookie(cookie);
+      struct stat st;
+
+      if (idx < 0 || !path || lstat(path, &st) != 0)
+        return TOS_EFILNF;
+      if (hostfs_mount_readonly(idx))
+        return TOS_EROFS;
+      mode_t m = (attr & 0x01) ? (st.st_mode & ~0222u) : (st.st_mode | 0200u);
+      if (m != st.st_mode && chmod(path, m & 07777) != 0)
+        return hostfs_errno_to_tos(errno, TOS_EACCDN);
+      HOSTFS_LOG("[NF] HOSTFS.XFS_CHATTR '%s' attr=0x%02X -> 0\n", path, attr);
+      return TOS_E_OK;
+    }
+
+    case HOSTFS_XFS_CHMOD:
+    {
+      uaecptr cookie = nf_get_param(params, 0);
+      uae_u16 mode = (uae_u16)nf_get_param(params, 1);
+      int idx = hostfs_mounted_index_from_cookie(cookie);
+      const char *path = hostfs_path_from_cookie(cookie);
+
+      if (idx < 0 || !path)
+        return TOS_EFILNF;
+      if (hostfs_mount_readonly(idx))
+        return TOS_EROFS;
+      if (chmod(path, mode & 07777) != 0)
+        return hostfs_errno_to_tos(errno, TOS_EACCDN);
+      return TOS_E_OK;
+    }
+
+    case HOSTFS_XFS_CHOWN:
+      return TOS_E_OK;                /* the Pi's owners stay (see above) */
+
     case HOSTFS_XFS_WRITELABEL:
     case HOSTFS_XFS_SYMLINK:
     case HOSTFS_XFS_HARDLINK:
@@ -5387,22 +5639,36 @@ static uae_u32 nf_call_hostfs(uae_u32 subid, uaecptr params)
       }
       if (S_ISDIR(st.st_mode))
         return TOS_EACCDN;
-      if (!hostfs_open_flags_are_readonly(flags)) {
-        HOSTFS_LOG("[NF] HOSTFS.DEV_OPEN path='%s' flags=0x%04X -> EROFS\n",
+      bool ro = hostfs_open_flags_are_readonly(flags);
+      if (!ro && hostfs_mount_readonly(idx)) {
+        HOSTFS_LOG("[NF] HOSTFS.DEV_OPEN path='%s' flags=0x%04X -> EROFS (ro drive)\n",
                 path, flags);
         return TOS_EROFS;
+      }
+      int oflags = O_RDONLY;
+      if (!ro) {
+        uae_u16 acc = flags & MINT_O_ACCMODE;
+        oflags = acc == MINT_O_WRONLY ? O_WRONLY : acc == MINT_O_RDWR ? O_RDWR : O_RDONLY;
+        if ((flags & (MINT_O_APPEND | MINT_O_TRUNC)) && oflags == O_RDONLY)
+          oflags = O_WRONLY;
+        if (flags & MINT_O_APPEND)
+          oflags |= O_APPEND;
+        if (flags & MINT_O_TRUNC)
+          oflags |= O_TRUNC;
+        /* O_CREAT/O_EXCL: XFS_CREATE has already made the file */
       }
 
       hostfs_file_t *file = hostfs_alloc_file();
       if (!file)
         return TOS_ENHNDL;
 
-      file->fd = open(path, O_RDONLY);
+      file->fd = open(path, oflags);
       if (file->fd < 0) {
+        int e = errno;
         hostfs_close_file(file);
-        HOSTFS_LOG("[NF] HOSTFS.DEV_OPEN path='%s' errno=%d -> ENOENT\n",
-                path, errno);
-        return TOS_ENOENT;
+        HOSTFS_LOG("[NF] HOSTFS.DEV_OPEN path='%s' flags=0x%04X errno=%d\n",
+                path, flags, e);
+        return ro ? TOS_ENOENT : hostfs_errno_to_tos(e, TOS_EACCDN);
       }
 
       file->dev = nf_read_word(filep + 16);
@@ -5512,6 +5778,14 @@ static uae_u32 nf_call_hostfs(uae_u32 subid, uaecptr params)
           hostfs_write_stat64(buffer, &st);
           return TOS_E_OK;
         }
+        case MINT_FTRUNCATE:
+          if (!buffer)
+            return TOS_EINVAL;
+          if (hostfs_mount_readonly(file->mount_index))
+            return TOS_EROFS;
+          if (ftruncate(file->fd, (off_t)nf_read_long(buffer)) != 0)
+            return hostfs_errno_to_tos(errno, TOS_EACCDN);
+          return TOS_E_OK;
       }
 
       HOSTFS_LOG("[NF] HOSTFS.DEV_IOCTL path='%s' id=%u mode=0x%04X -> ENOSYS\n",
@@ -5529,8 +5803,17 @@ static uae_u32 nf_call_hostfs(uae_u32 subid, uaecptr params)
 
       if (!file || file->fd < 0 || !datetimep)
         return TOS_EIHNDL;
-      if (wflag)
-        return TOS_EROFS;
+      if (wflag) {
+        if (hostfs_mount_readonly(file->mount_index))
+          return TOS_EROFS;
+        struct timeval tv[2];
+        tv[0].tv_sec = tv[1].tv_sec = hostfs_dos_to_time(nf_read_long(datetimep));
+        tv[0].tv_usec = tv[1].tv_usec = 0;
+        if (futimes(file->fd, tv) != 0)
+          return hostfs_errno_to_tos(errno, TOS_EACCDN);
+        HOSTFS_LOG("[NF] HOSTFS.DEV_DATIME set '%s' -> 0\n", file->path);
+        return TOS_E_OK;
+      }
       if (fstat(file->fd, &st) != 0)
         return TOS_EIO;
       nf_write_long(datetimep,
@@ -5561,8 +5844,37 @@ static uae_u32 nf_call_hostfs(uae_u32 subid, uaecptr params)
     }
 
     case HOSTFS_DEV_WRITE:
-      HOSTFS_LOG("[NF] HOSTFS.DEV_WRITE -> EROFS\n");
-      return TOS_EROFS;
+    {
+      uaecptr filep = nf_get_param(params, 0);
+      uaecptr buffer = nf_get_param(params, 1);
+      uae_u32 count = nf_get_param(params, 2);
+      hostfs_file_t *file = filep ? hostfs_file_from_id(hostfs_file_id(filep)) : NULL;
+      uae_u8 chunk[8192];
+      uae_u32 total = 0;
+
+      if (!file || file->fd < 0 || !buffer)
+        return TOS_EIHNDL;
+      while (total < count) {
+        uae_u32 want = count - total;
+        if (want > sizeof(chunk))
+          want = sizeof(chunk);
+        nf_read_buffer(buffer + total, chunk, want);
+        ssize_t put = write(file->fd, chunk, want);
+        if (put < 0) {
+          if (errno == EINTR)
+            continue;
+          HOSTFS_LOG("[NF] HOSTFS.DEV_WRITE '%s' count=%u errno=%d\n",
+                     file->path, count, errno);
+          return total ? total : hostfs_errno_to_tos(errno, TOS_EIO);
+        }
+        if (put == 0)
+          break;
+        total += (uae_u32)put;
+      }
+      HOSTFS_LOG("[NF] HOSTFS.DEV_WRITE path='%s' id=%u count=%u -> %u\n",
+                 file->path, file->id, count, total);
+      return total;
+    }
 
     case HOSTFS_DEV_SELECT:
     case HOSTFS_DEV_UNSELECT:

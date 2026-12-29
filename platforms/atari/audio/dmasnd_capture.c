@@ -180,6 +180,14 @@ static atomic_uint   g_act_e;        /* active frame end     */
 static atomic_uint   g_act_bps;      /* active bytes/second  */
 static atomic_ullong g_ft0;          /* active frame start time, ns */
 static atomic_int    g_parked;       /* non-repeat frame completed  */
+/* Repeat mode with an EMPTY frame (end <= start). A real STE keeps the
+ * play bit set: the frame ends at once and the counter reloads the staged
+ * registers again and again, so a later start/end write takes effect at
+ * the next (immediate) boundary. Basilisk II's Atari DMA driver relies on
+ * it: its Init enables loop play before the buffer size is known (start ==
+ * end), and Configure re-enables only "if it was enabled" - read back as
+ * stopped here, it left the sound off for good (silent Mac). */
+static atomic_int    g_empty;
 
 static uint64_t now_ns(void)
 {
@@ -487,10 +495,13 @@ void dmasnd_snoop8(uint32_t addr, uint8_t val)
         atomic_store(&g_repeat, (val & 0x02) ? 1 : 0);
         if (val & 0x01) {
             atomic_store(&g_enabled, 1);
-            if (!was_enabled)
+            if (!was_enabled) {
+                atomic_store(&g_empty, 0);
                 dmasnd_commit(off == 0x00 ? "ctrl0-enable" : "ctrl1-enable", 1);
+            }
         } else if (was_enabled) {
             atomic_store(&g_enabled, 0);
+            atomic_store(&g_empty, 0);
             dmasnd_live_run = 0;          /* stopped: nothing more plays */
             /* stopped: the open frame played only until now */
             if (pend_finish(atomic_load(&g_parked), now_ns()))
@@ -581,7 +592,8 @@ static uint32_t frame_bps(void)
 
 static int playing_now(void)
 {
-    return atomic_load(&g_enabled) && !atomic_load(&g_parked);
+    return atomic_load(&g_enabled) &&
+           (!atomic_load(&g_parked) || atomic_load(&g_empty));
 }
 
 /* readback counters: does the guest form its idea of time by READING the
@@ -793,6 +805,8 @@ static void frames_advance(void)
 
     if (e <= s || !bps) {
         atomic_store(&g_parked, 1);
+        if (atomic_load(&g_repeat))
+            atomic_store(&g_empty, 1);
         return;
     }
     dur = (uint64_t)(e - s) * 1000000000ull / bps;
@@ -829,6 +843,7 @@ static void frames_advance(void)
         }
         if (e <= s || !bps) {
             atomic_store(&g_parked, 1);
+            atomic_store(&g_empty, 1);       /* repeat (checked above) */
             break;
         }
         dur = (uint64_t)(e - s) * 1000000000ull / bps;
@@ -903,6 +918,16 @@ void dmasnd_pump(void)
 {
     static unsigned stride;
 
+    if (atomic_load(&g_enabled) && atomic_load(&g_empty) &&
+        !(++stride & 7u)) {
+        /* empty repeat frame: the next boundary is now - latch the staged
+         * registers as soon as they describe a frame */
+        if (end_addr() > start_addr() && frame_bps()) {
+            atomic_store(&g_empty, 0);
+            dmasnd_commit("empty-frame relatch", 1);
+        }
+        return;
+    }
     if (atomic_load(&g_enabled) && !atomic_load(&g_parked) &&
         !(++stride & 7u))
         frames_advance();

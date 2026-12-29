@@ -49,9 +49,13 @@ Exposes directories on the Pi as GEMDOS drive letters (e.g.
 `hostfs S /home/pistorm/atari-share` in the config → `S:` on the Atari, also
 reachable as `/s/` or `u:\s\` under MiNT). Implements the full XFS/DEV protocol:
 lookup, getxattr/stat64, open/read/lseek/ioctl/datime, opendir/readdir,
-pathconf, dfree, readlink, dupcookie/release, dskchng — file *writes* are
-currently refused (`EROFS`), so the share is effectively read-only from the
-Atari side.
+pathconf, dfree, readlink, dupcookie/release, dskchng, and writes: create,
+open for writing (O_TRUNC / O_APPEND), write, ftruncate, datime set, chattr,
+chmod, mkdir, rmdir, remove, rename (also a change of letter case). Files and
+folders the emulator (root) creates are given to the owner of the folder they
+land in, so the Pi user sharing it over Samba can still change them. A drive
+configured `hostfs X path ro` refuses every write with `EROFS`. Symlinks,
+hard links, mknod and the volume label are not supported.
 
 Notes:
 - Requires FreeMiNT with NatFeats enabled and `hostfs.xfs` installed. Plain
@@ -65,7 +69,8 @@ Notes:
   more entries than that - games-share has 9511 - filled it, and every new
   path then failed with TOS ERROR #32 until a restart). Nodes are still never
   freed; each costs its path's length plus ~100 bytes, and they are found by
-  hash, not by a walk. Host test: `sh platforms/atari/network/run-hostfs-test.sh`.
+  hash, not by a walk. Host tests (node table, writes):
+  `sh platforms/atari/network/run-hostfs-test.sh`.
 - `PISTORM_HOSTFS_DEBUG=1` traces every HOSTFS call on the console.
 
 ### HOSTDOS

@@ -33,8 +33,11 @@ profiles use each.
 
 - **Normal** (no `pad_map` line) is the table above. It is not edited; a
   profile's `pad_key` lines (below) apply only under Normal.
-- **jaguar** and **spacecadet** are written in the first time the page
-  opens, and are then ordinary mappings to change, rename or delete.
+- **jaguar**, **spacecadet** and **basilisk** are written in the first
+  time the page opens, and are then ordinary mappings to change, rename or
+  delete. `pad_maps_seeded` in `[psctrl]` lists the ones already written,
+  so a built-in added in a later version still arrives on an existing
+  install (once).
 - On the page: **Return** edits, **N** makes a new mapping (a copy of the
   selected one), **R** renames (profiles using it follow), **Delete**
   (twice) deletes (profiles using it go back to Normal).
@@ -65,6 +68,20 @@ The built-in **jaguar** mapping:
 | D-pad, left stick | directions |
 
 **spacecadet** is the 3D Pinball layout below.
+
+**basilisk** is for Basilisk II (Mac): its Atari port ignores the joystick
+and Mac games play from the keyboard, so the pad presses keys. Basilisk
+turns the ST's Alternate into the Mac's Command key (the Mac's Option has
+no ST key). The left stick stays the joystick, which Basilisk ignores -
+steer with the D-pad.
+
+| Xbox | ST key (Mac) |
+|---|---|
+| D-pad | cursor keys |
+| A / B | Space / Return |
+| X / Y | Control / Alternate (Command) |
+| LB / RB | left / right Shift |
+| Menu / View | Esc / Tab |
 
 In `psctrl.cfg`:
 

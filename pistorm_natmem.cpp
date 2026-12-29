@@ -6277,6 +6277,14 @@ extern "C" void pistorm_grd_wdispatch_l(uae_u32 adr, uae_u32 v) { if (mmujit_on)
 extern "C" void pistorm_grd_wdispatch_w(uae_u32 adr, uae_u32 v) { if (mmujit_on) { mmujit_src = 1; mmujit_wput(adr, v); return; } mem_banks[bankindex(adr)]->wput(adr, v); }
 extern "C" void pistorm_grd_wdispatch_b(uae_u32 adr, uae_u32 v) { if (mmujit_on) { mmujit_src = 1; mmujit_bput(adr, v); return; } mem_banks[bankindex(adr)]->bput(adr, v); }
 extern "C" uae_u8 *pistorm_grd_dispatch_x(uae_u32 adr) { if (mmujit_on) { mmujit_src = 1; return mmujit_xlate(adr); } return mem_banks[bankindex(adr)]->xlateaddr(adr); }
+/* MOVE16's slow copy (jnf_MOVE16): one 16-byte line, four longs through
+ * the same dispatchers as any guarded access - handlers, bus errors and
+ * cfg `mmu jit` translation included */
+extern "C" void pistorm_move16_dispatch(uae_u32 src, uae_u32 dst)
+{
+    for (int i = 0; i < 16; i += 4)
+        pistorm_grd_wdispatch_l(dst + i, pistorm_grd_dispatch_l(src + i));
+}
 
 #define PISTORM_GRD_WTRAMP(name, target)        \
     ".global " name "\n"                        \
@@ -6383,6 +6391,7 @@ PISTORM_GRD_RTRAMP2("pistorm_grd_slow2_x", "pistorm_grd_dispatch_x")
 PISTORM_GRD_WTRAMP2("pistorm_grd_wslow2_l", "pistorm_grd_wdispatch_l")
 PISTORM_GRD_WTRAMP2("pistorm_grd_wslow2_w", "pistorm_grd_wdispatch_w")
 PISTORM_GRD_WTRAMP2("pistorm_grd_wslow2_b", "pistorm_grd_wdispatch_b")
+PISTORM_GRD_WTRAMP2("pistorm_grd_move16_slow", "pistorm_move16_dispatch")
 ".global pistorm_grd_slow_x\n"
 "pistorm_grd_slow_x:\n"
 "  sub  sp, sp, #160\n"
