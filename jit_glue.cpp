@@ -27,6 +27,7 @@
 #include "platforms/atari/psctrl/psctrl_tunables.h"
 #include "memory.h"
 #include "newcpu.h"
+#include "mmu_jit.h"
 #include "uae.h" /* quit_program, UAE_RESET */
 #include "jit/compemu.h"
 #include "platforms/atari/kbd_usb.h"
@@ -154,10 +155,12 @@ extern "C" void jit_cpu_set_compatible(int on)
  * off. PISTORM_MMU=1/0 env override for quick A/B tests without
  * editing the cfg. */
 static bool cfg_mmu_enable;
+static bool cfg_mmu_jit;          /* cfg 'mmu jit' (mmu_jit.cpp) */
 
 extern "C" void jit_cpu_set_mmu(int on)
 {
-    cfg_mmu_enable = on != 0;
+    cfg_mmu_enable = on == 1;
+    cfg_mmu_jit = on == 2;
 }
 
 /* cfg 'cpu_speed' (8000 or 16000 kHz, 0 = unthrottled), set from emulator.c before
@@ -223,6 +226,23 @@ extern "C" void jit_cpu_init(int cpu_level, int enable_fpu, int enable_ttram, in
             write_log("[JITGLUE] mmu requested but IGNORED: cpu %d has no "
                       "MMU (needs 68030/68040/68060)\n", m);
         }
+    }
+
+    /* cfg 'mmu jit' / env PISTORM_MMU_JIT=1/0: the 68040/060 translation
+     * layer in mmu_jit.cpp, with the JIT left on. Not with the full MMU. */
+    {
+        bool want = cfg_mmu_jit;
+        const char *e = getenv("PISTORM_MMU_JIT");
+        if (e && *e)
+            want = atoi(e) != 0;
+        if (want && mmu_model) {
+            write_log("[JITGLUE] mmu jit IGNORED: the full MMU is on\n");
+            want = false;
+        } else if (want && m != 68040 && m != 68060) {
+            write_log("[JITGLUE] mmu jit IGNORED: needs a 68040 or 68060 (cpu %d)\n", m);
+            want = false;
+        }
+        mmujit_init(want);
     }
 
     const char *mode = mmu_model ? "interpreter + 68040 MMU"

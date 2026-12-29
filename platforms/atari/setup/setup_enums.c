@@ -85,6 +85,13 @@ static const char *stram_l[] = { "not set - flat 4 MB, Pi-backed (APJ-OS)",
 /* falcon_stram: a Falcon's ST-RAM. Unset = the board's 4MB; 14M = a
  * 14MB Falcon, the 10MB above the board's 4MB backed by Pi memory
  * (Falcon TOS 4.0x sizes it; the real Shifter sees only the first 4MB). */
+/* mmu: off, UAE's full MMU (interpreter only), or the 68040/060
+ * translation layer with the JIT on (mmu_jit.cpp) */
+static const char *mmu[]     = { "disabled", "enabled", "jit" };
+static const char *mmu_l[]   = { "disabled",
+                                 "enabled - full MMU, JIT forced off",
+                                 "jit - 68040/060 MMU with the JIT on" };
+
 static const char *fstram[]  = { "", "14M" };
 static const char *fstram_l[]= { "not set - 4MB (the board's)",
                                  "14M - 14MB Falcon, Pi-backed above 4MB" };
@@ -125,6 +132,20 @@ static const struct alias aliases[] = {
     { "monitor", "sm124",       "mono"     },
     { "monitor", "high",        "mono"     },
     { "shifter", "",            "st"       },
+    { "mmu",     "",            "enabled"  },
+    { "mmu",     "on",          "enabled"  },
+    { "mmu",     "1",           "enabled"  },
+    { "mmu",     "yes",         "enabled"  },
+    { "mmu",     "true",        "enabled"  },
+    { "mmu",     "enable",      "enabled"  },
+    { "mmu",     "68030",       "enabled"  },
+    { "mmu",     "68040",       "enabled"  },
+    { "mmu",     "68060",       "enabled"  },
+    { "mmu",     "off",         "disabled" },
+    { "mmu",     "0",           "disabled" },
+    { "mmu",     "no",          "disabled" },
+    { "mmu",     "false",       "disabled" },
+    { "mmu",     "disable",     "disabled" },
     { "machine", "mst",         "megast"   },
 };
 
@@ -145,6 +166,7 @@ static const struct table tables[] = {
     TL("cpu_speed", cpuspeed, cpuspeed_l),
     TL("stram_size", stram, stram_l),
     TL("falcon_stram", fstram, fstram_l),
+    TL("mmu", mmu, mmu_l),
 };
 #undef T
 #undef TL
@@ -310,7 +332,7 @@ static const struct { const char *key; int tab; int kind; const char *tick; } ca
     { "engine",         SE_TAB_MACHINE, SE_K_LIST,   "metal"   },
     { "cpu",            SE_TAB_MACHINE, SE_K_LIST,   "68040"   },
     { "fpu",            SE_TAB_MACHINE, SE_K_SWITCH, "enabled" },
-    { "mmu",            SE_TAB_MACHINE, SE_K_SWITCH, "enabled" },
+    { "mmu",            SE_TAB_MACHINE, SE_K_LIST,   "enabled" },
     { "machine",        SE_TAB_MACHINE, SE_K_LIST,   "ste"     },
     { "stram_size",     SE_TAB_MACHINE, SE_K_LIST,   "1M"      },
     { "falcon_stram",   SE_TAB_MACHINE, SE_K_LIST,   "14M"     },
