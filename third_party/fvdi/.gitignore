@@ -1,0 +1,6 @@
+*.o
+*.a
+fvdi/drivers/*/*.sys
+!fvdi/drivers/*/fvdi.sys
+fvdi/utility/conv2gas/conv2gas
+*.gnu.s
