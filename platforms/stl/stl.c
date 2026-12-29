@@ -1210,7 +1210,9 @@ static int ctx_do(int r, int *exit_code)
 static int on_key(struct si_event k, int *exit_code)
 {
     cancel_autolaunch();
-    if (k.key == SI_SNAP) {
+    /* Help is the screen dump everywhere but the settings window, where
+     * it opens the settings' help page */
+    if (k.key == SI_SNAP && !(set_is_open() && !dlg)) {
         screenshot();
         return 0;
     }
