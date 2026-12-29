@@ -1,3 +1,4 @@
+extern int mmujit_on;
 /*
   * UAE - The Un*x Amiga Emulator
   *
@@ -33,6 +34,11 @@ STATIC_INLINE int comp_fp_get (uae_u32 opcode, uae_u16 extra, int treg)
 	int size = (extra >> 10) & 7;
 
 	if (size == 3 || size == 7) /* 3 = packed decimal, 7 is not defined */
+		return -1;
+	/* cfg `mmu jit`: the extended and double forms use direct natmem
+	 * (raw_fp_*), which is not translated - fail before any code is
+	 * emitted, so (An)+ / -(An) are not adjusted twice */
+	if (mmujit_on && (size == 2 || size == 5) && mode >= 2)
 		return -1;
 	switch (mode) {
 		case 0: /* Dn */
@@ -212,6 +218,11 @@ STATIC_INLINE int comp_fp_put (uae_u32 opcode, uae_u16 extra)
 	int size = (extra >> 10) & 7;
 
 	if (size == 3 || size == 7) /* 3 = packed decimal, 7 is not defined */
+		return -1;
+	/* cfg `mmu jit`: the extended and double forms use direct natmem
+	 * (raw_fp_*), which is not translated - fail before any code is
+	 * emitted, so (An)+ / -(An) are not adjusted twice */
+	if (mmujit_on && (size == 2 || size == 5) && mode >= 2)
 		return -1;
 	switch (mode) {
 		case 0: /* Dn */
@@ -589,6 +600,10 @@ void comp_fpp_opp (uae_u32 opcode, uae_u16 extra)
 					  FAIL (1); 
             return;
 				}
+				if (mmujit_on) {   /* FMOVEM uses direct natmem */
+					FAIL (1);
+					return;
+				}
 				ad = comp_fp_adr (opcode);
 				if (ad < 0) {
 					m68k_setpc (m68k_getpc () - 4);
@@ -641,6 +656,10 @@ void comp_fpp_opp (uae_u32 opcode, uae_u16 extra)
 					default:
 					  FAIL (1); 
             return;
+				}
+				if (mmujit_on) {   /* FMOVEM uses direct natmem */
+					FAIL (1);
+					return;
 				}
 				ad = comp_fp_adr (opcode);
 				if (ad < 0) {

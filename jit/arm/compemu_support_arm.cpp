@@ -2732,6 +2732,13 @@ static int pistorm_jit_guard_mode(void)
     return v;
 }
 
+/* cfg `mmu jit` (mmu_jit.cpp): the translated inline path lives in the
+ * E68 accessors, so it can be used only when they are the ones emitted */
+int pistorm_jit_e68_active(void)
+{
+    return jit_n_addr_unsafe && pistorm_jit_guard_mode() == 4;
+}
+
 void readbyte(int address, int dest)
 {
     if ((special_mem & S_READ) || distrust_byte())

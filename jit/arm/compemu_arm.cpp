@@ -1,3 +1,4 @@
+extern int mmujit_on;   /* cfg `mmu jit`: MOVE16 uses direct natmem */
 #include "sysconfig.h"
 #if defined(JIT)
 #include "sysdeps.h"
@@ -28130,7 +28131,7 @@ uae_u32 REGPARAM2 op_f600_0_comp_ff(uae_u32 opcode) {
 	uae_s32 srcreg = (opcode & 7);
 	uae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;
 	m68k_pc_offset += 2;
-	if (special_mem) {
+	if (special_mem || mmujit_on) {
 		FAIL(1);
 		return 0;
 	}
@@ -28149,7 +28150,7 @@ uae_u32 REGPARAM2 op_f608_0_comp_ff(uae_u32 opcode) {
 	uae_u32 dstreg = opcode & 7;
 	uae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;
 	m68k_pc_offset += 2;
-	if (special_mem) {
+	if (special_mem || mmujit_on) {
 		FAIL(1);
 		return 0;
 	}
@@ -28168,7 +28169,7 @@ uae_u32 REGPARAM2 op_f610_0_comp_ff(uae_u32 opcode) {
 	uae_s32 srcreg = (opcode & 7);
 	uae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;
 	m68k_pc_offset += 2;
-	if (special_mem) {
+	if (special_mem || mmujit_on) {
 		FAIL(1);
 		return 0;
 	}
@@ -28186,7 +28187,7 @@ uae_u32 REGPARAM2 op_f618_0_comp_ff(uae_u32 opcode) {
 	uae_u32 dstreg = opcode & 7;
 	uae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;
 	m68k_pc_offset += 2;
-	if (special_mem) {
+	if (special_mem || mmujit_on) {
 		FAIL(1);
 		return 0;
 	}
@@ -28205,7 +28206,7 @@ uae_u32 REGPARAM2 op_f620_0_comp_ff(uae_u32 opcode) {
 	uae_s32 dstreg = 0;
 	uae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;
 	m68k_pc_offset += 2;
-	if (special_mem) {
+	if (special_mem || mmujit_on) {
 		FAIL(1);
 		return 0;
 	}
@@ -54433,7 +54434,7 @@ uae_u32 REGPARAM2 op_f600_0_comp_nf(uae_u32 opcode) {
 	uae_s32 srcreg = (opcode & 7);
 	uae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;
 	m68k_pc_offset += 2;
-	if (special_mem) {
+	if (special_mem || mmujit_on) {
 		FAIL(1);
 		return 0;
 	}
@@ -54452,7 +54453,7 @@ uae_u32 REGPARAM2 op_f608_0_comp_nf(uae_u32 opcode) {
 	uae_u32 dstreg = opcode & 7;
 	uae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;
 	m68k_pc_offset += 2;
-	if (special_mem) {
+	if (special_mem || mmujit_on) {
 		FAIL(1);
 		return 0;
 	}
@@ -54471,7 +54472,7 @@ uae_u32 REGPARAM2 op_f610_0_comp_nf(uae_u32 opcode) {
 	uae_s32 srcreg = (opcode & 7);
 	uae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;
 	m68k_pc_offset += 2;
-	if (special_mem) {
+	if (special_mem || mmujit_on) {
 		FAIL(1);
 		return 0;
 	}
@@ -54489,7 +54490,7 @@ uae_u32 REGPARAM2 op_f618_0_comp_nf(uae_u32 opcode) {
 	uae_u32 dstreg = opcode & 7;
 	uae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;
 	m68k_pc_offset += 2;
-	if (special_mem) {
+	if (special_mem || mmujit_on) {
 		FAIL(1);
 		return 0;
 	}
@@ -54508,7 +54509,7 @@ uae_u32 REGPARAM2 op_f620_0_comp_nf(uae_u32 opcode) {
 	uae_s32 dstreg = 0;
 	uae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;
 	m68k_pc_offset += 2;
-	if (special_mem) {
+	if (special_mem || mmujit_on) {
 		FAIL(1);
 		return 0;
 	}

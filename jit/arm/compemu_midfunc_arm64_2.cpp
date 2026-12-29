@@ -9087,6 +9087,51 @@ extern "C" void pistorm_grd_wslow2_l(void);
 extern "C" void pistorm_grd_wslow2_w(void);
 extern "C" void pistorm_grd_wslow2_b(void);
 
+/*************************************************************************
+ * PiStorm: cfg `mmu jit` phase 2 - translated inline access.
+ *
+ * Compiled while the guest has translation on (mmu_jit.cpp). The page's
+ * host delta (host address of the physical page minus the logical page)
+ * comes from regs.mmujit_rtab / mmujit_wtab; bit 0 set means the page is
+ * not cached, not plain RAM, or differs between supervisor and user, and
+ * the access takes the ordinary slow path (the dispatchers translate).
+ * A word or long that crosses a 4 KB page also takes the slow path.
+ *   [add w2, adr, #size-1 ; eor w2, w2, adr ; tbnz w2, #12, SLOW]
+ *   lsr w2, adr, #12 ; ldr x3, [x28, #tab] ; ldr x2, [x3, x2, lsl #3]
+ *   tbnz w2, #0, SLOW ; access [adr + x2]
+ * Blocks compiled this way stay correct after translation goes off or the
+ * mapping changes: the tables are reset to 1 and every access goes slow.
+ *************************************************************************/
+extern int mmujit_on, mmujit_fast;
+static inline int e68_mmu(void) { return mmujit_on && mmujit_fast; }
+
+struct mgrd { uae_u32 *b1, *b2; };
+
+static void mmu_head(struct mgrd *m, int adr, int size, int wr)
+{
+	m->b1 = NULL;
+	if (size > 1) {
+		ADD_wwi(REG_WORK1, adr, size - 1);
+		EOR_www(REG_WORK1, REG_WORK1, adr);
+		m->b1 = (uae_u32 *)get_target();
+		TBNZ_wii(REG_WORK1, 12, 0);
+	}
+	LSR_wwi(REG_WORK1, adr, 12);
+	uintptr idx = wr ? (uintptr)(&regs.mmujit_wtab) - (uintptr)(&regs)
+	                 : (uintptr)(&regs.mmujit_rtab) - (uintptr)(&regs);
+	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
+	LDR_xXxLSLi(REG_WORK1, REG_WORK2, REG_WORK1, 1);   // shift by 3
+	m->b2 = (uae_u32 *)get_target();
+	TBNZ_wii(REG_WORK1, 0, 0);
+}
+
+static void mmu_slow_label(struct mgrd *m)
+{
+	if (m->b1)
+		write_jmp_target(m->b1, (uintptr)get_target());
+	write_jmp_target(m->b2, (uintptr)get_target());
+}
+
 static void e68_read(int d, int adr, int size)
 {
 	clobber_flags();
@@ -9098,6 +9143,24 @@ static void e68_read(int d, int adr, int size)
 	int dr = writereg(d);                  // anywhere; may be a's nreg when d == adr
 
 	struct pgrd g;
+	struct mgrd m;
+	int mmu = e68_mmu();
+	if (mmu) {
+		mmu_head(&m, REG_WORK3, size, 0);   // x2 = host delta
+		switch (size) {
+		case 1:
+			LDRB_wXx(dr, REG_WORK3, REG_WORK1);
+			break;
+		case 2:
+			LDRH_wXx(REG_WORK1, REG_WORK3, REG_WORK1);
+			REV16_ww(dr, REG_WORK1);
+			break;
+		default:
+			LDR_wXx(REG_WORK1, REG_WORK3, REG_WORK1);
+			REV_ww(dr, REG_WORK1);
+			break;
+		}
+	} else {
 	grd_begin(&g, REG_WORK3, 0);
 
 	switch (size) {
@@ -9113,10 +9176,14 @@ static void e68_read(int d, int adr, int size)
 		REV_ww(dr, REG_WORK1);
 		break;
 	}
+	}
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
 
-	grd_slow_label(&g);
+	if (mmu)
+		mmu_slow_label(&m);
+	else
+		grd_slow_label(&g);
 	ns_writeback_dirty_except(d);          // d's old value stays in memory
 	// adr is already in x4 (WORK3). Not x2: compemu_raw_call loads the call
 	// target into x2 (REG_WORK1).
@@ -9147,6 +9214,24 @@ static void e68_write(int adr, int source, int size)
 	int sr = readreg(source);              // same nreg as a when source == adr
 
 	struct pgrd g;
+	struct mgrd m;
+	int mmu = e68_mmu();
+	if (mmu) {
+		mmu_head(&m, a, size, 1);           // x2 = host delta
+		switch (size) {
+		case 1:
+			STRB_wXx(sr, a, REG_WORK1);
+			break;
+		case 2:
+			REV16_ww(REG_WORK2, sr);
+			STRH_wXx(REG_WORK2, a, REG_WORK1);
+			break;
+		default:
+			REV_ww(REG_WORK2, sr);
+			STR_wXx(REG_WORK2, a, REG_WORK1);
+			break;
+		}
+	} else {
 	grd_begin(&g, a, 1);
 
 	switch (size) {
@@ -9162,10 +9247,14 @@ static void e68_write(int adr, int source, int size)
 		STR_wXx(REG_WORK1, a, R_MEMSTART);
 		break;
 	}
+	}
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
 
-	grd_slow_label(&g);
+	if (mmu)
+		mmu_slow_label(&m);
+	else
+		grd_slow_label(&g);
 	ns_writeback_dirty();
 	MOV_ww(REG_WORK2, a);                  // x3 = adr  (not x2: call target)
 	MOV_ww(REG_WORK3, sr);                 // x4 = value
@@ -9198,13 +9287,24 @@ MIDFUNC(2,jnf_MEM_GETADR_E68,(W4 d, RR4 adr))
 	int dr = writereg(d);
 
 	struct pgrd g;
+	struct mgrd m;
+	int mmu = e68_mmu();
+	if (mmu) {
+		/* the pointer serves accesses of any size within the page */
+		mmu_head(&m, REG_WORK3, 1, 1);
+		ADD_xxwEX(dr, REG_WORK1, REG_WORK3, EX_UXTW);
+	} else {
 	grd_begin(&g, REG_WORK3, 1);
 
 	ADD_xxwEX(dr, R_MEMSTART, REG_WORK3, EX_UXTW);   // 64-bit host pointer
+	}
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
 
-	grd_slow_label(&g);
+	if (mmu)
+		mmu_slow_label(&m);
+	else
+		grd_slow_label(&g);
 	ns_writeback_dirty_except(d);
 	compemu_raw_call((uintptr)&pistorm_grd_slow2_x);  // x4 = xlateaddr(x4)
 	MOV_xx(dr, REG_WORK3);

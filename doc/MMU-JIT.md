@@ -32,6 +32,37 @@ mmu jit
 * The console shows `[MMUJIT] translation ON: TC=... URP=... SRP=...` when
   the guest turns it on.
 
+## Phase 2: translated inline path
+
+While translation is on, the JIT compiles its normal (E68) memory
+accesses as an inline lookup instead of a call:
+
+```
+[add w2, adr, #size-1 ; eor w2, w2, adr ; tbnz w2, #12, SLOW]   word/long
+lsr w2, adr, #12 ; ldr x3, [x28, #rtab] ; ldr x2, [x3, x2, lsl #3]
+tbnz w2, #0, SLOW ; ldr w, [x2, adr, uxtw]
+```
+
+The tables (`regs.mmujit_rtab` / `mmujit_wtab`, 8 MB each, allocated on
+first use) hold, per logical 4 KB page, the host address of its physical
+page minus the logical page, or 1 for "slow". An entry is filled when the
+slow path walks a page that translates the same way for supervisor and
+user (URP = SRP, no supervisor-only bit, the same TT register in both
+modes) and whose physical bank the JIT may access inline. The write table
+has an entry only once the page's M bit is set and it is not
+write-protected. Slow accesses go through the handlers as in phase 1.
+
+Compiled code stays correct when translation goes off or the mapping
+changes: the tables go back to 1 and every access takes the slow path.
+
+The console says `translation ON (inline)` when this path is in use, or
+`(handlers)` when the JIT's accessors are not the E68 set
+(`PISTORM_JIT_GUARD` other than 4), which falls back to phase 1.
+`PISTORM_MMU_JIT_FAST=0` forces phase 1 for an A/B test.
+
+FPU extended/double memory forms, FMOVEM and MOVE16 are still left to the
+interpreter while translation is on (they address natmem directly).
+
 ## Not yet
 
 * Access-fault exceptions. A missing or protected page is logged
@@ -39,8 +70,9 @@ mmu jit
   the read returns 0 and the write is dropped. Guests that page on demand
   or catch faults (MiNT memory protection, Basilisk II's checks) need
   this.
-* Phase 2: a translated inline fast path, so compiled accesses to mapped
-  RAM no longer call a function.
+* Inline FPU extended/double, FMOVEM and MOVE16 under translation.
+* Guests with separate supervisor and user roots (URP != SRP) get no
+  inline entries.
 * A compiled block is assumed to sit in physically contiguous memory.
 * The 68030 MMU (PMOVE, its own table format) - Basilisk II on a 68030.
 * PTEST/PLPA do not use the layer.

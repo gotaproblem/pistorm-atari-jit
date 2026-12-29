@@ -56,6 +56,9 @@ extern "C" uae_u32 jit_fast_len;
 
 int mmujit_enabled;          /* cfg/env: the layer may be used */
 int mmujit_on;               /* translation active now (TC.E set) */
+int mmujit_fast;             /* phase 2: compiled code uses the inline path */
+
+extern int pistorm_jit_e68_active(void);
 
 /* ------------------------------------------------------------------ */
 /* the flat translation tables                                          */
@@ -72,7 +75,16 @@ static unsigned nfilled;
 #define FILL_MAX   65536u
 static int fill_overflow;
 
+/* Phase 2: one host delta per logical 4 KB page for the JIT's inline
+ * path (regs.mmujit_rtab / mmujit_wtab): host address of the physical
+ * page minus the logical page. 1 = slow path. Filled only for pages that
+ * translate the same way for supervisor and user and whose physical bank
+ * the JIT may access inline (jit_grd_tab bit clear). */
+static uintptr *ftab_r, *ftab_w;
+static int fast_ok;                  /* the inline path is in use */
+
 static int dbg;                      /* PISTORM_MMU_JIT_DEBUG=1 */
+static int nofast;                   /* PISTORM_MMU_JIT_FAST=0 */
 static unsigned nfault;
 
 static void tables_alloc(void)
@@ -82,7 +94,12 @@ static void tables_alloc(void)
     tab[0] = (uae_u32 *)calloc(PAGES, sizeof(uae_u32));
     tab[1] = (uae_u32 *)calloc(PAGES, sizeof(uae_u32));
     filled = (uae_u32 *)malloc(FILL_MAX * sizeof(uae_u32));
-    if (!tab[0] || !tab[1] || !filled) {
+    ftab_r = (uintptr *)malloc(PAGES * sizeof(uintptr));
+    ftab_w = (uintptr *)malloc(PAGES * sizeof(uintptr));
+    if (ftab_r && ftab_w)
+        for (uae_u32 i = 0; i < PAGES; i++)
+            ftab_r[i] = ftab_w[i] = 1;
+    if (!tab[0] || !tab[1] || !filled || !ftab_r || !ftab_w) {
         fprintf(stderr, "[MMUJIT] out of memory for the translation tables - layer off\n");
         mmujit_enabled = 0;
     }
@@ -95,10 +112,13 @@ static void tables_flush(void)
     if (fill_overflow) {
         memset(tab[0], 0, PAGES * sizeof(uae_u32));
         memset(tab[1], 0, PAGES * sizeof(uae_u32));
+        for (uae_u32 i = 0; i < PAGES; i++)
+            ftab_r[i] = ftab_w[i] = 1;
     } else {
         for (unsigned i = 0; i < nfilled; i++) {
             uae_u32 k = filled[i];
             tab[k >> 20][k & (PAGES - 1)] = 0;
+            ftab_r[k & (PAGES - 1)] = ftab_w[k & (PAGES - 1)] = 1;
         }
     }
     nfilled = 0;
@@ -155,6 +175,20 @@ static void fault_log(uae_u32 a, int s, int write, const char *why)
     nfault++;
 }
 
+static uae_u8 grd_saved[65536];
+
+/* the inline entries for a translation both modes share */
+static void fast_fill(uae_u32 page, uae_u32 e)
+{
+    if (!fast_ok)
+        return;
+    uae_u32 phys = e & 0xfffff000;
+    uae_u8 g = grd_saved[phys >> 16];
+    uintptr delta = (uintptr)(natmem_offset + phys) - ((uintptr)page << 12);
+    ftab_r[page] = (g & 1) ? 1 : delta;
+    ftab_w[page] = ((e & E_WRITE) && !(g & 2)) ? delta : 1;
+}
+
 /* Fill and return the entry for logical a; 0 = fault (logged). instr:
  * an instruction fetch (ITT instead of DTT). */
 static uae_u32 walk(uae_u32 a, int s, int write, int instr)
@@ -170,8 +204,12 @@ static uae_u32 walk(uae_u32 a, int s, int write, int instr)
             return 0;
         }
         uae_u32 e = (page << 12) | E_VALID | E_TT | ((tt & 4) ? 0 : E_WRITE);
-        if (!instr)                      /* an ITT match is not a data mapping */
+        if (!instr) {                    /* an ITT match is not a data mapping */
             tab_set(s, page, e);
+            uae_u32 other = tt_match(t0, a, !s) ? t0 : tt_match(t1, a, !s) ? t1 : 0;
+            if (other == tt)
+                fast_fill(page, e);      /* the same TT in both modes */
+        }
         return e;
     }
 
@@ -212,6 +250,11 @@ static uae_u32 walk(uae_u32 a, int s, int write, int instr)
     uae_u32 phys = p8k ? (ngd & 0xffffe000) | (a & 0x1000) : (ngd & 0xfffff000);
     uae_u32 e = phys | E_VALID | ((!wp && (ngd & 0x10)) ? E_WRITE : 0);
     tab_set(s, page, e);
+    /* both modes see this page alike: same root, no supervisor-only bit,
+     * and no TT register that would catch it in the other mode */
+    if (!instr && regs.urp == regs.srp && !(gd & 0x80) &&
+        !tt_match(regs.dtt0, a, !s) && !tt_match(regs.dtt1, a, !s))
+        fast_fill(page, e);
     return e;
 }
 
@@ -326,7 +369,6 @@ static addrbank *banktab[MEMORY_BANKS];
 /* switching                                                            */
 /* ------------------------------------------------------------------ */
 
-static uae_u8 grd_saved[65536];
 static uae_u32 fast_len_saved;
 static uintptr mem_banks_saved;
 
@@ -346,13 +388,21 @@ static void layer_on(void)
     jit_fast_len = 0;
     mem_banks_saved = regs.mem_banks;
     regs.mem_banks = (uintptr)banktab;
-    special_mem_default = S_READ | S_WRITE | S_N_ADDR;
+    regs.mmujit_rtab = (uintptr)ftab_r;
+    regs.mmujit_wtab = (uintptr)ftab_w;
+    /* phase 2: compiled accesses take the translated inline path (E68
+     * accessors). Any other accessor set: every access through the bank
+     * calls (phase 1). */
+    fast_ok = !nofast && pistorm_jit_e68_active();
+    mmujit_fast = fast_ok;
+    special_mem_default = fast_ok ? 0 : (S_READ | S_WRITE | S_N_ADDR);
     mmujit_on = 1;
 }
 
 static void layer_off(void)
 {
     mmujit_on = 0;
+    mmujit_fast = fast_ok = 0;
     special_mem_default = 0;
     regs.mem_banks = mem_banks_saved;
     memcpy(jit_grd_tab, grd_saved, sizeof grd_saved);
@@ -365,7 +415,10 @@ int mmujit_grd_set(unsigned page, uae_u8 v)
 {
     if (!mmujit_on)
         return 0;
-    grd_saved[page] = v;
+    if (grd_saved[page] != v) {
+        grd_saved[page] = v;
+        tables_flush();                 /* inline entries came from the old value */
+    }
     return 1;
 }
 
@@ -373,6 +426,8 @@ void mmujit_init(int enable)
 {
     const char *e = getenv("PISTORM_MMU_JIT_DEBUG");
     dbg = e && *e == '1';
+    e = getenv("PISTORM_MMU_JIT_FAST");          /* 0 = phase 1 only (A/B) */
+    nofast = e && *e == '0';
     const char *tr = getenv("PISTORM_JIT_TTRANGE");
     if (enable && tr && tr[0] == '1') {
         fprintf(stderr, "[MMUJIT] not with PISTORM_JIT_TTRANGE=1 (its inline range "
@@ -400,8 +455,8 @@ void mmujit_update(void)
     tables_flush();
     if (want && !mmujit_on) {
         layer_on();
-        printf("[MMUJIT] translation ON: TC=%04X URP=%08X SRP=%08X ITT0=%08X ITT1=%08X "
-               "DTT0=%08X DTT1=%08X pc=%08X\n", regs.tcr & 0xffff, regs.urp, regs.srp,
+        printf("[MMUJIT] translation ON (%s): TC=%04X URP=%08X SRP=%08X ITT0=%08X ITT1=%08X "
+               "DTT0=%08X DTT1=%08X pc=%08X\n", fast_ok ? "inline" : "handlers", regs.tcr & 0xffff, regs.urp, regs.srp,
                regs.itt0, regs.itt1, regs.dtt0, regs.dtt1, m68k_getpc());
     } else if (!want && mmujit_on) {
         layer_off();
