@@ -9930,6 +9930,7 @@ static void m68k_run_jit(void)
 						if (mmujit_flush_pending) {
 							mmujit_flush_pending = 0;
 							psctrl_jit_flush_now();
+							mmujit_flushed();
 						}
 						if (do_specialties(0))
 						{

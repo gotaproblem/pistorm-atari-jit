@@ -87,14 +87,14 @@ addrbank *get_mem_bank_real(uaecptr addr)
 /* cfg `mmu jit` (mmu_jit.cpp): while the guest has translation on, every
  * CPU access is a logical address. Devices use get_mem_bank()/mem_banks[]
  * directly and stay physical. */
-uae_u32 memory_get_byte(uaecptr addr) { if (mmujit_on) return mmujit_bget(addr); addr = pistorm_mem_addr(addr); return get_mem_bank(addr).bget(addr); }
-uae_u32 memory_get_word(uaecptr addr) { if (mmujit_on) return mmujit_wget(addr); addr = pistorm_mem_addr(addr); return get_mem_bank(addr).wget(addr); }
-uae_u32 memory_get_long(uaecptr addr) { if (mmujit_on) return mmujit_lget(addr); addr = pistorm_mem_addr(addr); return get_mem_bank(addr).lget(addr); }
-uae_u32 memory_get_wordi(uaecptr addr) { if (mmujit_on) return mmujit_wget(addr); addr = pistorm_mem_addr(addr); return get_mem_bank(addr).wgeti(addr); }
-uae_u32 memory_get_longi(uaecptr addr) { if (mmujit_on) return mmujit_lget(addr); addr = pistorm_mem_addr(addr); return get_mem_bank(addr).lgeti(addr); }
-void memory_put_byte(uaecptr addr, uae_u32 v) { if (mmujit_on) { mmujit_bput(addr, v); return; } addr = pistorm_mem_addr(addr); get_mem_bank(addr).bput(addr, v); }
-void memory_put_word(uaecptr addr, uae_u32 v) { if (mmujit_on) { mmujit_wput(addr, v); return; } addr = pistorm_mem_addr(addr); get_mem_bank(addr).wput(addr, v); }
-void memory_put_long(uaecptr addr, uae_u32 v) { if (mmujit_on) { mmujit_lput(addr, v); return; } addr = pistorm_mem_addr(addr); get_mem_bank(addr).lput(addr, v); }
+uae_u32 memory_get_byte(uaecptr addr) { if (mmujit_on) { mmujit_src = 0; return mmujit_bget(addr); } addr = pistorm_mem_addr(addr); return get_mem_bank(addr).bget(addr); }
+uae_u32 memory_get_word(uaecptr addr) { if (mmujit_on) { mmujit_src = 0; return mmujit_wget(addr); } addr = pistorm_mem_addr(addr); return get_mem_bank(addr).wget(addr); }
+uae_u32 memory_get_long(uaecptr addr) { if (mmujit_on) { mmujit_src = 0; return mmujit_lget(addr); } addr = pistorm_mem_addr(addr); return get_mem_bank(addr).lget(addr); }
+uae_u32 memory_get_wordi(uaecptr addr) { if (mmujit_on) { mmujit_src = 0; return mmujit_wget(addr); } addr = pistorm_mem_addr(addr); return get_mem_bank(addr).wgeti(addr); }
+uae_u32 memory_get_longi(uaecptr addr) { if (mmujit_on) { mmujit_src = 0; return mmujit_lget(addr); } addr = pistorm_mem_addr(addr); return get_mem_bank(addr).lgeti(addr); }
+void memory_put_byte(uaecptr addr, uae_u32 v) { if (mmujit_on) { mmujit_src = 0; mmujit_bput(addr, v); return; } addr = pistorm_mem_addr(addr); get_mem_bank(addr).bput(addr, v); }
+void memory_put_word(uaecptr addr, uae_u32 v) { if (mmujit_on) { mmujit_src = 0; mmujit_wput(addr, v); return; } addr = pistorm_mem_addr(addr); get_mem_bank(addr).wput(addr, v); }
+void memory_put_long(uaecptr addr, uae_u32 v) { if (mmujit_on) { mmujit_src = 0; mmujit_lput(addr, v); return; } addr = pistorm_mem_addr(addr); get_mem_bank(addr).lput(addr, v); }
 
 uae_u8 *memory_get_real_address(uaecptr addr)
 {

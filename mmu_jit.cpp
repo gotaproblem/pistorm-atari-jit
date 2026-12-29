@@ -58,6 +58,8 @@ int mmujit_enabled;          /* cfg/env: the layer may be used */
 int mmujit_on;               /* translation active now (TC.E set) */
 int mmujit_fast;             /* phase 2: compiled code uses the inline path */
 int mmujit_flush_pending;
+int mmujit_src;
+unsigned mmujit_emitted;
 
 extern int pistorm_jit_e68_active(void);
 
@@ -189,6 +191,12 @@ static void fast_fill(uae_u32 page, uae_u32 e)
     uae_u32 phys = e & 0xfffff000;
     uae_u8 g = grd_saved[phys >> 16];
     uintptr delta = (uintptr)(natmem_offset + phys) - ((uintptr)page << 12);
+    static int shown;
+    if (!shown && !(g & 1)) {
+        shown = 1;
+        printf("[MMUJIT] first inline entry: page %05X -> phys %08X, natmem %p, delta %016llx\n",
+               page, phys, natmem_offset, (unsigned long long)delta);
+    }
     ftab_r[page] = (g & 1) ? 1 : delta;
     ftab_w[page] = ((e & E_WRITE) && !(g & 2)) ? delta : 1;
 }
@@ -280,6 +288,7 @@ static uae_u32 walk(uae_u32 a, int s, int write, int instr)
 static uae_u64 nslow;
 static int in_cross;
 static unsigned c_hw, c_cross, c_nofill, c_filled, c_fault;
+static unsigned c_fsrc[3];           /* filled, by source */
 static unsigned c_bank[65536];
 
 static void slow_classify(uae_u32 a, uae_u32 p, int write)
@@ -288,7 +297,7 @@ static void slow_classify(uae_u32 a, uae_u32 p, int write)
     uae_u8 g = grd_saved[p >> 16];
     if (g & (write ? 2 : 1)) { c_hw++; c_bank[p >> 16]++; return; }
     uintptr f = (write ? ftab_w : ftab_r)[a >> 12];
-    if (f == 1) c_nofill++; else c_filled++;
+    if (f == 1) c_nofill++; else { c_filled++; c_fsrc[mmujit_src]++; }
 }
 
 static void slow_count(void)
@@ -311,8 +320,10 @@ static void slow_count(void)
                     break;
                 }
         printf("[MMUJIT] 4M slow accesses in %.0f ms (%.1f M/s), walks so far %llu: "
-               "hw %u cross %u nofill %u filled %u fault %u; hw banks",
-               ms, 4194.304 / ms, nwalk, c_hw, c_cross, c_nofill, c_filled, c_fault);
+               "hw %u cross %u nofill %u filled %u (interp %u jitslow %u jitbank %u) "
+               "fault %u; inline accessors compiled %u; hw banks",
+               ms, 4194.304 / ms, nwalk, c_hw, c_cross, c_nofill, c_filled,
+               c_fsrc[0], c_fsrc[1], c_fsrc[2], c_fault, mmujit_emitted);
         for (int k = 0; k < 4; k++)
             if (c_bank[top[k]])
                 printf(" %04X0000:%u", top[k], c_bank[top[k]]);
@@ -320,6 +331,7 @@ static void slow_count(void)
         fflush(stdout);
     }
     c_hw = c_cross = c_nofill = c_filled = c_fault = 0;
+    c_fsrc[0] = c_fsrc[1] = c_fsrc[2] = 0;
     memset(c_bank, 0, sizeof c_bank);
     t0 = t;
 }
@@ -427,12 +439,12 @@ uae_u8 *mmujit_xlate(uae_u32 a)
 
 /* the bank every regs.mem_banks entry points at while translation is on
  * (the JIT's special-memory paths load the bank through regs.mem_banks) */
-static uae_u32 REGPARAM2 b_lget(uaecptr a) { return mmujit_lget(a); }
-static uae_u32 REGPARAM2 b_wget(uaecptr a) { return mmujit_wget(a); }
-static uae_u32 REGPARAM2 b_bget(uaecptr a) { return mmujit_bget(a); }
-static void REGPARAM2 b_lput(uaecptr a, uae_u32 v) { mmujit_lput(a, v); }
-static void REGPARAM2 b_wput(uaecptr a, uae_u32 v) { mmujit_wput(a, v); }
-static void REGPARAM2 b_bput(uaecptr a, uae_u32 v) { mmujit_bput(a, v); }
+static uae_u32 REGPARAM2 b_lget(uaecptr a) { mmujit_src = 2; return mmujit_lget(a); }
+static uae_u32 REGPARAM2 b_wget(uaecptr a) { mmujit_src = 2; return mmujit_wget(a); }
+static uae_u32 REGPARAM2 b_bget(uaecptr a) { mmujit_src = 2; return mmujit_bget(a); }
+static void REGPARAM2 b_lput(uaecptr a, uae_u32 v) { mmujit_src = 2; mmujit_lput(a, v); }
+static void REGPARAM2 b_wput(uaecptr a, uae_u32 v) { mmujit_src = 2; mmujit_wput(a, v); }
+static void REGPARAM2 b_bput(uaecptr a, uae_u32 v) { mmujit_src = 2; mmujit_bput(a, v); }
 static uae_u8 *REGPARAM2 b_xlate(uaecptr a) { return mmujit_xlate(a); }
 static int REGPARAM2 b_check(uaecptr a, uae_u32 n) { return mmujit_xlate(a) != NULL; }
 
@@ -566,4 +578,13 @@ void mmujit_reset(void)
         layer_off();
     tables_flush();
     nfault = 0;
+}
+
+/* the run loop did the hard JIT flush parked by mmujit_update */
+void mmujit_flushed(void)
+{
+    printf("[MMUJIT] JIT cache flushed (hard), translation %s, pc=%08X\n",
+           mmujit_on ? "on" : "off", m68k_getpc());
+    mmujit_emitted = 0;
+    fflush(stdout);
 }

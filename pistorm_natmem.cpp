@@ -6264,19 +6264,19 @@ extern "C" int pistorm_stram_unhooked(uint32_t a, uint32_t len)
     return 1;
 }
 
-extern "C" uae_u32 pistorm_grd_dispatch_l(uae_u32 adr) { if (mmujit_on) return mmujit_lget(adr); return mem_banks[bankindex(adr)]->lget(adr); }
-extern "C" uae_u32 pistorm_grd_dispatch_w(uae_u32 adr) { if (mmujit_on) return mmujit_wget(adr); return mem_banks[bankindex(adr)]->wget(adr); }
-extern "C" uae_u32 pistorm_grd_dispatch_b(uae_u32 adr) { if (mmujit_on) return mmujit_bget(adr); return mem_banks[bankindex(adr)]->bget(adr); }
+extern "C" uae_u32 pistorm_grd_dispatch_l(uae_u32 adr) { if (mmujit_on) { mmujit_src = 1; return mmujit_lget(adr); } return mem_banks[bankindex(adr)]->lget(adr); }
+extern "C" uae_u32 pistorm_grd_dispatch_w(uae_u32 adr) { if (mmujit_on) { mmujit_src = 1; return mmujit_wget(adr); } return mem_banks[bankindex(adr)]->wget(adr); }
+extern "C" uae_u32 pistorm_grd_dispatch_b(uae_u32 adr) { if (mmujit_on) { mmujit_src = 1; return mmujit_bget(adr); } return mem_banks[bankindex(adr)]->bget(adr); }
 
 /* PISTORM_JIT_GUARD=3 (Emu68 mode): the same idea for writes and for
  * get_n_addr. Write trampolines preserve x0-x18 and x30 (x0 = adr and
  * x1 = value are still allocated guest registers in the JIT's view, so
  * they must come back intact too). The xlate trampoline is x0-in/x0-out
  * like the read ones. x19-x28 are callee-saved by the C helpers. */
-extern "C" void pistorm_grd_wdispatch_l(uae_u32 adr, uae_u32 v) { if (mmujit_on) { mmujit_lput(adr, v); return; } mem_banks[bankindex(adr)]->lput(adr, v); }
-extern "C" void pistorm_grd_wdispatch_w(uae_u32 adr, uae_u32 v) { if (mmujit_on) { mmujit_wput(adr, v); return; } mem_banks[bankindex(adr)]->wput(adr, v); }
-extern "C" void pistorm_grd_wdispatch_b(uae_u32 adr, uae_u32 v) { if (mmujit_on) { mmujit_bput(adr, v); return; } mem_banks[bankindex(adr)]->bput(adr, v); }
-extern "C" uae_u8 *pistorm_grd_dispatch_x(uae_u32 adr) { if (mmujit_on) return mmujit_xlate(adr); return mem_banks[bankindex(adr)]->xlateaddr(adr); }
+extern "C" void pistorm_grd_wdispatch_l(uae_u32 adr, uae_u32 v) { if (mmujit_on) { mmujit_src = 1; mmujit_lput(adr, v); return; } mem_banks[bankindex(adr)]->lput(adr, v); }
+extern "C" void pistorm_grd_wdispatch_w(uae_u32 adr, uae_u32 v) { if (mmujit_on) { mmujit_src = 1; mmujit_wput(adr, v); return; } mem_banks[bankindex(adr)]->wput(adr, v); }
+extern "C" void pistorm_grd_wdispatch_b(uae_u32 adr, uae_u32 v) { if (mmujit_on) { mmujit_src = 1; mmujit_bput(adr, v); return; } mem_banks[bankindex(adr)]->bput(adr, v); }
+extern "C" uae_u8 *pistorm_grd_dispatch_x(uae_u32 adr) { if (mmujit_on) { mmujit_src = 1; return mmujit_xlate(adr); } return mem_banks[bankindex(adr)]->xlateaddr(adr); }
 
 #define PISTORM_GRD_WTRAMP(name, target)        \
     ".global " name "\n"                        \

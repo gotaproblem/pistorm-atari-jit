@@ -9104,7 +9104,14 @@ extern "C" void pistorm_grd_wslow2_b(void);
  *************************************************************************/
 extern int mmujit_on, mmujit_fast;
 extern uintptr *mmujit_rtab, *mmujit_wtab;
-static inline int e68_mmu(void) { return mmujit_on && mmujit_fast; }
+extern unsigned mmujit_emitted;
+static inline int e68_mmu(void)
+{
+	if (!(mmujit_on && mmujit_fast))
+		return 0;
+	mmujit_emitted++;            /* debug: inline accessors compiled */
+	return 1;
+}
 
 struct mgrd { uae_u32 *b1, *b2; };
 

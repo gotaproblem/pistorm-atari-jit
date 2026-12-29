@@ -4,7 +4,8 @@
 
 extern int mmujit_enabled;
 extern int mmujit_on;
-extern int mmujit_flush_pending;   /* hard JIT flush at the next block boundary */
+extern int mmujit_flush_pending;
+extern int mmujit_src;              /* debug: 0 interpreter, 1 JIT slow path, 2 JIT bank call */   /* hard JIT flush at the next block boundary */
 
 uae_u32 mmujit_bget(uae_u32 a);
 uae_u32 mmujit_wget(uae_u32 a);
@@ -17,6 +18,7 @@ uae_u8 *mmujit_xlate(uae_u32 a);
 void mmujit_init(int enable);
 void mmujit_update(void);
 void mmujit_reset(void);
+void mmujit_flushed(void);
 int mmujit_grd_set(unsigned page, uae_u8 v);
 
 #endif
