@@ -192,7 +192,7 @@ static void fast_fill(uae_u32 page, uae_u32 e)
     uae_u8 g = grd_saved[phys >> 16];
     uintptr delta = (uintptr)(natmem_offset + phys) - ((uintptr)page << 12);
     static int shown;
-    if (!shown && !(g & 1)) {
+    if (dbg && !shown && !(g & 1)) {
         shown = 1;
         printf("[MMUJIT] first inline entry: page %05X -> phys %08X, natmem %p, delta %016llx\n",
                page, phys, natmem_offset, (unsigned long long)delta);
@@ -272,8 +272,7 @@ static uae_u32 walk(uae_u32 a, int s, int write, int instr)
 }
 
 /* The rate of translated accesses that took the slow path (handlers),
- * printed every 4M of them with a breakdown of why they were slow: the
- * first 8 lines after translation goes on, all of them with
+ * printed every 4M of them with a breakdown of why they were slow, with
  * PISTORM_MMU_JIT_DEBUG=1.
  *   hw     the physical page is behind a C handler (ST-RAM, I/O) - slow
  *          without the MMU too
@@ -293,6 +292,8 @@ static unsigned c_bank[65536];
 
 static void slow_classify(uae_u32 a, uae_u32 p, int write)
 {
+    if (!dbg)
+        return;
     if (in_cross) { c_cross++; return; }
     uae_u8 g = grd_saved[p >> 16];
     if (g & (write ? 2 : 1)) { c_hw++; c_bank[p >> 16]++; return; }
@@ -302,9 +303,7 @@ static void slow_classify(uae_u32 a, uae_u32 p, int write)
 
 static void slow_count(void)
 {
-    if (++nslow & ((1u << 22) - 1))
-        return;
-    if (!dbg && nslow > (9ull << 22))
+    if (!dbg || (++nslow & ((1u << 22) - 1)))
         return;
     static struct timespec t0;
     struct timespec t;
@@ -583,8 +582,7 @@ void mmujit_init(int enable)
     }
     mmujit_enabled = enable;
     if (enable)
-        printf("[MMUJIT] 68040/060 MMU translation with the JIT on (phase 1: every "
-               "access through the translation handlers)\n");
+        printf("[MMUJIT] 68040/060 MMU translation with the JIT on (cfg mmu jit)\n");
 }
 
 /* Translation state may have changed: TC, URP, SRP, ITTx/DTTx written,
@@ -639,8 +637,10 @@ void mmujit_reset(void)
 /* the run loop did the hard JIT flush parked by mmujit_update */
 void mmujit_flushed(void)
 {
+    mmujit_emitted = 0;
+    if (!dbg)
+        return;
     printf("[MMUJIT] JIT cache flushed (hard), translation %s, pc=%08X\n",
            mmujit_on ? "on" : "off", m68k_getpc());
-    mmujit_emitted = 0;
     fflush(stdout);
 }

@@ -29,8 +29,9 @@ mmu jit
   pointer. FPU and MOVE16 instructions fall back to the interpreter then.
 * DMA, the blitter, the video renderers and the PSVIDEL renderer keep
   using physical addresses.
-* The console shows `[MMUJIT] translation ON: TC=... URP=... SRP=...` when
-  the guest turns it on.
+* The console shows `[MMUJIT] translation ON (inline): TC=... URP=...
+  SRP=...` when the guest turns it on, and any access fault.
+* STL: Machine tab, `mmu` = disabled / enabled / jit.
 
 ## Phase 2: translated inline path
 
@@ -54,6 +55,27 @@ write-protected. Slow accesses go through the handlers as in phase 1.
 
 Compiled code stays correct when translation goes off or the mapping
 changes: the tables go back to 1 and every access takes the slow path.
+
+While it is on, the banks' JIT flags are zeroed: the JIT's trace loop
+marks an instruction "special" from the bank behind the *logical*
+address, so a guest that maps ST-RAM's addresses onto FastRAM (Rayman)
+would otherwise compile its whole working set to the bank-call path. The
+inline path tests the translated page itself, so ST-RAM and I/O still
+go to the handlers. The flags come back when translation goes off, and
+the JIT cache is hard-flushed (at the next block boundary) on every
+on/off, since the lazy flush would bring back blocks compiled for the
+other state.
+
+Rayman (ct60, Pi 4): 6 fps with `mmu enabled`; 60 fps with `mmu jit`.
+Slow-path accesses went from ~5 M/s (handlers only) to ~0.25 M/s with the
+inline path, ~92% of those ST-RAM (its screens) as without an MMU.
+
+`PISTORM_MMU_JIT_DEBUG=1` prints a line per 4M slow accesses: why they
+were slow (hw = ST-RAM/I/O, cross = split at a page, nofill = no inline
+entry, filled = from code not using the inline path, split into interp /
+jitslow / jitbank), the number of inline accessors compiled, and the
+busiest ST-RAM/I/O banks; also the hard flushes and the first inline
+entry.
 
 The console says `translation ON (inline)` when this path is in use, or
 `(handlers)` when the JIT's accessors are not the E68 set
