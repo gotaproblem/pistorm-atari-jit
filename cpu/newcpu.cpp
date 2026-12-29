@@ -68,6 +68,7 @@ static unsigned pistorm_pc_ring_i;
 #include "memory.h"
 #include "custom.h"
 #include "newcpu.h"
+#include "mmu_jit.h"
 #include "platforms/atari/psctrl/psctrl_tunables.h"
 #include "platforms/atari/psctrl/psctrl_settings.h"
 #include "cpummu.h"
@@ -6969,6 +6970,7 @@ static void m68k_reset2(bool hardreset)
 	regs.caar = regs.cacr = 0;
 	regs.itt0 = regs.itt1 = regs.dtt0 = regs.dtt1 = 0;
 	regs.tcr = regs.mmusr = regs.urp = regs.srp = regs.buscr = 0;
+	mmujit_reset();
 	mmu_tt_modified();
 	if (currprefs.cpu_model == 68020)
 	{
@@ -7654,6 +7656,8 @@ void mmu_op(uae_u32 opcode, uae_u32 extra)
 	{
 		/* PFLUSH */
 		regs.mmusr = 0;
+		if (mmujit_on)
+			mmujit_update();      /* cfg `mmu jit`: drop cached translations */
 #if MMUOP_DEBUG > 0
 		write_log(_T("PFLUSH\n"));
 #endif

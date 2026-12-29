@@ -3807,7 +3807,7 @@ int main (int argc, char *argv[])
   fflush(stderr);
   jit_cpu_set_compatible(config->cpu_compatible ? 1 : 0);
   jit_cpu_set_speed(config->cpu_speed_khz);
-  jit_cpu_set_mmu(config->mmu ? 1 : 0);
+  jit_cpu_set_mmu(config->mmu ? 1 : config->mmu_jit ? 2 : 0);
 
   /* Monitor-detect force lives at the ps_protocol layer (see the note
    * in ps_read_txn): dispatcher-level shims provably missed TOS's

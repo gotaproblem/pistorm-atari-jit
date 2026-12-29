@@ -127,7 +127,8 @@ PISTORM_CPP = emulator.c \
               platforms/atari/pdf/pspdf.cpp \
               jit_glue.cpp \
               pistorm_natmem.cpp \
-              pistorm_stubs.cpp
+              pistorm_stubs.cpp \
+              mmu_jit.cpp
 
 JIT_CPP = jit/compemu.cpp \
           jit/compstbl.cpp \

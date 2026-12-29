@@ -92,6 +92,8 @@ struct emulator_config {
   bool cpu_compatible;   /* prefetch-accurate 68000 core (interpreter only) */
   bool mmu;              /* full MMU emulation, model follows cpu_type
                             (68030/040/060 only; interpreter only) */
+  bool mmu_jit;          /* `mmu jit`: 68040/060 translation with the JIT
+                            on (mmu_jit.cpp); excludes mmu */
   int  monitor_force;    /* MFP GPIP7 monitor detect: 0 real, 1 mono, 2 colour */
   bool fpu;
   VGA_s graphics;

@@ -81,7 +81,7 @@ static int render_boot_key(const char *key, const struct emulator_config *c,
     return 1;
   }
   if (!strcmp(key, "fpu"))            { snprintf(out, n, "fpu %s", c->fpu ? "true" : "false"); return 1; }
-  if (!strcmp(key, "mmu"))            { snprintf(out, n, "mmu %s", c->mmu ? "true" : "false"); return 1; }
+  if (!strcmp(key, "mmu"))            { snprintf(out, n, "mmu %s", c->mmu_jit ? "jit" : c->mmu ? "true" : "false"); return 1; }
   if (!strcmp(key, "cpu_compatible")) { snprintf(out, n, "cpu_compatible %s", c->cpu_compatible ? "true" : "false"); return 1; }
   if (!strcmp(key, "shifter")) {
     if (!c->shifter_set)

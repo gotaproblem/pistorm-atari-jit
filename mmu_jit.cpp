@@ -1,0 +1,424 @@
+/*
+ * mmu_jit.cpp - 68040/68060 MMU translation WITH THE JIT ON (cfg `mmu jit`).
+ *
+ * UAE's MMU cores (cpummu.cpp, `mmu enabled`) live in the interpreter
+ * loops only, so a guest that turns translation on runs ~10x slower. Most
+ * guests that need it set their tables up once and leave them (Rayman's
+ * CT60 path: 4 KB pages relocating its low 2.2 MB and the cartridge into
+ * FastRAM; Basilisk II's remapped page 0). This layer gives those guests
+ * translation while the JIT keeps compiling.
+ *
+ * PHASE 1 (this file): translation sits in front of every CPU access.
+ *   - The interpreter's memory_get/put_* (pistorm_stubs.cpp), the JIT's
+ *     guarded slow paths (pistorm_grd_dispatch_*, pistorm_natmem.cpp) and
+ *     memory_get_real_address (PC -> host pointer) call mmujit_* while
+ *     translation is on.
+ *   - The JIT: special_mem_default is forced to S_READ|S_WRITE|S_N_ADDR,
+ *     so every compiled access goes through regs.mem_banks - pointed at a
+ *     table whose every entry is mmujit_bank - and the ops that would
+ *     touch natmem directly (MOVE16, FPU double/extended memory forms)
+ *     fall back to the interpreter. Compiled code holds host pointers
+ *     derived from the mapping, so the JIT cache is flushed whenever the
+ *     mapping can change (TC, URP, SRP, TTx writes, PFLUSH, reset).
+ *   - Devices (DMA, blitter, video, the PSVIDEL renderer) keep calling
+ *     get_mem_bank()/mem_banks[] and see physical memory, as on hardware.
+ * PHASE 2: the JIT's fast path reads a translated table instead of
+ *   jit_grd_tab, so translated accesses stay inline.
+ * PHASE 3: precise access-fault exceptions (frame format 4 / 7).
+ *   Until then a translation fault is logged, a read returns 0 and a
+ *   write is dropped.
+ *
+ * Translation: a lazily filled flat table per mode (supervisor / user),
+ * one entry per 4 KB logical page: physical page | valid | writable |
+ * from-TT. A miss walks the guest's tables (68040/060 format, 4 KB or
+ * 8 KB pages, indirect descriptors), honours ITT/DTT, sets the used and
+ * modified bits in the guest's descriptors as the hardware does, and
+ * fills the entry. An entry is only writable once the page's M bit is
+ * set, so the first store still goes through the walk.
+ */
+
+#include "sysconfig.h"
+#include "sysdeps.h"
+
+#include "options.h"
+#include "memory.h"
+#include "newcpu.h"
+#include "mmu_jit.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern int special_mem_default;
+extern addrbank *mem_banks[MEMORY_BANKS];
+extern "C" uae_u8 jit_grd_tab[65536];
+extern "C" uae_u32 jit_fast_len;
+
+int mmujit_enabled;          /* cfg/env: the layer may be used */
+int mmujit_on;               /* translation active now (TC.E set) */
+
+/* ------------------------------------------------------------------ */
+/* the flat translation tables                                          */
+/* ------------------------------------------------------------------ */
+
+#define PAGES      (1u << 20)        /* 4 KB pages in 4 GB */
+#define E_VALID    1u
+#define E_WRITE    2u                /* store allowed without a walk */
+#define E_TT       4u                /* identity from a TT register */
+
+static uae_u32 *tab[2];              /* [0] user, [1] supervisor */
+static uae_u32 *filled;              /* indices filled since the last flush */
+static unsigned nfilled;
+#define FILL_MAX   65536u
+static int fill_overflow;
+
+static int dbg;                      /* PISTORM_MMU_JIT_DEBUG=1 */
+static unsigned nfault;
+
+static void tables_alloc(void)
+{
+    if (tab[0])
+        return;
+    tab[0] = (uae_u32 *)calloc(PAGES, sizeof(uae_u32));
+    tab[1] = (uae_u32 *)calloc(PAGES, sizeof(uae_u32));
+    filled = (uae_u32 *)malloc(FILL_MAX * sizeof(uae_u32));
+    if (!tab[0] || !tab[1] || !filled) {
+        fprintf(stderr, "[MMUJIT] out of memory for the translation tables - layer off\n");
+        mmujit_enabled = 0;
+    }
+}
+
+static void tables_flush(void)
+{
+    if (!tab[0])
+        return;
+    if (fill_overflow) {
+        memset(tab[0], 0, PAGES * sizeof(uae_u32));
+        memset(tab[1], 0, PAGES * sizeof(uae_u32));
+    } else {
+        for (unsigned i = 0; i < nfilled; i++) {
+            uae_u32 k = filled[i];
+            tab[k >> 20][k & (PAGES - 1)] = 0;
+        }
+    }
+    nfilled = 0;
+    fill_overflow = 0;
+}
+
+static inline void tab_set(int s, uae_u32 page, uae_u32 e)
+{
+    if (!tab[s][page]) {
+        if (nfilled < FILL_MAX)
+            filled[nfilled++] = ((uae_u32)s << 20) | page;
+        else
+            fill_overflow = 1;
+    }
+    tab[s][page] = e;
+}
+
+/* ------------------------------------------------------------------ */
+/* physical access (the real banks: mem_banks[] is never redirected)    */
+/* ------------------------------------------------------------------ */
+
+static inline uae_u32 phys_lget(uae_u32 a) { return mem_banks[a >> 16]->lget(a); }
+static inline void phys_lput(uae_u32 a, uae_u32 v) { mem_banks[a >> 16]->lput(a, v); }
+
+/* ------------------------------------------------------------------ */
+/* the walk                                                             */
+/* ------------------------------------------------------------------ */
+
+/* 68040/060 transparent translation register: E bit 15, logical base
+ * 31-24, mask 23-16, S field 14-13 (00 user, 01 supervisor, 1x both),
+ * W (write protect) bit 2. */
+static inline int tt_match(uae_u32 tt, uae_u32 a, int s)
+{
+    if (!(tt & 0x8000))
+        return 0;
+    uae_u32 base = tt >> 24, mask = (tt >> 16) & 0xff;
+    if (((a >> 24) ^ base) & ~mask & 0xff)
+        return 0;
+    switch ((tt >> 13) & 3) {
+    case 0: return !s;
+    case 1: return s;
+    default: return 1;
+    }
+}
+
+static void fault_log(uae_u32 a, int s, int write, const char *why)
+{
+    if (nfault < 16 || dbg) {
+        fprintf(stderr, "[MMUJIT] fault: %s %08X (%s, %s) pc=%08X - %s%s\n",
+                write ? "write" : "read", a, s ? "super" : "user", why,
+                m68k_getpc(), write ? "dropped" : "reads 0",
+                nfault == 15 && !dbg ? " (further faults not logged)" : "");
+    }
+    nfault++;
+}
+
+/* Fill and return the entry for logical a; 0 = fault (logged). instr:
+ * an instruction fetch (ITT instead of DTT). */
+static uae_u32 walk(uae_u32 a, int s, int write, int instr)
+{
+    uae_u32 page = a >> 12;
+
+    /* transparent translation: identity, write-protected by its W bit */
+    uae_u32 t0 = instr ? regs.itt0 : regs.dtt0, t1 = instr ? regs.itt1 : regs.dtt1;
+    uae_u32 tt = tt_match(t0, a, s) ? t0 : tt_match(t1, a, s) ? t1 : 0;
+    if (tt) {
+        if (write && (tt & 4)) {
+            fault_log(a, s, write, "TT write-protected");
+            return 0;
+        }
+        uae_u32 e = (page << 12) | E_VALID | E_TT | ((tt & 4) ? 0 : E_WRITE);
+        if (!instr)                      /* an ITT match is not a data mapping */
+            tab_set(s, page, e);
+        return e;
+    }
+
+    int p8k = (regs.tcr & 0x4000) != 0;
+    int wp = 0;
+
+    /* root: 128 entries of 32 MB */
+    uae_u32 ra = ((s ? regs.srp : regs.urp) & 0xfffffe00) + ((a >> 25) << 2);
+    uae_u32 rd = phys_lget(ra);
+    if (!(rd & 2)) { fault_log(a, s, write, "root descriptor invalid"); return 0; }
+    wp |= rd & 4;
+    if (!(rd & 8)) phys_lput(ra, rd | 8);                      /* U */
+
+    /* pointer: 128 entries of 256 KB */
+    uae_u32 pa = (rd & 0xfffffe00) + (((a >> 18) & 0x7f) << 2);
+    uae_u32 pd = phys_lget(pa);
+    if (!(pd & 2)) { fault_log(a, s, write, "pointer descriptor invalid"); return 0; }
+    wp |= pd & 4;
+    if (!(pd & 8)) phys_lput(pa, pd | 8);
+
+    /* page: 64 x 4 KB or 32 x 8 KB */
+    uae_u32 ga = p8k ? (pd & 0xffffff80) + (((a >> 13) & 0x1f) << 2)
+                     : (pd & 0xffffff00) + (((a >> 12) & 0x3f) << 2);
+    uae_u32 gd = phys_lget(ga);
+    if ((gd & 3) == 2) {                                       /* indirect */
+        ga = gd & 0xfffffffc;
+        gd = phys_lget(ga);
+        if ((gd & 3) == 2) { fault_log(a, s, write, "double indirect"); return 0; }
+    }
+    if (!(gd & 3)) { fault_log(a, s, write, "page invalid"); return 0; }
+    wp |= gd & 4;
+    if ((gd & 0x80) && !s) { fault_log(a, s, write, "supervisor page"); return 0; }
+    if (write && wp) { fault_log(a, s, write, "write-protected"); return 0; }
+
+    uae_u32 ngd = gd | 8 | ((write && !wp) ? 0x10 : 0);       /* U, M */
+    if (ngd != gd) phys_lput(ga, ngd);
+
+    uae_u32 phys = p8k ? (ngd & 0xffffe000) | (a & 0x1000) : (ngd & 0xfffff000);
+    uae_u32 e = phys | E_VALID | ((!wp && (ngd & 0x10)) ? E_WRITE : 0);
+    tab_set(s, page, e);
+    return e;
+}
+
+static inline uae_u32 xd(uae_u32 a, int write, int *ok)
+{
+    int s = regs.s ? 1 : 0;
+    uae_u32 e = tab[s][a >> 12];
+    if (!(e & E_VALID) || (write && !(e & E_WRITE))) {
+        e = walk(a, s, write, 0);
+        if (!e) { *ok = 0; return 0; }
+    }
+    *ok = 1;
+    return (e & 0xfffff000) | (a & 0xfff);
+}
+
+/* ------------------------------------------------------------------ */
+/* CPU accesses                                                         */
+/* ------------------------------------------------------------------ */
+
+uae_u32 mmujit_bget(uae_u32 a)
+{
+    int ok; uae_u32 p = xd(a, 0, &ok);
+    return ok ? mem_banks[p >> 16]->bget(p) : 0;
+}
+
+uae_u32 mmujit_wget(uae_u32 a)
+{
+    if ((a & 0xfff) == 0xfff)                   /* crosses a page */
+        return (mmujit_bget(a) << 8) | mmujit_bget(a + 1);
+    int ok; uae_u32 p = xd(a, 0, &ok);
+    return ok ? mem_banks[p >> 16]->wget(p) : 0;
+}
+
+uae_u32 mmujit_lget(uae_u32 a)
+{
+    if ((a & 0xfff) > 0xffc)
+        return (mmujit_wget(a) << 16) | mmujit_wget(a + 2);
+    int ok; uae_u32 p = xd(a, 0, &ok);
+    return ok ? mem_banks[p >> 16]->lget(p) : 0;
+}
+
+void mmujit_bput(uae_u32 a, uae_u32 v)
+{
+    int ok; uae_u32 p = xd(a, 1, &ok);
+    if (ok) mem_banks[p >> 16]->bput(p, v);
+}
+
+void mmujit_wput(uae_u32 a, uae_u32 v)
+{
+    if ((a & 0xfff) == 0xfff) {
+        mmujit_bput(a, (v >> 8) & 0xff);
+        mmujit_bput(a + 1, v & 0xff);
+        return;
+    }
+    int ok; uae_u32 p = xd(a, 1, &ok);
+    if (ok) mem_banks[p >> 16]->wput(p, v);
+}
+
+void mmujit_lput(uae_u32 a, uae_u32 v)
+{
+    if ((a & 0xfff) > 0xffc) {
+        mmujit_wput(a, v >> 16);
+        mmujit_wput(a + 2, v & 0xffff);
+        return;
+    }
+    int ok; uae_u32 p = xd(a, 1, &ok);
+    if (ok) mem_banks[p >> 16]->lput(p, v);
+}
+
+/* Host pointer for logical a (instruction fetches, get_n_addr). An entry
+ * made from a DTT match is redone with the ITT registers. */
+uae_u8 *mmujit_xlate(uae_u32 a)
+{
+    int s = regs.s ? 1 : 0;
+    uae_u32 e = tab[s][a >> 12];
+    if (!(e & E_VALID) || (e & E_TT)) {
+        e = walk(a, s, 0, 1);
+        if (!e)
+            e = walk(a, s, 0, 0);               /* data mapping, if any */
+        if (!e)
+            return NULL;
+    }
+    uae_u32 p = (e & 0xfffff000) | (a & 0xfff);
+    addrbank *b = mem_banks[p >> 16];
+    if (b->xlateaddr)
+        return b->xlateaddr(p);
+    return b->baseaddr ? b->baseaddr + (p - b->start) : NULL;
+}
+
+/* the bank every regs.mem_banks entry points at while translation is on
+ * (the JIT's special-memory paths load the bank through regs.mem_banks) */
+static uae_u32 REGPARAM2 b_lget(uaecptr a) { return mmujit_lget(a); }
+static uae_u32 REGPARAM2 b_wget(uaecptr a) { return mmujit_wget(a); }
+static uae_u32 REGPARAM2 b_bget(uaecptr a) { return mmujit_bget(a); }
+static void REGPARAM2 b_lput(uaecptr a, uae_u32 v) { mmujit_lput(a, v); }
+static void REGPARAM2 b_wput(uaecptr a, uae_u32 v) { mmujit_wput(a, v); }
+static void REGPARAM2 b_bput(uaecptr a, uae_u32 v) { mmujit_bput(a, v); }
+static uae_u8 *REGPARAM2 b_xlate(uaecptr a) { return mmujit_xlate(a); }
+static int REGPARAM2 b_check(uaecptr a, uae_u32 n) { return mmujit_xlate(a) != NULL; }
+
+static addrbank mmujit_bank = {
+    b_lget, b_wget, b_bget,
+    b_lput, b_wput, b_bput,
+    b_xlate, b_check, NULL, _T("MMUJIT"), _T("MMU (JIT)"),
+    b_lget, b_wget,
+    ABFLAG_IO | ABFLAG_INDIRECT,
+    S_READ, S_WRITE};
+
+static addrbank *banktab[MEMORY_BANKS];
+
+/* ------------------------------------------------------------------ */
+/* switching                                                            */
+/* ------------------------------------------------------------------ */
+
+static uae_u8 grd_saved[65536];
+static uae_u32 fast_len_saved;
+static uintptr mem_banks_saved;
+
+static void jit_flush(void)
+{
+    if (flush_icache)
+        flush_icache(3);
+}
+
+static void layer_on(void)
+{
+    for (int i = 0; i < MEMORY_BANKS; i++)
+        banktab[i] = &mmujit_bank;
+    memcpy(grd_saved, jit_grd_tab, sizeof grd_saved);
+    memset(jit_grd_tab, 0x03, sizeof grd_saved);   /* every guard: slow path */
+    fast_len_saved = jit_fast_len;
+    jit_fast_len = 0;
+    mem_banks_saved = regs.mem_banks;
+    regs.mem_banks = (uintptr)banktab;
+    special_mem_default = S_READ | S_WRITE | S_N_ADDR;
+    mmujit_on = 1;
+}
+
+static void layer_off(void)
+{
+    mmujit_on = 0;
+    special_mem_default = 0;
+    regs.mem_banks = mem_banks_saved;
+    memcpy(jit_grd_tab, grd_saved, sizeof grd_saved);
+    jit_fast_len = fast_len_saved;
+}
+
+/* jit_grd_set (pistorm_natmem.cpp) while translation is on: the real
+ * value goes into the copy that comes back when it goes off */
+int mmujit_grd_set(unsigned page, uae_u8 v)
+{
+    if (!mmujit_on)
+        return 0;
+    grd_saved[page] = v;
+    return 1;
+}
+
+void mmujit_init(int enable)
+{
+    const char *e = getenv("PISTORM_MMU_JIT_DEBUG");
+    dbg = e && *e == '1';
+    const char *tr = getenv("PISTORM_JIT_TTRANGE");
+    if (enable && tr && tr[0] == '1') {
+        fprintf(stderr, "[MMUJIT] not with PISTORM_JIT_TTRANGE=1 (its inline range "
+                        "bypasses translation) - layer off\n");
+        enable = 0;
+    }
+    mmujit_enabled = enable;
+    if (enable)
+        printf("[MMUJIT] 68040/060 MMU translation with the JIT on (phase 1: every "
+               "access through the translation handlers)\n");
+}
+
+/* Translation state may have changed: TC, URP, SRP, ITTx/DTTx written,
+ * PFLUSH, reset. Recompute on/off, drop every cached translation and the
+ * compiled code (it holds host pointers from the old mapping). */
+void mmujit_update(void)
+{
+    if (!mmujit_enabled)
+        return;
+    int want = (regs.tcr & 0x8000) != 0;
+    if (want)
+        tables_alloc();
+    if (!mmujit_enabled)
+        want = 0;
+    tables_flush();
+    if (want && !mmujit_on) {
+        layer_on();
+        printf("[MMUJIT] translation ON: TC=%04X URP=%08X SRP=%08X ITT0=%08X ITT1=%08X "
+               "DTT0=%08X DTT1=%08X pc=%08X\n", regs.tcr & 0xffff, regs.urp, regs.srp,
+               regs.itt0, regs.itt1, regs.dtt0, regs.dtt1, m68k_getpc());
+    } else if (!want && mmujit_on) {
+        layer_off();
+        if (dbg)
+            printf("[MMUJIT] translation off pc=%08X\n", m68k_getpc());
+    }
+    /* the host pointer of the PC came from the old mapping */
+    m68k_setpc(m68k_getpc());
+    jit_flush();
+}
+
+/* the mode the tables are walked for is chosen per access (regs.s), so a
+ * supervisor/user switch needs nothing; reset turns translation off */
+void mmujit_reset(void)
+{
+    if (mmujit_on)
+        layer_off();
+    tables_flush();
+    nfault = 0;
+}

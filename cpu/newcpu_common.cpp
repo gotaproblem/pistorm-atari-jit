@@ -8,6 +8,7 @@
 #include "options.h"
 #include "memory.h"
 #include "newcpu.h"
+#include "mmu_jit.h"
 #include "cpummu.h"
 #include "cpummu030.h"
 #include "cpu_prefetch.h"
@@ -184,6 +185,11 @@ int m68k_move2c (int regno, uae_u32 *regp)
 			op_illg (0x4E7B);
 			return 0;
 		}
+		/* cfg `mmu jit`: TC, the TT registers and the root pointers
+		 * change the mapping */
+		if (mmujit_enabled && (regno == 3 || (regno >= 4 && regno <= 7) ||
+		                       regno == 0x806 || regno == 0x807))
+			mmujit_update();
 	}
 	return 1;
 }
