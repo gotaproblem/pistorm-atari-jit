@@ -37,6 +37,14 @@
 #define POP_MAX 10                      /* items on screen in a list    */
 
 static int open_, sel, top;
+
+/* the Help page (Help on the settings): every setting on the category in
+ * view, each with what it is for, scrolled to the selected one */
+#define HELP_COLS 76
+#define HELP_ROWS 14
+#define HELP_MAX  400
+static int help_on, help_top, help_n, help_tab;
+static struct { char text[HELP_COLS + 1]; int head; } help_ln[HELP_MAX];
 static char title[32];
 
 enum pop { POP_NONE = 0, POP_CAT, POP_VALUE, POP_EDIT };
@@ -304,8 +312,115 @@ static void draw_pop(void)
     }
 }
 
+static void help_add(const char *t, int len, int head)
+{
+    if (help_n >= HELP_MAX)
+        return;
+    if (len > HELP_COLS) len = HELP_COLS;
+    memcpy(help_ln[help_n].text, t, (size_t)len);
+    help_ln[help_n].text[len] = '\0';
+    help_ln[help_n].head = head;
+    help_n++;
+}
+
+/* lay out help_tab's settings; returns the line where key starts (-1) */
+static int help_build(const char *key)
+{
+    int at = -1;
+    help_n = 0;
+    for (int i = 0; i < se_tab_count(help_tab); i++) {
+        const char *k = se_tab_key(help_tab, i), *h = se_help(k);
+        const char *lab = sp_row_label(k, NULL);
+        char head[HELP_COLS + 1];
+        if (strcasecmp(lab, k))
+            snprintf(head, sizeof head, "%s  (%s)", lab, k);
+        else
+            snprintf(head, sizeof head, "%s", k);
+        if (help_n)
+            help_add("", 0, 0);
+        if (key && !strcasecmp(k, key))
+            at = help_n;
+        help_add(head, (int)strlen(head), 1);
+        if (!h)
+            h = "No help written for this one yet.";
+        /* word-wrap the paragraph into HELP_COLS - 2 */
+        while (*h) {
+            int w = HELP_COLS - 2, len = (int)strlen(h);
+            if (len > w) {
+                len = w;
+                while (len > 0 && h[len] != ' ') len--;
+                if (len == 0) len = w;
+            }
+            char ln[HELP_COLS + 1];
+            snprintf(ln, sizeof ln, "  %.*s", len, h);
+            help_add(ln, (int)strlen(ln), 0);
+            h += len;
+            while (*h == ' ') h++;
+        }
+    }
+    return at;
+}
+
+static void help_scroll(int to)
+{
+    int max = help_n - HELP_ROWS;
+    if (to > max) to = max;
+    if (to < 0) to = 0;
+    help_top = to;
+}
+
+static void help_open(void)
+{
+    struct spm_row r;
+    const char *key = NULL;
+    help_tab = spm_tab();
+    if (sel >= 0 && sel < nrows()) {
+        spm_row(sel, &r);
+        if (r.kind == SPM_KEY || r.kind == SPM_SLOT)
+            key = r.key;
+    }
+    int at = help_build(key);
+    help_scroll(at < 0 ? 0 : at);
+    help_on = 1;
+}
+
+static void help_tab_step(int d)
+{
+    help_tab = (help_tab + d + SE_TAB_N) % SE_TAB_N;
+    help_build(NULL);
+    help_top = 0;
+}
+
+static void help_draw(void)
+{
+    char line[96];
+    g_fill(WX + 2, WY + 1, WW, WH, C_TEXT);
+    g_fill(WX, WY, WW, WH, C_WHITE);
+    g_fill(WX, WY, WW, 11, C_ACCENT);
+    g_frame(WX, WY, WW, WH, C_TEXT);
+    snprintf(line, sizeof line, "Help - %s settings", se_tab_name(help_tab));
+    g_textn(WX + 6, WY + 2, line, 60, C_WHITE);
+    for (int i = 0; i < HELP_ROWS && help_top + i < help_n; i++) {
+        const int l = help_top + i;
+        g_textn(16, CAT_Y + 1 + i * ROW_H, help_ln[l].text, HELP_COLS,
+                help_ln[l].head ? C_ACCENT : C_TEXT);
+    }
+    if (help_top > 0)
+        g_text(WX + WW - 20, CAT_Y + 1, "^", C_ACCENT);
+    if (help_top + HELP_ROWS < help_n)
+        g_text(WX + WW - 20, CAT_Y + 1 + (HELP_ROWS - 1) * ROW_H, "v", C_ACCENT);
+    g_hline(WX + 4, FOOT_Y - 3, WW - 8, C_FACE);
+    button(16, FOOT_Y, "(ESC)Close", 0);
+    g_textn(16 + BTN_W + 12, FOOT_Y + 2,
+            "Up/Down scroll  Left/Right category  Help or Esc closes", 60, C_DIM);
+}
+
 void set_draw(void)
 {
+    if (help_on) {
+        help_draw();
+        return;
+    }
     char line[96];
     /* the window */
     g_fill(WX + 2, WY + 1, WW, WH, C_TEXT);
@@ -346,7 +461,7 @@ void set_draw(void)
         } else {
             box(VAL_X, y, VAL_W, r.value, !grey, 0, grey);
         }
-        const char *tail = r.why ? r.why : r.hint;
+        const char *tail = r.why ? r.why : r.hint ? r.hint : se_note(r.key);
         if (tail)
             g_textn(TAIL_X + 4, y + 1, tail, (WX + WW - TAIL_X - 12) / 8, C_DIM);
     }
@@ -361,7 +476,7 @@ void set_draw(void)
     button(16 + BTN_W + 8, FOOT_Y, "(ESC)Close", 0);
     if (spm_dirty())
         g_text(16 + 2 * (BTN_W + 8) + 4, FOOT_Y + 2, "unsaved changes", C_ACCENT);
-    g_textn(420, FOOT_Y + 2, "Enter change  Space on/off", 26, C_DIM);
+    g_textn(364, FOOT_Y + 2, "Enter change  Space on/off  Help", 33, C_DIM);
 
     if (pop == POP_CAT || pop == POP_VALUE)
         draw_pop();
@@ -382,6 +497,23 @@ static int try_close(void)
 
 int set_key(struct si_event k)
 {
+    if (help_on) {
+        switch (k.key) {
+        case SI_UP:    help_scroll(help_top - 1); break;
+        case SI_DOWN:  help_scroll(help_top + 1); break;
+        case SI_HOME:  help_scroll(0); break;
+        case SI_LEFT:  help_tab_step(-1); break;
+        case SI_RIGHT: help_tab_step(+1); break;
+        case SI_SPACE: case SI_ENTER: help_scroll(help_top + HELP_ROWS - 1); break;
+        case SI_ESC: case SI_SNAP: case SI_F1: help_on = 0; break;
+        default: break;
+        }
+        return 0;
+    }
+    if ((k.key == SI_SNAP || k.key == SI_F1) && pop == POP_NONE) {
+        help_open();                     /* Help: what the settings are for */
+        return 0;
+    }
     if (pop == POP_EDIT) {
         size_t n = strlen(edit);
         switch (k.key) {
@@ -435,6 +567,11 @@ static int inside(int x, int y, int rx, int ry, int rw, int rh)
 
 int set_click(int x, int y)
 {
+    if (help_on) {
+        if (inside(x, y, 16, FOOT_Y, BTN_W, 12))
+            help_on = 0;
+        return 0;
+    }
     if (pop == POP_CAT || pop == POP_VALUE) {
         int px, py, pw, ph;
         pop_rect(&px, &py, &pw, &ph);
@@ -538,6 +675,10 @@ int set_hover(int x, int y)
 
 int set_wheel(int x, int y, int n)
 {
+    if (help_on) {
+        help_scroll(help_top - 3 * n);
+        return 1;
+    }
     if (pop == POP_CAT || pop == POP_VALUE) {
         int max = pop_n - POP_MAX;
         pop_top -= n;

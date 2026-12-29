@@ -2042,6 +2042,7 @@ static void send_key_main(uint8_t scan, int pressed)
  *     (unless the reset quirk enabled both); joystick 1's fire is the
  *     right mouse button and travels in the F8 header (mouse_flush). */
 static _Atomic int joy_rbutton;            /* pad 0 fire while mouse on */
+static _Atomic int pad_mbuttons;           /* mapped mouse buttons (F8)  */
 static _Atomic int joy_last_pkt[2] = { -1, -1 };   /* declared above     */
 
 static int joy_send(int st_port, uint8_t state, uint8_t pad_buttons)
@@ -2086,6 +2087,23 @@ static int joy_send(int st_port, uint8_t state, uint8_t pad_buttons)
 static void joy_set_rbutton(int down)
 {
     atomic_store_explicit(&joy_rbutton, down, memory_order_relaxed);
+}
+
+/* a pad mapping's mouse_left / mouse_right, and a stick mapped
+ * stick_mouse: both ride on the mouse the IKBD reports (mouse_flush),
+ * with the user's own. Motion comes in ST counts; the accumulator is in
+ * host counts (mouse_flush divides by the mouse scale). Input thread,
+ * as in_state is. */
+static void joy_set_mbuttons(int buttons)
+{
+    atomic_store_explicit(&pad_mbuttons, buttons & 0x03, memory_order_relaxed);
+}
+
+static void joy_add_mouse(int dx, int dy)
+{
+    const int d = kbd_usb_mouse_div > 0 ? kbd_usb_mouse_div : 1;
+    in_state.dx += dx * d;
+    in_state.dy += dy * d;
 }
 
 static void joy_send_key(uint8_t st_scan, int pressed)
@@ -2161,7 +2179,8 @@ static void mouse_flush(void)
      * IKBD_DuplicateMouseFireButtons), so pad 0's fire rides in the F8
      * header here and is stripped from its $FF packets in joy_send(). */
     const int buttons = in_state.buttons |
-                        (atomic_load_explicit(&joy_rbutton, memory_order_relaxed) ? 0x01 : 0);
+                        (atomic_load_explicit(&joy_rbutton, memory_order_relaxed) ? 0x01 : 0) |
+                        atomic_load_explicit(&pad_mbuttons, memory_order_relaxed);
 
     if (paused || mode == MOUSE_OFF || mode == MOUSE_KEYCODE)
     {
@@ -2506,6 +2525,8 @@ int kbd_usb_init(int grab, int devices)
         static const joy_usb_emit_hooks h = {
             .send_joy        = joy_send,
             .set_joy_rbutton = joy_set_rbutton,
+            .set_pad_mbuttons = joy_set_mbuttons,
+            .add_pad_mouse   = joy_add_mouse,
             .send_key        = joy_send_key,
             .send_raw        = joy_send_raw,
             .standalone      = joy_standalone,

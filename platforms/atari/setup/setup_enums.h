@@ -109,6 +109,12 @@ const char *se_label(const char *key, int i);
 /* Where `val` sits in the list, or -1 (an unknown value, e.g. hand-edited). */
 int         se_index(const char *key, const char *val);
 
+/* A short note beside a setting's row (17 characters at most), or NULL. */
+const char *se_note(const char *key);
+
+/* What a setting is for, a paragraph for the Help page, or NULL. */
+const char *se_help(const char *key);
+
 #ifdef __cplusplus
 }
 #endif

@@ -699,6 +699,11 @@ static void run_relevance(void)
       CHECK(se_int_range("ym_lag_ms", &lo, &hi) && lo == 5 && hi == 200, "ym_lag_ms 5..200");
       CHECK(!se_int_range("rom", NULL, NULL), "rom has no range"); }
     CHECK(se_kind("lmc") == SE_K_SWITCH, "lmc is a switch");
+    CHECK(se_note("hbl") && strlen(se_note("hbl")) <= 17, "hbl's note fits the row");
+    CHECK(se_note("cpu") == NULL, "cpu has no note");
+    for (int t = 0; t < SE_TAB_N; t++)          /* every setting has help */
+        for (int i = 0; i < se_tab_count(t); i++)
+            CHECK(se_help(se_tab_key(t, i)) != NULL, "help for %s", se_tab_key(t, i));
     CHECK(se_kind("audio_frames") == SE_K_LIST && se_index("audio_frames", "2048") == 2, "audio_frames ladder");
     CHECK(se_off_value("lmc") && !strcmp(se_off_value("lmc"), "0"), "lmc off is 0");
     CHECK(!se_absent_on("blitter"), "no blitter line must follow the machine, not mean on");

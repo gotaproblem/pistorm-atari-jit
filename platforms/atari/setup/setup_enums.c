@@ -757,3 +757,113 @@ const char *se_default_word(const char *key, const char *machine)
         return "gamepad off";
     return "disabled";                          /* kbd: not "usb ..." = off */
 }
+
+/* ---- notes and help: what a setting is for --------------------------- */
+
+/* the one-line note beside a row (the value column's right): it must fit
+ * the 17 characters there */
+static const struct { const char *key, *note; } notes[] = {
+    { "hbl", "games on, APJ off" },
+};
+
+const char *se_note(const char *key)
+{
+    for (unsigned i = 0; key && i < sizeof notes / sizeof notes[0]; i++)
+        if (!strcasecmp(key, notes[i].key))
+            return notes[i].note;
+    return NULL;
+}
+
+/* The Help page: a paragraph per key, wrapped by the page. Taken from
+ * doc/PSCTRL-CFG.md and the code that reads each key. */
+static const struct { const char *key, *help; } helps[] = {
+    /* Machine */
+    { "engine", "Who runs the build. emulator: this emulator, with the JIT or the 68000 core. metal: stboxmetal, a plain 8 MHz ST emulated in the Pi that drives the board's real Shifter, YM and keyboard at the real beam's timing - for games and demos. A metal build takes the machine, its RAM and chips from the board." },
+    { "cpu", "The CPU the guest sees. 68000/68010 are 24-bit: no TT-RAM, no JIT. 68030 is the Falcon/TT CPU; 68040 is the fastest with the JIT. No line: a 68000." },
+    { "fpu", "A floating-point unit, for CPUs that can have one (68020 and up)." },
+    { "mmu", "Full MMU emulation for the CPU in use (68030/040/060), for guests that program their own page tables: Basilisk II, MagiCMac, MiNT memory protection. enabled forces the JIT off (about half interpreter speed). jit (68040/060) keeps the JIT on, for guests that set their tables once (Rayman on ct60); no access faults yet. Leave it off for APJ-OS." },
+    { "machine", "What the guest is told it is (the _MCH cookie) and which hardware is modelled around it: st, ste (STE video, DMA sound, blitter), megast (blitter), falcon (Falcon030 on the STE personality; pins the CPU to 68030), ct60 (Falcon with a CT60; pins 68060), tt (TT030; pins 68030)." },
+    { "stram_size", "The ST-RAM the guest sees. Set: the board's real RAM is probed and the largest real ST layout that fits is used - the real Shifter's display needs this. Not set: a flat 4 MB backed by the Pi (APJ-OS)." },
+    { "falcon_stram", "machine falcon only: a 14 MB Falcon, the extra ST-RAM in Pi memory. The screen must then be PSVIDEL or fVDI on HDMI - the real Shifter and real disk DMA only reach the first 4 MB." },
+    { "ttram", "TT-RAM (fast RAM) at $01000000, in the Pi's memory, up to the size chosen. Needs a 68020 or later. MiNT and the JIT both want it; PSVIDEL's video RAM needs it (or addr32)." },
+    { "blitter", "The ST BLiTTER. On: emulated in the Pi (works with or without a real one). real: the board's own chip. Off: hidden, TOS draws in software. Not set: follows the machine (on for STE, Mega ST and Falcon)." },
+    { "jit_power", "The JIT: 0 is the interpreter, 1-8 the JIT with a growing budget of compiled code run between checks for interrupts (256 to 32768). Higher is faster in big programs; lower answers interrupts sooner. 3 is the default." },
+    { "jit_cache", "The JIT's translation cache in KB. 16384 for big applications (APJ-OS). Means nothing with the JIT off." },
+    { "rom", "The TOS image. 256K and larger load at $E00000 (TOS 2/3/4, EmuTOS), 192K at $FC0000 (TOS 1.x). A bare name is looked for in the ROM folder." },
+    { "stbox_tos", "APJ-OS's ST Box (a sandboxed 68000 ST in a GEM window): the TOS it boots - TOS 1.04/2.06 or a 192/256K EmuTOS. The ARAnyM EmuTOS of the main machine will not boot the box." },
+    { "stbox_machine", "ST Box: st or ste, the box's default machine. An STE box wants an STE-aware TOS." },
+    { "stbox_floppy", "ST Box: the disk in its drive A: when it starts. pshostfs.st (AUTO\\PSHOSTFS.PRG) gives the box the hostfs drives (stbox_hostfs)." },
+    { "stbox_hostfs", "ST Box: the machine's hostfs drives inside the box. ro: all read-only; rw: as each hostfs line says; off: none. Needs PSHOSTFS.PRG in the AUTO folder of the disk the box boots." },
+    { "stbox_cpu_speed", "ST Box: the box's 68000 clock. 16mhz runs the CPU twice as fast while video, timers and sound keep the ST's 8 MHz bus time." },
+    { "stbox_ide0", "ST Box: its IDE master disk image. With a driver on the disk (HDDriver, AHDI) TOS 2.06 boots a full desktop in the box. A disk the main machine has attached is refused." },
+    { "stbox_ide1", "ST Box: its IDE slave disk image." },
+    { "stbox_acsi0", "ST Box: its ACSI ID 0 disk image." },
+    { "stbox_acsi1", "ST Box: its ACSI ID 1 disk image." },
+    { "cpu_compatible", "The prefetch-accurate 68000 core, whose bus-error frames carry the exact address - for software that works through bus-error traps (Spectre GCR). 68000 with the JIT off only; ticking it sets jit_power 0 and cpu_speed 8mhz." },
+    { "cpu_speed", "Run the interpreter at a real 68000 clock, for games and demos timed to the CPU: 8mhz (a real ST, paced to the board's own clock) or 16mhz. JIT off only. Not set: as fast as the Pi goes." },
+    /* Video */
+    { "vga", "An ET4000AX graphics card on HDMI, and the Atari driver it is built for. FVDI is APJ-OS's. Not set: no card, the ST screen is the display." },
+    { "native_hdmi", "Mirror the ST screen to HDMI, beam-exact: the whole frame with borders and overscan, raster splits to the pixel, at the ST's 50/60 Hz. Off: HDMI shows the logo and the real monitor is the display." },
+    { "hdmi_only", "The HDMI mirror is the only display: screen writes stay off the bus, so a game that flips screens no longer stalls the CPU. The ST's own video output is then not kept up to date. Needs native_hdmi." },
+    { "psvidel", "The Falcon's Videl and the SuperVidel on HDMI: Falcon and SV video modes, 112 MB of video RAM, the SuperBlitter. Armed by PSVIDEL.PRG in AUTO. Needs ttram or addr32." },
+    { "monitor", "What TOS is told is plugged in. mono lets software that needs 640x400 run on a colour setup (Spectre GCR) - watch it on HDMI. auto: the real monitor's wire." },
+    { "shifter", "Whether the HDMI mirror honours the STE's video registers (fine scroll, line offset). Follows the machine: st for an ST or Mega ST, ste for an STE." },
+    { "stbox_plane", "ST Box: force a DRM overlay plane for the box's picture. 0 is automatic." },
+    { "drm_dirtyband", "fVDI / graphics card on HDMI: copy only the band of the screen that changed each frame, not the whole screen. Leave on; off is for testing." },
+    { "drm_async", "fVDI / graphics card on HDMI: flip pages without waiting for the display's vertical blank. Less delay, may tear." },
+    { "fvdi_scale", "How an fVDI screen fills HDMI. fit: as large as keeps the aspect ratio, smoothed when not a whole multiple. integer: whole multiples, a black border. stretch: fill the display. fit_sharp: fit, never smoothed." },
+    { "vbl_refract_ns", "The shortest gap, in ns, between two VBL (level 4) interrupts. A second VBL sooner than this is held back, so a glitch on the line is not a frame. Default 5 ms." },
+    /* Sound */
+    { "ym2149", "The YM sound chip on HDMI too: the real chip still plays, and its register writes are copied to a YM emulated for HDMI. Any machine." },
+    { "dma_sound", "The STE's DMA sound on HDMI. STE, Falcon and CT60 machines only, where it is on unless switched off here." },
+    { "falcon_dsp", "The Falcon's DSP56001, its sound matrix, 16-bit sound DMA and codec, sound on HDMI. Armed by PSVIDEL.PRG." },
+    { "ym_gain", "The YM's volume on HDMI, in hundredths (100 = as the chip)." },
+    { "ym_lag_ms", "How far behind the CPU, in ms, the HDMI YM plays: room for the writes to arrive in time. Lower is tighter to the picture; too low crackles." },
+    { "lmc", "The STE's LMC1992 volume and tone chip, applied to DMA sound on HDMI. STE, Falcon and CT60 only." },
+    /* Input */
+    { "kbd", "A USB or Bluetooth keyboard and mouse on the Pi, fed to the ST as its own; the real keyboard and mouse keep working. Off: only the real ones." },
+    { "usb", "USB or Bluetooth game controllers as the ST's joysticks and STE joypads: pad 0 is joystick 1 and pad A, pad 1 joystick 0 and pad B." },
+    { "mouse_thresh", "The mouse threshold the IKBD reports with: movement smaller than this is held until it adds up. 0 is off." },
+    { "mouse_scale", "Multiplies the Pi mouse's movement before it reaches the ST. 1 is as the mouse reports." },
+    { "pad_map", "What the pad's buttons and sticks do in this build: one of STL's Pad mappings (M on the desktop). Not set: Normal." },
+    /* Drives */
+    { "ide", "The emulated IDE interface for the hdd images, at $F00000. Off: $F00000 is the real bus, so a real IDE interface on the ST works instead." },
+    { "hdd", "An IDE hard disk image, up to 8 (slot 0 should boot). Needs ide." },
+    { "acsi", "Emulated ACSI disks on the ST's DMA port, for AHDI/ICD/PP drivers and Spectre's Mac partitions, beside any real ACSI devices. .img: an Atari disk; .hfs: a Mac volume." },
+    { "fdd", "Floppy images in the emulated drives A: and B: (.st and raw read-write, .msa read-only). No images: the ST's real drives." },
+    { "hostfs", "A folder on the Pi as a GEMDOS drive letter (read-only with ro). Under MiNT through hostfs.xfs; under TOS or EmuTOS it needs PSHOSTFS.PRG in the boot drive's AUTO folder." },
+    /* Network */
+    { "network", "Networking for FreeMiNT through the ARAnyM ethernet NatFeat (nfeth.xif). The Pi side is set up after boot by netstart.sh." },
+    { "network_backend", "The network backend: tap." },
+    { "network_tap", "The Pi's TAP device: tap0." },
+    { "network_base", "Where the interface's registers appear to the guest: 0x00F10000." },
+    { "network_mac", "The guest's MAC address, if the built-in one must change." },
+    { "network_irq", "The interface's interrupt level, 1-7: 4." },
+    { "network_host_ip", "The Pi's address on the link to the Atari. Leave as installed." },
+    { "network_atari_ip", "The Atari's address on the link. Leave as installed." },
+    { "network_netmask", "The link's netmask." },
+    { "network_debug", "Log the network packets on the console." },
+    /* Tuning */
+    { "stram_cache", "Keep a copy of ST-RAM in the Pi and read from it, writing to the board only what the real hardware must see (low memory, the screen). Much faster." },
+    { "stram_direct", "Let the JIT read and write the ST-RAM copy directly. Faster again; breaks some software." },
+    { "addr32", "A 32-bit address bus without TT-RAM. Rarely needed on its own." },
+    { "comp_constjump", "JIT: follow jumps to fixed addresses into the same compiled block. Longer blocks; usually a little faster." },
+    { "compnf", "JIT: skip working out condition flags that are overwritten before anything reads them. Faster." },
+    { "compfpu", "JIT: compile FPU instructions too. Off: they run in the interpreter." },
+    { "blit_timed_ns", "How long, in ns, each emulated blitter bus access takes. 0: blits finish at once. For software that times the blitter." },
+    { "stbox_slice_cyc", "ST Box: the box's 68000 cycles per time slice on the Pi's interrupt core. Smaller is smoother next to the main machine, larger runs the box with less overhead." },
+    { "stbox_telemetry", "ST Box: print the box's timing statistics on the console." },
+    { "ipl_confirm_ns", "How long, in ns, a new interrupt level must hold before it counts. Filters glitches on the line; 0 takes every change at once." },
+    { "hbl", "HBL: the video chip's interrupt at the end of every scanline (level 2). Leave it on for TOS, games and demos - raster effects and code that waits for a line need it. Switch it off for APJ-OS (an ARAnyM EmuTOS: nothing there uses it): with it on, each line's HBL wakes MiNT from idle, and the taskbar reads 30-100% CPU on an idle desktop." },
+    { "blit_trace", "Trace this many blits on the console, then stop. 0: none." },
+    { "audio_frames", "The HDMI sound buffer, in sample frames. Bigger: fewer drop-outs, more delay. 2048 is the default." },
+    { "debug", "Console tracing, a list: verbose ipl irq mfp mfphub dmasnd acsi ide gemdos stram net ikbd hostfs. none: off." },
+};
+
+const char *se_help(const char *key)
+{
+    for (unsigned i = 0; key && i < sizeof helps / sizeof helps[0]; i++)
+        if (!strcasecmp(key, helps[i].key))
+            return helps[i].help;
+    return NULL;
+}
