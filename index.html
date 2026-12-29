@@ -1200,7 +1200,7 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
     <div class="sec-head" style="margin-bottom:0">
       <span class="eyebrow">Raspberry Pi 4, latest JIT</span>
       <h2>The same stock Pi 4, eleven weeks of JIT work later</h2>
-      <p>The same benchmark on the same Raspberry Pi 4B 2&nbsp;GB at its stock 1.5&nbsp;GHz, with the JIT as it stood on 29 December 2026. Set beside the October run on the same clock, it shows what the JIT work alone has gained. A stock Pi 4 now beats the October overclock to 2.1&nbsp;GHz on Dhrystone, CoreMark and the 3D frame rate.</p>
+      <p>The same benchmark on the same Raspberry Pi 4B 2&nbsp;GB at its stock 1.5&nbsp;GHz, with the JIT as it stood on 29 December 2026 and <code>jit_power 8</code> (32768 chain budget). Two power levels have been added since October, when the top was <code>jit_power 6</code> (8192). Set beside the October run on the same clock, it shows what the JIT work and the higher power level have gained together. A stock Pi 4 now beats the October overclock to 2.1&nbsp;GHz on Dhrystone, CoreMark and the 3D frame rate.</p>
     </div>
     <div class="hero-num">
       <div><span class="big">555×</span><span class="lbl">an 8&nbsp;MHz ST by Dhrystone 2.1, at a stock 1.5&nbsp;GHz (382× in October)</span></div>
@@ -1209,7 +1209,7 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
     </div>
 
     <div class="tbl-wrap"><table class="cmp">
-      <thead><tr><th>Test</th><th>1.5&nbsp;GHz, Oct 2026</th><th>1.5&nbsp;GHz, Dec 2026</th><th>Change</th><th>2.1&nbsp;GHz, Oct 2026</th></tr></thead>
+      <thead><tr><th>Test</th><th>1.5&nbsp;GHz, Oct 2026, power 6</th><th>1.5&nbsp;GHz, Dec 2026, power 8</th><th>Change</th><th>2.1&nbsp;GHz, Oct 2026, power 6</th></tr></thead>
       <tbody>
         <tr class="grp"><td colspan="5">Processor</td></tr>
         <tr><td>Dhrystone 2.1</td><td class="num">304.66 DMIPS</td><td class="num">442.05 DMIPS</td><td class="num">+45%</td><td class="num">423.55 DMIPS</td></tr>
@@ -1232,11 +1232,11 @@ HARNESS_STE=1 ROMS=roms GAMES=games \
         <tr><td>fVDI blit throughput</td><td class="num">407,547 KB/s</td><td class="num">472,941 KB/s</td><td class="num">+16%</td><td class="num">525,283 KB/s</td></tr>
       </tbody>
     </table></div>
-    <p class="caption">Same board, same clock, so every change here comes from the JIT. Compiled code with calls, branches and floating point gains most: Dhrystone +45%, CoreMark +42%, the 3D rasteriser +73%. Rasterising now takes 61% of a 3D frame, against 70% in October, so the fVDI blit (done on the Pi's side, +16%) is a larger share of what is left. ALU, ST-RAM and the mixed loop gain least: the ALU loop was already tight, and ST-RAM goes over the real bus. CoreMark 1.0 : 1499.250375 / GCC12.3.0 -O2 -m68020-60 / STACK, 13.3&nbsp;s. PSCTRL noted 7 JIT cache flushes, as before. The Pi ran at 46.2&nbsp;°C.</p>
+    <p class="caption">Same board, same clock, so every change here comes from the JIT: its code generation and the move from <code>jit_power 6</code> to <code>jit_power 8</code>. Compiled code with calls, branches and floating point gains most: Dhrystone +45%, CoreMark +42%, the 3D rasteriser +73%. Rasterising now takes 61% of a 3D frame, against 70% in October, so the fVDI blit (done on the Pi's side, +16%) is a larger share of what is left. ALU, ST-RAM and the mixed loop gain least: the ALU loop was already tight, and ST-RAM goes over the real bus. CoreMark 1.0 : 1499.250375 / GCC12.3.0 -O2 -m68020-60 / STACK, 13.3&nbsp;s. PSCTRL noted 7 JIT cache flushes, as before. The Pi ran at 46.2&nbsp;°C.</p>
 
     <figure style="margin:0;min-width:0">
       <a href="pi4-bench-dec.png" class="shot"><img src="pi4-bench-dec.png" width="1920" height="1080" loading="lazy" alt="The Bench tab of APJ-OS Settings on a stock Pi 4: Dhrystone 442.05 DMIPS (x554.7 ST), CoreMark 1499.25, FPU 554.80 MFLOPS, frame rate 2436.3 fps; the taskbar shows 46.2°C, 68040+FPU, Pi4B 2GB, APJ-OS v1.0"></a>
-      <figcaption class="caption">Pi 4B 2&nbsp;GB, stock 1.5&nbsp;GHz, 29 December 2026, 46.2&nbsp;°C. A screen dump from the machine.</figcaption>
+      <figcaption class="caption">Pi 4B 2&nbsp;GB, stock 1.5&nbsp;GHz, <code>jit_power 8</code>, 29 December 2026, 46.2&nbsp;°C. A screen dump from the machine.</figcaption>
     </figure>
   </div>
 </section>
