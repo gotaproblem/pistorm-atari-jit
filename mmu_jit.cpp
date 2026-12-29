@@ -263,10 +263,33 @@ static uae_u32 walk(uae_u32 a, int s, int write, int instr)
 }
 
 /* The rate of translated accesses that took the slow path (handlers),
- * printed every 4M of them: the first 8 lines after translation goes on,
- * all of them with PISTORM_MMU_JIT_DEBUG=1 */
+ * printed every 4M of them with a breakdown of why they were slow: the
+ * first 8 lines after translation goes on, all of them with
+ * PISTORM_MMU_JIT_DEBUG=1.
+ *   hw     the physical page is behind a C handler (ST-RAM, I/O) - slow
+ *          without the MMU too
+ *   cross  a word/long split at a 4 KB page boundary
+ *   nofill plain RAM but no inline entry (not shared by both modes, or
+ *          a write before the page's M bit was set)
+ *   filled plain RAM with an inline entry: the access came from code
+ *          that does not use the inline path (interpreted instructions,
+ *          exception stacking, the bank-call accessors)
+ * plus the four 64 KB physical banks with the most hw accesses. */
 #include <time.h>
 static uae_u64 nslow;
+static int in_cross;
+static unsigned c_hw, c_cross, c_nofill, c_filled, c_fault;
+static unsigned c_bank[65536];
+
+static void slow_classify(uae_u32 a, uae_u32 p, int write)
+{
+    if (in_cross) { c_cross++; return; }
+    uae_u8 g = grd_saved[p >> 16];
+    if (g & (write ? 2 : 1)) { c_hw++; c_bank[p >> 16]++; return; }
+    uintptr f = (write ? ftab_w : ftab_r)[a >> 12];
+    if (f == 1) c_nofill++; else c_filled++;
+}
+
 static void slow_count(void)
 {
     if (++nslow & ((1u << 22) - 1))
@@ -278,10 +301,25 @@ static void slow_count(void)
     clock_gettime(CLOCK_MONOTONIC, &t);
     if (t0.tv_sec) {
         double ms = (t.tv_sec - t0.tv_sec) * 1e3 + (t.tv_nsec - t0.tv_nsec) / 1e6;
-        printf("[MMUJIT] 4M slow accesses in %.0f ms (%.1f M/s), walks so far %llu\n",
-               ms, 4194.304 / ms, nwalk);
+        unsigned top[4] = {0, 0, 0, 0};
+        for (unsigned b = 0; b < 65536; b++)
+            for (int k = 0; k < 4; k++)
+                if (c_bank[b] > c_bank[top[k]]) {
+                    for (int j = 3; j > k; j--) top[j] = top[j - 1];
+                    top[k] = b;
+                    break;
+                }
+        printf("[MMUJIT] 4M slow accesses in %.0f ms (%.1f M/s), walks so far %llu: "
+               "hw %u cross %u nofill %u filled %u fault %u; hw banks",
+               ms, 4194.304 / ms, nwalk, c_hw, c_cross, c_nofill, c_filled, c_fault);
+        for (int k = 0; k < 4; k++)
+            if (c_bank[top[k]])
+                printf(" %04X0000:%u", top[k], c_bank[top[k]]);
+        printf("\n");
         fflush(stdout);
     }
+    c_hw = c_cross = c_nofill = c_filled = c_fault = 0;
+    memset(c_bank, 0, sizeof c_bank);
     t0 = t;
 }
 
@@ -292,10 +330,12 @@ static inline uae_u32 xd(uae_u32 a, int write, int *ok)
     uae_u32 e = tab[s][a >> 12];
     if (!(e & E_VALID) || (write && !(e & E_WRITE))) {
         e = walk(a, s, write, 0);
-        if (!e) { *ok = 0; return 0; }
+        if (!e) { *ok = 0; c_fault++; return 0; }
     }
     *ok = 1;
-    return (e & 0xfffff000) | (a & 0xfff);
+    uae_u32 p = (e & 0xfffff000) | (a & 0xfff);
+    slow_classify(a, p, write);
+    return p;
 }
 
 /* ------------------------------------------------------------------ */
@@ -310,16 +350,24 @@ uae_u32 mmujit_bget(uae_u32 a)
 
 uae_u32 mmujit_wget(uae_u32 a)
 {
-    if ((a & 0xfff) == 0xfff)                   /* crosses a page */
-        return (mmujit_bget(a) << 8) | mmujit_bget(a + 1);
+    if ((a & 0xfff) == 0xfff) {                 /* crosses a page */
+        in_cross++;
+        uae_u32 v = (mmujit_bget(a) << 8) | mmujit_bget(a + 1);
+        in_cross--;
+        return v;
+    }
     int ok; uae_u32 p = xd(a, 0, &ok);
     return ok ? mem_banks[p >> 16]->wget(p) : 0;
 }
 
 uae_u32 mmujit_lget(uae_u32 a)
 {
-    if ((a & 0xfff) > 0xffc)
-        return (mmujit_wget(a) << 16) | mmujit_wget(a + 2);
+    if ((a & 0xfff) > 0xffc) {
+        in_cross++;
+        uae_u32 v = (mmujit_wget(a) << 16) | mmujit_wget(a + 2);
+        in_cross--;
+        return v;
+    }
     int ok; uae_u32 p = xd(a, 0, &ok);
     return ok ? mem_banks[p >> 16]->lget(p) : 0;
 }
@@ -333,8 +381,10 @@ void mmujit_bput(uae_u32 a, uae_u32 v)
 void mmujit_wput(uae_u32 a, uae_u32 v)
 {
     if ((a & 0xfff) == 0xfff) {
+        in_cross++;
         mmujit_bput(a, (v >> 8) & 0xff);
         mmujit_bput(a + 1, v & 0xff);
+        in_cross--;
         return;
     }
     int ok; uae_u32 p = xd(a, 1, &ok);
@@ -344,8 +394,10 @@ void mmujit_wput(uae_u32 a, uae_u32 v)
 void mmujit_lput(uae_u32 a, uae_u32 v)
 {
     if ((a & 0xfff) > 0xffc) {
+        in_cross++;
         mmujit_wput(a, v >> 16);
         mmujit_wput(a + 2, v & 0xffff);
+        in_cross--;
         return;
     }
     int ok; uae_u32 p = xd(a, 1, &ok);
