@@ -193,6 +193,7 @@ static void fast_fill(uae_u32 page, uae_u32 e)
  * an instruction fetch (ITT instead of DTT). */
 static uae_u32 walk(uae_u32 a, int s, int write, int instr)
 {
+    nwalk++;
     uae_u32 page = a >> 12;
 
     /* transparent translation: identity, write-protected by its W bit */
@@ -258,8 +259,28 @@ static uae_u32 walk(uae_u32 a, int s, int write, int instr)
     return e;
 }
 
+/* PISTORM_MMU_JIT_DEBUG=1: the rate of translated accesses that took
+ * the slow path (handlers), printed every 4M of them */
+#include <time.h>
+static uae_u64 nslow, nwalk;
+static void slow_count(void)
+{
+    if (!dbg || (++nslow & ((1u << 22) - 1)))
+        return;
+    static struct timespec t0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    if (t0.tv_sec) {
+        double ms = (t.tv_sec - t0.tv_sec) * 1e3 + (t.tv_nsec - t0.tv_nsec) / 1e6;
+        printf("[MMUJIT] 4M slow accesses in %.0f ms (%.1f M/s), walks so far %llu\n",
+               ms, 4194.304 / ms, (unsigned long long)nwalk);
+    }
+    t0 = t;
+}
+
 static inline uae_u32 xd(uae_u32 a, int write, int *ok)
 {
+    slow_count();
     int s = regs.s ? 1 : 0;
     uae_u32 e = tab[s][a >> 12];
     if (!(e & E_VALID) || (write && !(e & E_WRITE))) {
