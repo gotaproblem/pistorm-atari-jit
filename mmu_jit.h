@@ -19,6 +19,6 @@ void mmujit_init(int enable);
 void mmujit_update(void);
 void mmujit_reset(void);
 void mmujit_flushed(void);
-int mmujit_grd_set(unsigned page, uae_u8 v);
+int mmujit_grd_set(unsigned page, const addrbank *b);
 
 #endif

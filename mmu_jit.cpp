@@ -487,12 +487,15 @@ static void layer_on(void)
     fast_ok = !nofast && pistorm_jit_e68_active();
     mmujit_fast = fast_ok;
     special_mem_default = fast_ok ? 0 : (S_READ | S_WRITE | S_N_ADDR);
+    if (fast_ok)
+        bank_flags_clear();
     mmujit_on = 1;
 }
 
 static void layer_off(void)
 {
     mmujit_on = 0;
+    bank_flags_restore();
     mmujit_fast = fast_ok = 0;
     special_mem_default = 0;
     regs.mem_banks = mem_banks_saved;
@@ -502,10 +505,60 @@ static void layer_off(void)
 
 /* jit_grd_set (pistorm_natmem.cpp) while translation is on: the real
  * value goes into the copy that comes back when it goes off */
-int mmujit_grd_set(unsigned page, uae_u8 v)
+/* While the inline path is in use, the JIT's trace loop must not mark
+ * instructions "special" from the bank behind the LOGICAL address
+ * (get_*_jit/put_*_jit in memory.h OR in mem_banks[logical]->jit_*_flag):
+ * a page mapped from ST-RAM's addresses onto FastRAM would compile to the
+ * bank-call path for ever - Rayman's whole working set did. The inline
+ * path tests the translated page at run time, so the flags are zeroed in
+ * every bank while it is on and restored when it goes off. */
+#define MAXB 256
+static struct { addrbank *b; int rf, wf; } bsave[MAXB];
+static int nbsave;
+
+static void bank_flags_clear(void)
+{
+    nbsave = 0;
+    for (int i = 0; i < MEMORY_BANKS; i++) {
+        addrbank *b = mem_banks[i];
+        if (!b || (!b->jit_read_flag && !b->jit_write_flag))
+            continue;
+        int k;
+        for (k = 0; k < nbsave && bsave[k].b != b; k++) ;
+        if (k < nbsave)
+            continue;
+        if (nbsave == MAXB) {
+            fprintf(stderr, "[MMUJIT] more than %d special banks - left as they are\n", MAXB);
+            break;
+        }
+        bsave[nbsave].b = b;
+        bsave[nbsave].rf = b->jit_read_flag;
+        bsave[nbsave].wf = b->jit_write_flag;
+        nbsave++;
+        b->jit_read_flag = b->jit_write_flag = 0;
+    }
+}
+
+static void bank_flags_restore(void)
+{
+    for (int k = 0; k < nbsave; k++) {
+        bsave[k].b->jit_read_flag = bsave[k].rf;
+        bsave[k].b->jit_write_flag = bsave[k].wf;
+    }
+    nbsave = 0;
+}
+
+/* jit_grd_set (pistorm_natmem.cpp) while translation is on: the guard
+ * value from the bank's real flags goes into the copy restored when
+ * translation goes off */
+int mmujit_grd_set(unsigned page, const addrbank *b)
 {
     if (!mmujit_on)
         return 0;
+    int rf = b->jit_read_flag, wf = b->jit_write_flag;
+    for (int k = 0; k < nbsave; k++)
+        if (bsave[k].b == b) { rf = bsave[k].rf; wf = bsave[k].wf; break; }
+    uae_u8 v = (uae_u8)((rf ? 1 : 0) | (wf ? 2 : 0));
     if (grd_saved[page] != v) {
         grd_saved[page] = v;
         tables_flush();                 /* inline entries came from the old value */

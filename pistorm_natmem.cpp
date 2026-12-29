@@ -6107,9 +6107,9 @@ __attribute__((constructor)) static void jit_grd_tab_init(void)
 extern "C" { uae_u32 jit_fast_base = 0, jit_fast_len = 0; }
 static inline void jit_grd_set(unsigned page, const addrbank *b)
 {
-    uae_u8 v = (uae_u8)((b->jit_read_flag ? 1 : 0) | (b->jit_write_flag ? 2 : 0));
-    if (mmujit_grd_set(page, v))      /* translation on: kept for later */
+    if (mmujit_grd_set(page, b))      /* translation on: kept for later */
         return;
+    uae_u8 v = (uae_u8)((b->jit_read_flag ? 1 : 0) | (b->jit_write_flag ? 2 : 0));
     jit_grd_tab[page] = v;
     if (v && jit_fast_len &&
         (uae_u32)(page << 16) - jit_fast_base < jit_fast_len)
