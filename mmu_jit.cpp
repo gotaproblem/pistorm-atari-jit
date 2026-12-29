@@ -260,13 +260,16 @@ static uae_u32 walk(uae_u32 a, int s, int write, int instr)
     return e;
 }
 
-/* PISTORM_MMU_JIT_DEBUG=1: the rate of translated accesses that took
- * the slow path (handlers), printed every 4M of them */
+/* The rate of translated accesses that took the slow path (handlers),
+ * printed every 4M of them: the first 8 lines after translation goes on,
+ * all of them with PISTORM_MMU_JIT_DEBUG=1 */
 #include <time.h>
 static uae_u64 nslow;
 static void slow_count(void)
 {
-    if (!dbg || (++nslow & ((1u << 22) - 1)))
+    if (++nslow & ((1u << 22) - 1))
+        return;
+    if (!dbg && nslow > (9ull << 22))
         return;
     static struct timespec t0;
     struct timespec t;
@@ -275,6 +278,7 @@ static void slow_count(void)
         double ms = (t.tv_sec - t0.tv_sec) * 1e3 + (t.tv_nsec - t0.tv_nsec) / 1e6;
         printf("[MMUJIT] 4M slow accesses in %.0f ms (%.1f M/s), walks so far %llu\n",
                ms, 4194.304 / ms, nwalk);
+        fflush(stdout);
     }
     t0 = t;
 }
@@ -476,6 +480,7 @@ void mmujit_update(void)
         want = 0;
     tables_flush();
     if (want && !mmujit_on) {
+        nslow = 0;
         layer_on();
         printf("[MMUJIT] translation ON (%s): TC=%04X URP=%08X SRP=%08X ITT0=%08X ITT1=%08X "
                "DTT0=%08X DTT1=%08X pc=%08X\n", fast_ok ? "inline" : "handlers", regs.tcr & 0xffff, regs.urp, regs.srp,
