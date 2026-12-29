@@ -35,10 +35,14 @@ STATIC_INLINE int comp_fp_get (uae_u32 opcode, uae_u16 extra, int treg)
 
 	if (size == 3 || size == 7) /* 3 = packed decimal, 7 is not defined */
 		return -1;
-	/* cfg `mmu jit`: the extended and double forms use direct natmem
-	 * (raw_fp_*), which is not translated - fail before any code is
-	 * emitted, so (An)+ / -(An) are not adjusted twice */
-	if (mmujit_on && (size == 2 || size == 5) && mode >= 2)
+	/* The extended memory form (raw_fp_*) reads natmem directly, with no
+	 * guard: an address in no memory bank was a host SIGSEGV that killed
+	 * the emulator (Speedometer's FPU test under Basilisk II, A5 =
+	 * $2004EC80) where the 68k takes a bus error - and it is not
+	 * translated under cfg `mmu jit`. Leave it to the interpreter, before
+	 * any code is emitted so (An)+ / -(An) are not adjusted twice. The
+	 * double form goes through readlong below. */
+	if (size == 2 && mode >= 2 && !(mode == 7 && reg == 4))
 		return -1;
 	switch (mode) {
 		case 0: /* Dn */
@@ -196,8 +200,11 @@ STATIC_INLINE int comp_fp_get (uae_u32 opcode, uae_u16 extra, int treg)
   		readword (S1, S2);
 			fmov_w_rr (treg, S2);
   		return 1;
-		case 5: /* Double */
-		  fp_to_double_rm (treg, S1);
+		case 5: /* Double: two guarded longs, high first */
+		  lea_l_brr (S3, S1, 4);
+		  readlong (S1, S2);
+		  readlong (S3, S1);
+		  fmov_d_rrr (treg, S1, S2);
   		return 2;
 		case 6: /* Byte */
   		readbyte (S1, S2);
@@ -219,10 +226,8 @@ STATIC_INLINE int comp_fp_put (uae_u32 opcode, uae_u16 extra)
 
 	if (size == 3 || size == 7) /* 3 = packed decimal, 7 is not defined */
 		return -1;
-	/* cfg `mmu jit`: the extended and double forms use direct natmem
-	 * (raw_fp_*), which is not translated - fail before any code is
-	 * emitted, so (An)+ / -(An) are not adjusted twice */
-	if (mmujit_on && (size == 2 || size == 5) && mode >= 2)
+	/* the extended memory form writes natmem directly (see comp_fp_get) */
+	if (size == 2 && mode >= 2)
 		return -1;
 	switch (mode) {
 		case 0: /* Dn */
@@ -303,8 +308,11 @@ STATIC_INLINE int comp_fp_put (uae_u32 opcode, uae_u16 extra)
 		  fmov_to_w_rr(S2, sreg);
 		  writeword_clobber (S1, S2);
 		  return 0;
-		case 5: /* Double */
-			fp_from_double_mr(S1, sreg);
+		case 5: /* Double: two guarded longs, high first */
+		  fmov_to_d_rrr (S2, S3, sreg);
+		  writelong (S1, S3);
+		  lea_l_brr (S1, S1, 4);
+		  writelong (S1, S2);
 		  return 0;
 		case 6: /* Byte */
       fmov_to_b_rr(S2, sreg);
@@ -600,10 +608,10 @@ void comp_fpp_opp (uae_u32 opcode, uae_u16 extra)
 					  FAIL (1); 
             return;
 				}
-				if (mmujit_on) {   /* FMOVEM uses direct natmem */
-					FAIL (1);
-					return;
-				}
+				/* FMOVEM addresses natmem directly, unguarded: a bad
+				 * address was a host SIGSEGV - interpreter */
+				FAIL (1);
+				return;
 				ad = comp_fp_adr (opcode);
 				if (ad < 0) {
 					m68k_setpc (m68k_getpc () - 4);
@@ -657,10 +665,10 @@ void comp_fpp_opp (uae_u32 opcode, uae_u16 extra)
 					  FAIL (1); 
             return;
 				}
-				if (mmujit_on) {   /* FMOVEM uses direct natmem */
-					FAIL (1);
-					return;
-				}
+				/* FMOVEM addresses natmem directly, unguarded: a bad
+				 * address was a host SIGSEGV - interpreter */
+				FAIL (1);
+				return;
 				ad = comp_fp_adr (opcode);
 				if (ad < 0) {
 					m68k_setpc (m68k_getpc () - 4);
