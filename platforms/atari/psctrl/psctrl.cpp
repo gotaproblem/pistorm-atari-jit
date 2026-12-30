@@ -631,6 +631,22 @@ uint32_t psctrl_getint(uint32_t index)
       return tt_ram_available ? tt_ram_size : 0;
     case PS_CFG_BLITTER:
       return (uint32_t)pistorm_get_blitter_mode();
+    case PS_CFG_JIT_POWER: {
+      /* as STL's jit_power: the budget on the log2 ladder, 0 = off */
+      if (!currprefs.cachesize)
+        return 0;
+      int n = 1, m = 256;
+      while (m < pst_pissoff_mult && n < 8) { m <<= 1; n++; }
+      return (uint32_t)n;
+    }
+    case PS_CFG_ENGINE:
+      return 0;
+    case PS_CFG_MACHINE: {
+      const int k = emulator_config_machine_kind();
+      if (k == 3 && emulator_config_ct60())
+        return 5;
+      return (uint32_t)k;                 /* -1: no `machine` line */
+    }
 
     /* sampled guest/JIT statistics */
     case PS_STAT_EPOCH:

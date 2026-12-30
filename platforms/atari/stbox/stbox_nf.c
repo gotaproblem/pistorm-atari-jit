@@ -50,8 +50,11 @@ uint32_t stbox_hostdos_call(uint32_t subid, const uint32_t *p);
 #define NF_ID       0x7300
 #define NF_CALL     0x7301
 #define NF_HOSTDOS  0x00100000u      /* our ID; sub-op in the low 20 bits */
+#define NF_PSCTRL   0x00200000u      /* metal: PSCTRL's identity answers  */
 
 static int g_debug;
+static int g_hostfs_any;                 /* drives given: HOSTDOS answers  */
+static int g_metal, g_metal_mach, g_metal_blit;   /* stbox_nf_metal()    */
 
 static uint32_t rd32(uint32_t a)
 {
@@ -196,7 +199,11 @@ int stbox_nf_illg(int opcode)
             if (!c) break;
         }
         name[i] = 0;
-        if (strcmp(name, "HOSTDOS")) {
+        if (g_metal && !strcmp(name, "PSCTRL")) {
+            m68k_set_reg(M68K_REG_D0, NF_PSCTRL);
+            return 1;
+        }
+        if (strcmp(name, "HOSTDOS") || !g_hostfs_any) {
             if (g_debug) printf("[HOSTDOS] NF_ID \"%s\": not here - illegal instruction\n", name);
             return 0;                        /* not ours: illegal, as on an ST */
         }
@@ -205,6 +212,22 @@ int stbox_nf_illg(int opcode)
     }
     if (opcode == NF_CALL) {
         const uint32_t id = rd32(sp + 4);
+        if (g_metal && (id & 0xFFF00000u) == NF_PSCTRL) {
+            /* the PSCTRL a metal run can answer: what PSSYSINF asks
+             * (psctrl.h): 5 blitter, 6 JIT power, 7 engine, 8 machine */
+            uint32_t r = 0xFFFFFFFFu;
+            if ((id & 0xFFFFFu) == 0)
+                r = 1;                           /* VERSION */
+            else if ((id & 0xFFFFFu) == 1)
+                switch (rd32(sp + 8)) {
+                case 5: r = g_metal_blit ? 1 : 0; break;   /* the board's chip */
+                case 6: r = 0; break;                      /* no JIT */
+                case 7: r = 1; break;                      /* metal */
+                case 8: r = (uint32_t)g_metal_mach; break;
+                }
+            m68k_set_reg(M68K_REG_D0, r);
+            return 1;
+        }
         if ((id & 0xFFF00000u) != NF_HOSTDOS) {
             if (g_debug) printf("[HOSTDOS] NF_CALL id %08X: not ours - illegal instruction\n", id);
             return 0;
@@ -246,6 +269,15 @@ int stbox_nf_hostfs_init(const stbox_nf_drive_t *drv, int n, int debug)
     stbox_nf_quiesce();                  /* nothing in flight over the reset */
     g_debug = debug;
     stbox_hostdos_init(d, &mem, debug_on);
-    stbox_illg_fn = any ? stbox_nf_illg : NULL;
+    g_hostfs_any = any;
+    stbox_illg_fn = (any || g_metal) ? stbox_nf_illg : NULL;
     return any;
+}
+
+void stbox_nf_metal(int machine, int blitter)
+{
+    g_metal = 1;
+    g_metal_mach = machine;
+    g_metal_blit = blitter;
+    stbox_illg_fn = stbox_nf_illg;
 }

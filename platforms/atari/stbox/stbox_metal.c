@@ -2178,6 +2178,8 @@ int main(int argc, char **argv)
     stbox_core_set_machine(g_ste);
     stbox_core_set_blitter(g_blit);
     stbox_core_set_dmasnd(g_dmasnd);
+    /* PSSYSINF's PSCTRL questions; before setup, which hands the hook to the CPU */
+    stbox_nf_metal(g_ste ? 1 : g_blit ? 2 : 0, g_blit);
     if (stbox_core_setup(ram, g_ram_bytes, rom, (uint32_t)rsz)) { printf("box setup failed (ROM?)\n"); return 1; }
     if (g_ndisks) {
         uint32_t sz = 0;

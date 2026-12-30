@@ -45,6 +45,13 @@ enum psctrl_stat_index {
   PS_CFG_BLITTER        = 5,    /* the $FF8A00 blitter in force: 0 none
                                  * (the page is hidden), 1 the board's
                                  * real chip, 2 emulated in the Pi      */
+  PS_CFG_JIT_POWER      = 6,    /* 0 the interpreter, 1-8 the JIT power
+                                 * (budget 256 << (n-1))               */
+  PS_CFG_ENGINE         = 7,    /* 0 this emulator, 1 metal (stboxmetal,
+                                 * answered by its stbox_nf.c)          */
+  PS_CFG_MACHINE        = 8,    /* the cfg's machine: 0 st, 1 ste, 2
+                                 * megast, 3 falcon, 4 tt, 5 ct60;
+                                 * -1 none given                        */
 
   PS_STAT_EPOCH         = 32,   /* snapshot serial, bumps every 500 ms */
   PS_STAT_CACHE_USED    = 39,   /* translation cache bytes in use      */
