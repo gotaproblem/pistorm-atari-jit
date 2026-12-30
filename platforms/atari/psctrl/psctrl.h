@@ -52,6 +52,8 @@ enum psctrl_stat_index {
   PS_CFG_MACHINE        = 8,    /* the cfg's machine: 0 st, 1 ste, 2
                                  * megast, 3 falcon, 4 tt, 5 ct60;
                                  * -1 none given                        */
+  PS_CFG_MMU            = 9,    /* the CPU's MMU: 0 off (not emulated),
+                                 * 1 full (interpreter), 2 `mmu jit`    */
 
   PS_STAT_EPOCH         = 32,   /* snapshot serial, bumps every 500 ms */
   PS_STAT_CACHE_USED    = 39,   /* translation cache bytes in use      */

@@ -194,7 +194,8 @@ GETINT index namespace (full list in `platforms/atari/psctrl/psctrl.h`):
 5 `PS_CFG_BLITTER`: the blitter in force - 0 none, 1 the real chip, 2
 emulated; 6 `PS_CFG_JIT_POWER`: 0 the interpreter, 1-8 the JIT power; 7
 `PS_CFG_ENGINE`: 0 this emulator, 1 metal; 8 `PS_CFG_MACHINE`: 0 st, 1 ste,
-2 megast, 3 falcon, 4 tt, 5 ct60, -1 no `machine` line). Under metal
+2 megast, 3 falcon, 4 tt, 5 ct60, -1 no `machine` line; 9 `PS_CFG_MMU`: 0
+off, 1 full MMU emulation, 2 `mmu jit`). Under metal
 (stboxmetal) the box's own NatFeats answer PSCTRL with 0 VERSION and 1
 GETINT for 5-8 only (blitter 1 or 0 from the board, power 0, engine 1,
 machine st / ste / megast from the board);

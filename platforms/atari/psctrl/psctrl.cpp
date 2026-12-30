@@ -604,6 +604,7 @@ void psctrl_sampler_start(void)
 
 extern "C" bool tt_ram_available;     /* emulator.c */
 extern "C" int pistorm_get_blitter_mode(void);   /* pistorm_natmem.cpp */
+extern int mmujit_enabled;                       /* mmu_jit.cpp */
 extern "C" uint32_t tt_ram_size;
 
 uint32_t psctrl_getint(uint32_t index)
@@ -641,6 +642,8 @@ uint32_t psctrl_getint(uint32_t index)
     }
     case PS_CFG_ENGINE:
       return 0;
+    case PS_CFG_MMU:
+      return mmujit_enabled ? 2 : currprefs.mmu_model ? 1 : 0;
     case PS_CFG_MACHINE: {
       const int k = emulator_config_machine_kind();
       if (k == 3 && emulator_config_ct60())

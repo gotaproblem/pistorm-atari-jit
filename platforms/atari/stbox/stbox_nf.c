@@ -224,6 +224,7 @@ int stbox_nf_illg(int opcode)
                 case 6: r = 0; break;                      /* no JIT */
                 case 7: r = 1; break;                      /* metal */
                 case 8: r = (uint32_t)g_metal_mach; break;
+                case 9: r = 0; break;                      /* a 68000: no MMU */
                 }
             m68k_set_reg(M68K_REG_D0, r);
             return 1;
