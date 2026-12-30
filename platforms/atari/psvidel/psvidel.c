@@ -966,9 +966,39 @@ int psvidel_hw_write(uint32_t a, uint32_t v, int size)
     return 0;
 }
 
+/* PISTORM_PSVIDEL_BEAM=1: the first 400 writes to the display base
+ * ($FF8201/03/0D) and the video address counter ($FF8205/07/09), each
+ * with the time since the last VBL - a split screen that re-points the
+ * picture part-way down the frame shows here as a counter write at the
+ * same point every frame. PISTORM_PSVIDEL_BEAM_VWRAP=<n>: only while
+ * VWRAP is n (a game's own mode, so a menu does not use the 400 up). */
+static void beam_trace(uint32_t a, uint32_t v, int size)
+{
+    static int left = -1;
+    if (left < 0) {
+        const char *e = getenv("PISTORM_PSVIDEL_BEAM");
+        left = (e && *e == '1') ? 400 : 0;
+    }
+    if (!left)
+        return;
+    uint32_t end = a + (uint32_t)size;
+    if (end <= 0xFF8201u || a >= 0xFF820Eu)
+        return;
+    const char *m = getenv("PISTORM_PSVIDEL_BEAM_VWRAP");   /* only in this mode */
+    if (m && *m && (rw(0x10) & 0x3FFu) != (uint32_t)strtoul(m, NULL, 0))
+        return;
+    left--;
+    uint64_t vbl = __atomic_load_n(&g_vbl_ns, __ATOMIC_ACQUIRE);
+    uint64_t dt = vbl ? now_ns() - vbl : 0;
+    fprintf(stderr, "[PSVIDEL] beam: frame %u +%6.3f ms (~VGA line %3u)  W.%d $%06X = $%0*X  base $%06X\n",
+            (unsigned)(__atomic_load_n(&g_vseq, __ATOMIC_RELAXED) / 2), dt / 1e6,
+            (unsigned)(dt / 31778u), size, (unsigned)a, size * 2, (unsigned)v, (unsigned)S.phys);
+}
+
 void psvidel_video_snoop(uint32_t a, uint32_t v, int size)
 {
     int changed = 0;
+    beam_trace(a, v, size);
     /* split into bytes: base regs are on odd addresses */
     for (int i = 0; i < size; i++) {
         uint32_t b = a + (uint32_t)i;
