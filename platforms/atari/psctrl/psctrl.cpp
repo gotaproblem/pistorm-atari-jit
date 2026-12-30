@@ -603,6 +603,8 @@ void psctrl_sampler_start(void)
 /* --- the indexed read -------------------------------------------------- */
 
 extern "C" bool tt_ram_available;     /* emulator.c */
+extern "C" int pistorm_get_blitter_mode(void);   /* pistorm_natmem.cpp */
+extern int mmujit_enabled;                       /* mmu_jit.cpp */
 extern "C" uint32_t tt_ram_size;
 
 uint32_t psctrl_getint(uint32_t index)
@@ -628,6 +630,26 @@ uint32_t psctrl_getint(uint32_t index)
        * vetoes it on a 68000/010. FASTRAM.PRG hands this to Maddalt under
        * Falcon TOS - a size past the mapping would crash the guest. */
       return tt_ram_available ? tt_ram_size : 0;
+    case PS_CFG_BLITTER:
+      return (uint32_t)pistorm_get_blitter_mode();
+    case PS_CFG_JIT_POWER: {
+      /* as STL's jit_power: the budget on the log2 ladder, 0 = off */
+      if (!currprefs.cachesize)
+        return 0;
+      int n = 1, m = 256;
+      while (m < pst_pissoff_mult && n < 8) { m <<= 1; n++; }
+      return (uint32_t)n;
+    }
+    case PS_CFG_ENGINE:
+      return 0;
+    case PS_CFG_MMU:
+      return mmujit_enabled ? 2 : currprefs.mmu_model ? 1 : 0;
+    case PS_CFG_MACHINE: {
+      const int k = emulator_config_machine_kind();
+      if (k == 3 && emulator_config_ct60())
+        return 5;
+      return (uint32_t)k;                 /* -1: no `machine` line */
+    }
 
     /* sampled guest/JIT statistics */
     case PS_STAT_EPOCH:
