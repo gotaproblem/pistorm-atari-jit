@@ -1234,7 +1234,8 @@ static int pub_read(psvidel_frame_t *f)
 
 /* PISTORM_PSVIDEL_DUMP=<dir>: every 2 s, the ST-RAM frame the VBL just
  * latched, as the guest left it in the Pi's copy of ST-RAM, written to
- * <dir>/psv-NNN.ppm (16-bit truecolour frames, the first 12). Tells a
+ * <dir>/psv-NNN.ppm (16-bit truecolour frames) or psv-NNN.raw with the
+ * Videl registers in the log (any other depth), the first 12. Tells a
  * frame the guest never drew from one the display path loses. */
 static void psv_dump(const psvidel_frame_t *f, const uint8_t *src)
 {
@@ -1247,13 +1248,35 @@ static void psv_dump(const psvidel_frame_t *f, const uint8_t *src)
         if (dir && !*dir)
             dir = NULL;
     }
-    if (!dir || n >= 12 || f->fmt != PSV_FMT_RGB565 || !f->w || !f->h || f->w > 2048 || f->h > 2048)
+    if (!dir || n >= 12 || !f->w || !f->h || f->w > 2048 || f->h > 2048)
         return;
     uint64_t t = now_ns();
     if (last && t - last < 2000000000ull)
         return;
     last = t;
     char path[512];
+    if (f->fmt != PSV_FMT_RGB565) {
+        /* planar/other: the raw bytes (pitch x lines) and the registers
+         * that set them, to decode offline at other widths and depths */
+        snprintf(path, sizeof path, "%s/psv-%03d.raw", dir, n++);
+        FILE *fr = fopen(path, "wb");
+        if (!fr)
+            return;
+        fwrite(src, 1, (size_t)f->pitch * f->h, fr);
+        fclose(fr);
+        snprintf(path, sizeof path, "%s/psv-%03d.pal", dir, n - 1);
+        if ((fr = fopen(path, "wb"))) {     /* $FF9800: R, G, 0, B x 256 */
+            fwrite(S.pal, 1, sizeof S.pal, fr);
+            fclose(fr);
+        }
+        fprintf(stderr, "[PSVIDEL] dump %s: %ux%u %u-bit pitch %u base $%06X - VWRAP $%04X "
+                "offset $%04X SPSHIFT $%04X VCO $%04X VMODE $%04X HHT $%03X HDB $%03X "
+                "HDE $%03X VDB $%03X VDE $%03X hscroll %u\n", path, (unsigned)f->w,
+                (unsigned)f->h, (unsigned)f->bpp, (unsigned)f->pitch, (unsigned)f->base,
+                rw(0x10), rw(0x0E), rw(0x66), rw(0xC2), rw(0xC0), rw(0x82), rw(0x88), rw(0x8A),
+                rw(0xA8), rw(0xAA), (unsigned)f->hscroll);
+        return;
+    }
     snprintf(path, sizeof path, "%s/psv-%03d.ppm", dir, n++);
     FILE *fp = fopen(path, "wb");
     if (!fp)
