@@ -103,6 +103,21 @@ static int               g_vpub_active;
 static volatile uint64_t g_vbl_ns;
 static uint32_t          g_base_changes;    /* screen flips seen (diag)  */
 
+/* A split screen: the guest writes the video address counter
+ * ($FF8205/07/09) part-way down the frame, and the Videl fetches the
+ * rest of the picture from there (Pinball Fantasies AGA: 35 lines of
+ * scoreboard, then the table at its scroll position). The line it
+ * happened on is the board's own beam: its MMU counter, read when the
+ * first counter byte is written, minus the base, over the ST line
+ * length - the MFP's Timer B, which times such a split, counts that
+ * same board's display lines. Kept per frame (the CPU thread fills
+ * g_split_cur; the VBL takes it as g_split for the frame it latches,
+ * one frame late - a game does it again every frame). */
+static uint8_t           g_ctr_hi, g_ctr_mid, g_ctr_lo;
+static volatile uint32_t g_split_cur_line, g_split_cur_addr;   /* line+1, 0 = none */
+static uint32_t          g_split_line, g_split_addr;           /* VBL-latched      */
+extern uint8_t ps_read_8(uint32_t address) __attribute__((weak));   /* absent in host tests */
+
 /* ...and its ST-RAM CONTENT as it stood at that VBL. The render thread
  * runs at its own rate and read the guest's screen live, so a game that
  * erases and redraws its sprites right after the VBL was sampled mid-
@@ -966,9 +981,39 @@ int psvidel_hw_write(uint32_t a, uint32_t v, int size)
     return 0;
 }
 
+/* PISTORM_PSVIDEL_BEAM=1: the first 400 writes to the display base
+ * ($FF8201/03/0D) and the video address counter ($FF8205/07/09), each
+ * with the time since the last VBL - a split screen that re-points the
+ * picture part-way down the frame shows here as a counter write at the
+ * same point every frame. PISTORM_PSVIDEL_BEAM_VWRAP=<n>: only while
+ * VWRAP is n (a game's own mode, so a menu does not use the 400 up). */
+static void beam_trace(uint32_t a, uint32_t v, int size)
+{
+    static int left = -1;
+    if (left < 0) {
+        const char *e = getenv("PISTORM_PSVIDEL_BEAM");
+        left = (e && *e == '1') ? 400 : 0;
+    }
+    if (!left)
+        return;
+    uint32_t end = a + (uint32_t)size;
+    if (end <= 0xFF8201u || a >= 0xFF820Eu)
+        return;
+    const char *m = getenv("PISTORM_PSVIDEL_BEAM_VWRAP");   /* only in this mode */
+    if (m && *m && (rw(0x10) & 0x3FFu) != (uint32_t)strtoul(m, NULL, 0))
+        return;
+    left--;
+    uint64_t vbl = __atomic_load_n(&g_vbl_ns, __ATOMIC_ACQUIRE);
+    uint64_t dt = vbl ? now_ns() - vbl : 0;
+    fprintf(stderr, "[PSVIDEL] beam: frame %u +%6.3f ms (~VGA line %3u)  W.%d $%06X = $%0*X  base $%06X\n",
+            (unsigned)(__atomic_load_n(&g_vseq, __ATOMIC_RELAXED) / 2), dt / 1e6,
+            (unsigned)(dt / 31778u), size, (unsigned)a, size * 2, (unsigned)v, (unsigned)S.phys);
+}
+
 void psvidel_video_snoop(uint32_t a, uint32_t v, int size)
 {
     int changed = 0;
+    beam_trace(a, v, size);
     /* split into bytes: base regs are on odd addresses */
     for (int i = 0; i < size; i++) {
         uint32_t b = a + (uint32_t)i;
@@ -977,6 +1022,28 @@ void psvidel_video_snoop(uint32_t a, uint32_t v, int size)
         case 0xFF8201u: S.base_hi = x;  S.base_lo = 0; changed = 1; break;
         case 0xFF8203u: S.base_mid = x; S.base_lo = 0; changed = 1; break;
         case 0xFF820Du: S.base_lo = x & 0xFEu;         changed = 1; break;
+        case 0xFF8205u: case 0xFF8207u: case 0xFF8209u:
+            if (ps_read_8 && !__atomic_load_n(&g_split_cur_line, __ATOMIC_RELAXED)) {
+                /* where the board's beam is now: its counter's lines
+                 * past the base (bytes per ST line: 160, 80 in high) */
+                uint32_t c = ((uint32_t)ps_read_8(0xFF8205u) << 16) |
+                             ((uint32_t)ps_read_8(0xFF8207u) << 8) | ps_read_8(0xFF8209u);
+                uint32_t bb = S.phys & 0x3FFF00u, lb = S.st_shift == 2 ? 80u : 160u;
+                uint32_t line = c > bb ? (c - bb) / lb : 0;
+                if (line > 0x7FFu)
+                    line = 0x7FFu;
+                __atomic_store_n(&g_split_cur_line, line + 1u, __ATOMIC_RELAXED);
+                g_ctr_hi = (uint8_t)(S.phys >> 16);
+                g_ctr_mid = (uint8_t)(S.phys >> 8);
+                g_ctr_lo = (uint8_t)S.phys;
+            }
+            if (b == 0xFF8205u) g_ctr_hi = x;
+            else if (b == 0xFF8207u) g_ctr_mid = x;
+            else g_ctr_lo = x & 0xFEu;
+            __atomic_store_n(&g_split_cur_addr,
+                             ((uint32_t)g_ctr_hi << 16) | ((uint32_t)g_ctr_mid << 8) | g_ctr_lo,
+                             __ATOMIC_RELEASE);
+            break;
         case 0xFF8260u:
             S.st_shift = x & 0x03u;
             if (ptrace())
@@ -1234,7 +1301,8 @@ static int pub_read(psvidel_frame_t *f)
 
 /* PISTORM_PSVIDEL_DUMP=<dir>: every 2 s, the ST-RAM frame the VBL just
  * latched, as the guest left it in the Pi's copy of ST-RAM, written to
- * <dir>/psv-NNN.ppm (16-bit truecolour frames, the first 12). Tells a
+ * <dir>/psv-NNN.ppm (16-bit truecolour frames) or psv-NNN.raw with the
+ * Videl registers in the log (any other depth), the first 90. Tells a
  * frame the guest never drew from one the display path loses. */
 static void psv_dump(const psvidel_frame_t *f, const uint8_t *src)
 {
@@ -1247,13 +1315,35 @@ static void psv_dump(const psvidel_frame_t *f, const uint8_t *src)
         if (dir && !*dir)
             dir = NULL;
     }
-    if (!dir || n >= 12 || f->fmt != PSV_FMT_RGB565 || !f->w || !f->h || f->w > 2048 || f->h > 2048)
+    if (!dir || n >= 90 || !f->w || !f->h || f->w > 2048 || f->h > 2048)
         return;
     uint64_t t = now_ns();
     if (last && t - last < 2000000000ull)
         return;
     last = t;
     char path[512];
+    if (f->fmt != PSV_FMT_RGB565) {
+        /* planar/other: the raw bytes (pitch x lines) and the registers
+         * that set them, to decode offline at other widths and depths */
+        snprintf(path, sizeof path, "%s/psv-%03d.raw", dir, n++);
+        FILE *fr = fopen(path, "wb");
+        if (!fr)
+            return;
+        fwrite(src, 1, (size_t)f->pitch * f->h, fr);
+        fclose(fr);
+        snprintf(path, sizeof path, "%s/psv-%03d.pal", dir, n - 1);
+        if ((fr = fopen(path, "wb"))) {     /* $FF9800: R, G, 0, B x 256 */
+            fwrite(S.pal, 1, sizeof S.pal, fr);
+            fclose(fr);
+        }
+        fprintf(stderr, "[PSVIDEL] dump %s: %ux%u %u-bit pitch %u base $%06X - VWRAP $%04X "
+                "offset $%04X SPSHIFT $%04X VCO $%04X VMODE $%04X HHT $%03X HDB $%03X "
+                "HDE $%03X VDB $%03X VDE $%03X hscroll %u\n", path, (unsigned)f->w,
+                (unsigned)f->h, (unsigned)f->bpp, (unsigned)f->pitch, (unsigned)f->base,
+                rw(0x10), rw(0x0E), rw(0x66), rw(0xC2), rw(0xC0), rw(0x82), rw(0x88), rw(0x8A),
+                rw(0xA8), rw(0xAA), (unsigned)f->hscroll);
+        return;
+    }
     snprintf(path, sizeof path, "%s/psv-%03d.ppm", dir, n++);
     FILE *fp = fopen(path, "wb");
     if (!fp)
@@ -1289,10 +1379,58 @@ void psvidel_vbl(void)
     __atomic_add_fetch(&g_vseq, 1, __ATOMIC_ACQ_REL);
     __atomic_store_n(&g_vbl_ns, now_ns(), __ATOMIC_RELEASE);
 
+    /* the split the guest made in the frame that just ended */
+    g_split_line = __atomic_exchange_n(&g_split_cur_line, 0, __ATOMIC_ACQ_REL);
+    g_split_addr = __atomic_load_n(&g_split_cur_addr, __ATOMIC_ACQUIRE);
+    /* The board's beam is read when the CPU gets to the write, which
+     * wanders a line or two from frame to frame (traced: 29-31 for the
+     * same split) - the picture jumped by that much. A game's split stays
+     * put, so the line only moves when the reading has been more than two
+     * lines off for four frames in a row. */
+    {
+        static uint32_t stable, off_run, none_run;
+        if (g_split_line) {
+            none_run = 0;
+            uint32_t m = g_split_line;
+            if (!stable) {
+                stable = m;
+            } else if (m + 2u < stable || m > stable + 2u) {
+                if (++off_run >= 4u) {
+                    stable = m;
+                    off_run = 0;
+                }
+            } else
+                off_run = 0;
+            g_split_line = stable;
+        } else if (++none_run >= 50u) {     /* a second with no split */
+            stable = 0;
+            off_run = 0;
+        }
+    }
+    {
+        static int shown = -1;
+        static uint64_t t0;
+        if (shown < 0) {
+            const char *e = getenv("PISTORM_PSVIDEL_BEAM");
+            shown = (e && *e == '1') ? 0 : 1000;
+        }
+        uint64_t t = now_ns();
+        if (shown < 60 && g_split_line && t - t0 >= 1000000000ull) {
+            t0 = t;
+            shown++;
+            fprintf(stderr, "[PSVIDEL] split: line %u, then from $%06X (base $%06X)\n",
+                    g_split_line - 1u, g_split_addr, f.base);
+        }
+    }
+
     /* snapshot an ST-RAM frame (see g_snap) */
     if (act && S.st_ram) {
         uint32_t a = f.base;
         uint64_t bytes = (uint64_t)f.pitch * f.h + 64u;
+        /* a split: the lines below it come from the counter's address */
+        uint32_t sl = g_split_line ? g_split_line - 1u : 0, a2 = g_split_addr;
+        int split = g_split_line && sl < f.h &&
+                    a2 < S.st_limit && (uint64_t)(f.h - sl) * f.pitch + 64u <= S.st_limit - a2;
         if (a >= PSV_LO_BASE && a < PSV_LO_BASE + PSV_LO_SIZE)
             a -= PSV_LO_BASE;
         if (a < PSV_VRAM_BASE && a < S.st_limit && bytes <= S.st_limit - a &&
@@ -1306,7 +1444,12 @@ void psvidel_vbl(void)
             if (!sn->buf)
                 sn->buf = (uint8_t *)malloc(PSV_SNAP_MAX);
             if (sn->buf) {
-                memcpy(sn->buf, S.st_ram + a, (size_t)bytes);
+                if (split) {
+                    size_t top = (size_t)sl * f.pitch;
+                    memcpy(sn->buf, S.st_ram + a, top);
+                    memcpy(sn->buf + top, S.st_ram + a2, (size_t)bytes - top);
+                } else
+                    memcpy(sn->buf, S.st_ram + a, (size_t)bytes);
                 sn->base = f.base;
                 sn->bytes = (uint32_t)bytes;
                 __atomic_store_n(&g_snap_pub, i, __ATOMIC_RELEASE);
