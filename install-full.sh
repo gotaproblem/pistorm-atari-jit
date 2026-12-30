@@ -448,9 +448,10 @@ chmod +x "$HERE/capmux.sh" 2>/dev/null || true
 # refresh configs/gem-binaries from there when one changes. PSBULB and
 # PSMANDEL need a 68020+FPU and a 16/32-bit colour screen (APJ-OS).
 # PSGAMES (the Atari ST Game Launcher) needs STBOX.PRG and APJ-OS.
+# PSINFO (PiSTorm System Info) runs on any TOS, full screen or windowed.
 GEM_APPS="PSCTRL.ACC PSCTRL.PRG PSMON.ACC PSMON.PRG MP3GEM.PRG VIDGEM.PRG \
           PDFGEM.PRG WEBGEM.PRG DOSGEM.PRG PSCLEAN.PRG PSBULB.PRG PSMANDEL.PRG \
-          PSGAMES.PRG \
+          PSGAMES.PRG PSINFO.PRG \
           FVDIMODE.PRG FVDIMODE.ACC FVDICON.PRG PSVIDEL.PRG"
 GEM_DEST="$ROOT/atari-share/apj-os/natfeats"
 if [ -d "$HERE/configs/gem-binaries" ]; then
