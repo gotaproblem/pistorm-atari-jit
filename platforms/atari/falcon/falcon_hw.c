@@ -1034,8 +1034,62 @@ static uint32_t dma_play_bpf(void)
 
 /* A play frame has ended: the event, then the next frame (registers
  * latched) or the stop. */
+/* PISTORM_FALCON_SNDTRACE=1: once a second, what the play DMA read
+ * compared with what it read at the same place one pass earlier (repeat
+ * mode) - a program that refills its buffer in time changes nearly every
+ * byte of music between passes; one that falls behind replays old bytes
+ * in runs - and how often the program read the DMA counter. */
+static int sndtrace_on(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("PISTORM_FALCON_SNDTRACE"); v = (e && *e == '1'); }
+    return v;
+}
+static uint8_t  st_shadow[65536];
+static uint32_t st_same, st_diff, st_zero, st_run, st_runmax, st_runat, st_wraps;
+static uint32_t st_passes;
+static _Atomic uint32_t st_cnt_reads;
+static uint64_t st_t0;
+
+static void sndtrace_byte(uint32_t c, uint8_t v)
+{
+    uint32_t off = c - F.play_fstart;
+    if (off >= sizeof st_shadow)
+        return;
+    if (st_passes) {
+        if (st_shadow[off] == v) {
+            st_same++;
+            if (++st_run > st_runmax) { st_runmax = st_run; st_runat = c; }
+        } else {
+            st_diff++;
+            st_run = 0;
+        }
+    }
+    if (!v)
+        st_zero++;
+    st_shadow[off] = v;
+    uint64_t now = dma_now_ns();
+    if (!st_t0)
+        st_t0 = now;
+    if (now - st_t0 >= 1000000000ull) {
+        fprintf(stderr, "[FALCON] snd 1 s: %u bytes read, %u as last pass, %u changed, "
+                "%u zero, longest unchanged run %u (ends $%06X), %u wraps, "
+                "%u counter reads, buffer $%06X-$%06X mode $%02X\n",
+                st_same + st_diff, st_same, st_diff, st_zero, st_runmax, st_runat,
+                st_wraps, atomic_exchange(&st_cnt_reads, 0),
+                F.play_fstart, F.play_fend, F.reg[0x21]);
+        st_same = st_diff = st_zero = st_runmax = st_wraps = 0;
+        st_t0 = now;
+    }
+}
+
 static void dma_play_end(uint64_t now)
 {
+    if (sndtrace_on()) {
+        st_wraps++;
+        st_passes++;
+        st_run = 0;
+    }
     F.play_ev_ns = now;
     dma_frame_event(0);
     if (F.play_rep) {
@@ -1088,11 +1142,18 @@ static int dma_play_frame(int16_t w[8])
         }
     } else if (mode == 0) {                           /* 8-bit stereo */
         uint16_t v = g16(c);
+        if (sndtrace_on()) {
+            sndtrace_byte(c, (uint8_t)(v >> 8));
+            sndtrace_byte(c + 1, (uint8_t)v);
+        }
         w[0] = (int16_t)((int8_t)(v >> 8) * 256);
         w[1] = (int16_t)((int8_t)v * 256);
         c += 2;
     } else {                                          /* 8-bit mono */
-        w[0] = w[1] = (int16_t)((int8_t)g8(c) * 256);
+        uint8_t b = g8(c);
+        if (sndtrace_on())
+            sndtrace_byte(c, b);
+        w[0] = w[1] = (int16_t)((int8_t)b * 256);
         c += 1;
     }
     F.play_cnt = c;
@@ -2769,7 +2830,10 @@ static uint8_t snd_read8(uint32_t o)
     case 0x07: return (uint8_t)start;
     case 0x09: return (uint8_t)(cnt >> 16);
     case 0x0B: return (uint8_t)(cnt >> 8);
-    case 0x0D: return (uint8_t)cnt;
+    case 0x0D:
+        if (sndtrace_on())
+            atomic_fetch_add_explicit(&st_cnt_reads, 1, memory_order_relaxed);
+        return (uint8_t)cnt;
     case 0x0F: return (uint8_t)(end >> 16);
     case 0x11: return (uint8_t)(end >> 8);
     case 0x13: return (uint8_t)end;
