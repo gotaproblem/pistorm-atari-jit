@@ -1078,6 +1078,27 @@ static void sndtrace_byte(uint32_t c, uint8_t v)
                 st_same + st_diff, st_same, st_diff, st_zero, st_runmax, st_runat,
                 st_wraps, atomic_exchange(&st_cnt_reads, 0),
                 F.play_fstart, F.play_fend, F.reg[0x21]);
+        /* Sonic Falcon alpha 0.1 (SONIC.TOS, 471931 bytes): its DMA
+         * buffer is its BSS at $DC8B4, so the load base follows; then its
+         * music streamer's own state - file handle, file position, length,
+         * staging ring write/read, blocks mixed - and whether the 8 KB it
+         * last read from the file is all zeros */
+        {
+            uint32_t b = F.play_fstart - 0xDC8B4u;
+            if (guest_ok(b + 0xDC8B4u, 4) && guest_ok(b + 0x71888u, 2)) {
+                uint32_t nz = 0;
+                for (uint32_t i = 0; i < 8192; i++)
+                    if (g8(b + 0xDA8B4u + i))
+                        nz++;
+                #define GL(o) ((uint32_t)g16(b + (o)) << 16 | g16(b + (o) + 2))
+                fprintf(stderr, "[FALCON] sonic: base $%06X handle %d pos %u len %u loop %u/%u "
+                        "staging w %u r %u (%u of 8192 non-zero) blocks %u credit %u dmaptr $%06X\n",
+                        b, (int16_t)g16(b + 0x71888u), GL(0xDA7FCu), GL(0xDA808u),
+                        GL(0xDA804u), GL(0xDA800u), g16(b + 0xDA7F8u), g16(b + 0xDA7FAu),
+                        nz, GL(0xDA7E0u), GL(0xDA7D8u), GL(0xDA7F0u));
+                #undef GL
+            }
+        }
         st_same = st_diff = st_zero = st_runmax = st_wraps = 0;
         st_t0 = now;
     }
