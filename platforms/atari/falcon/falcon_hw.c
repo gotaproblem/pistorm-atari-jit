@@ -1078,60 +1078,6 @@ static void sndtrace_byte(uint32_t c, uint8_t v)
                 st_same + st_diff, st_same, st_diff, st_zero, st_runmax, st_runat,
                 st_wraps, atomic_exchange(&st_cnt_reads, 0),
                 F.play_fstart, F.play_fend, F.reg[0x21]);
-        /* Sonic Falcon alpha 0.1 (SONIC.TOS, 471931 bytes): its music
-         * streamer's own state - file handle, file position, length,
-         * staging ring write/read, blocks mixed - and whether the 8 KB it
-         * last read from the file is all zeros */
-        {
-            /* find its TEXT by a 78-byte stretch of its SAUD header check
-             * (no relocations in it) - once, then keep it while it matches.
-             * SONIC.TOS asks for TT-RAM, so look there too (flat natmem). */
-            static const uint8_t sig[] = {
-                0x30,0x2f,0x00,0x28,0x76,0x14,0x2f,0x0b,0x2f,0x03,0x3f,0x00,0x3f,0x3c,0x00,0x3f,
-                0x4e,0x41,0x4f,0xef,0x00,0x0c,0x72,0x14,0xb2,0x80,0x66,0x06,0x0c,0x13,0x00,0x53,
-                0x67,0x0c,0x42,0x40,0x4c,0xdf,0x0c,0x0c,0x4f,0xef,0x00,0x14,0x4e,0x75,0x0c,0x2f,
-                0x00,0x41,0x00,0x11,0x66,0xec,0x0c,0x2f,0x00,0x55,0x00,0x12,0x66,0xe4,0x0c,0x2f,
-                0x00,0x44,0x00,0x13,0x66,0xdc,0x0c,0x6f,0x30,0x04,0x00,0x14,0x66,0xd4 };
-            extern unsigned char *natmem_offset;
-            extern uint32_t tt_ram_size;
-            const uint8_t *m = natmem_offset;
-            const uint32_t span = 0x01000000u + tt_ram_size;
-            #define MOK(a, n) ((a) >= 0x01000000u ? (a) + (n) <= span : (a) + (n) <= F.guest_size)
-            static uint32_t sb = 1;
-            if (m && (sb == 1 || !MOK(sb + 0x5442Eu, sizeof sig) ||
-                      memcmp(m + sb + 0x5442Eu, sig, sizeof sig))) {
-                sb = 1;
-                for (int r = 0; r < 2 && sb == 1; r++) {
-                    uint32_t lo = r ? 0x01000000u : 0, hi = r ? span : F.guest_size;
-                    for (uint32_t a = lo; a + 0xDC8B4u + 8192 <= hi; a += 2)
-                        if (m[a + 0x5442Eu] == 0x30 && m[a + 0x5442Fu] == 0x2f &&
-                            !memcmp(m + a + 0x5442Eu, sig, sizeof sig)) {
-                            sb = a;
-                            break;
-                        }
-                }
-            }
-            uint32_t b = sb;
-            if (m && b != 1 && MOK(b + 0xDC8B4u, 8192)) {
-                #define G16(a) ((uint32_t)m[a] << 8 | m[(a) + 1])
-                #define GL(o) (G16(b + (o)) << 16 | G16(b + (o) + 2))
-                uint32_t nz = 0;
-                for (uint32_t i = 0; i < 8192; i++)
-                    if (m[b + 0xDA8B4u + i])
-                        nz++;
-                fprintf(stderr, "[FALCON] sonic: text $%08X handle %d pos %u len %u loop %u/%u "
-                        "staging w %u r %u (%u of 8192 non-zero) blocks %u credit %u dmaptr $%08X "
-                        "buf $%08X Mxalloc $%08X hz200 %u at-buffptr %u music-on %u\n",
-                        b, (int16_t)G16(b + 0x71888u), GL(0xDA7FCu), GL(0xDA808u),
-                        GL(0xDA804u), GL(0xDA800u), G16(b + 0xDA7F8u), G16(b + 0xDA7FAu),
-                        nz, GL(0xDA7E0u), GL(0xDA7D8u), GL(0xDA7F0u), GL(0xDA7F4u), GL(0xDA80Cu),
-                        G16(0x4BAu) << 16 | G16(0x4BCu), GL(0xDA7ECu), G16(b + 0xDA7D2u));
-                #undef GL
-                #undef G16
-            } else if (m)
-                fprintf(stderr, "[FALCON] sonic: its code not found in ST or TT-RAM\n");
-            #undef MOK
-        }
         st_same = st_diff = st_zero = st_runmax = st_wraps = 0;
         st_t0 = now;
     }

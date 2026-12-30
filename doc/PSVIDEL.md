@@ -34,7 +34,12 @@ it adds the `SupV` cookie and the SuperVidel calls only - `VsetMode`,
 `VsetScreen`, `VgetSize` and `Vfixmode` with an SV mode (bit 14),
 `Physbase` and `VsetScreen` addresses while an SV mode is on, and
 `ct60_vmalloc` - and leaves the rest, `_VDO` and `_SND` to TOS. Going back
-to a Falcon or ST mode hands the call to TOS again. It needs the video RAM
+to a Falcon or ST mode hands the call to TOS again. With `falcon_dsp` on,
+`Setbuffer` and `Buffptr` go to the host as well: TOS's own `Setbuffer`
+writes the 24-bit DMA registers, so a sound buffer in TT-RAM (Sonic Falcon
+loads to TT-RAM and streams from its BSS) played the ST-RAM alias and
+`Buffptr` gave back a position the program never found in its buffer. The
+host keeps all 32 bits. It needs the video RAM
 window (`addr32` or `ttram`); without it the host refuses as before. At
 boot it prints
 

@@ -22,7 +22,9 @@
 | SV_XBIOS a real CT60 runs: it adds only the SupV cookie and the
 | SuperVidel calls - VsetMode / VsetScreen / VgetSize / Vfixmode with an
 | SV mode (bit 14), Physbase and VsetScreen addresses while an SV mode is
-| on, ct60_vmalloc - and leaves everything else, _VDO and _SND to TOS.
+| on, ct60_vmalloc - and leaves everything else, _VDO and _SND to TOS,
+| except Setbuffer and Buffptr (host flag bit 5): the host keeps their
+| addresses 32-bit, so a sound buffer in TT-RAM plays.
 |
 | and it arms the host's register emulation ($FF8266, $FF8210, the
 | $FF8282-$FF82C2 timing block, $FF9800 palette, $FF8006 monitor type),
@@ -582,7 +584,13 @@ x_vmalloc:                              | ct60_vmalloc(mode.w, value.l)
 | TOS owns the Videl, DSP and sound; this is the SV_XBIOS part. sv_on is
 | set while an SV mode (bit 14) is on: then the screen address is the
 | host's (32-bit, video RAM) and TOS does not see it.
-svx:    cmp.w   #88,d0
+svx:    btst    #5,d1                   | the host keeps 32-bit sound addresses:
+        beq.s   1f                      | Setbuffer and Buffptr go there, so a
+        cmp.w   #131,d0                 | TT-RAM buffer plays (TOS's own
+        beq     x_sndx                  | Setbuffer writes 24-bit registers)
+        cmp.w   #141,d0
+        beq     x_sndx
+1:      cmp.w   #88,d0
         beq     sv_setmode
         cmp.w   #5,d0
         beq     sv_setscreen
