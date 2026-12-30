@@ -700,6 +700,9 @@ static uint8_t mouse_scale_byte(uint8_t v)
 /*                                                                     */
 /*   PISTORM_MOUSE_DEBOUNCE=ms   0 = off, default 25, max 100          */
 /*   PISTORM_MOUSE_TRACE=1       one line per button change seen       */
+/*   PISTORM_MOUSE_TRACE=2       ... and every real IKBD packet, with   */
+/*                               its time, length and the ACIA's error  */
+/*                               flags (an overrun means a lost byte)   */
 /*                                                                     */
 /* Real IKBD bytes only, relative mode only. Only header bytes are     */
 /* looked at; the packet tracker skips the data bytes of every IKBD    */
@@ -712,6 +715,36 @@ static int      db_skip;                /* data bytes of the packet     */
 static uint8_t  db_state;               /* accepted button bits         */
 static uint64_t db_at[2];               /* last accepted change, per bit */
 static uint64_t db_t0;
+static char     pk_txt[64];             /* trace 2: the packet so far   */
+static int      pk_len;
+static uint8_t  pk_err;
+static uint64_t pk_at, pk_prev;
+
+static void pk_flush(void)
+{
+    if (!pk_len)
+        return;
+    printf("[IKBD] %9.1f ms  +%7.1f  %-26s%s%s%s\n",
+           (pk_at - db_t0) / 1000.0, (pk_at - pk_prev) / 1000.0, pk_txt,
+           (pk_err & ACIA_OVRN) ? " OVERRUN" : "",
+           (pk_err & ACIA_FE) ? " FRAMING" : "",
+           (pk_err & ACIA_PE) ? " PARITY" : "");
+    pk_prev = pk_at;
+    pk_len = 0;
+    pk_err = 0;
+}
+
+static void pk_byte(uint8_t v, uint8_t rs, int start)
+{
+    if (start)
+        pk_flush();
+    if (!pk_len)
+        pk_at = now_us();
+    if (pk_len < (int)sizeof pk_txt - 4)
+        pk_len += snprintf(pk_txt + pk_len, sizeof pk_txt - pk_len,
+                           "%s%02X", pk_len ? " " : "", v);
+    pk_err |= rs;
+}
 
 static void debounce_init(void)
 {
@@ -720,7 +753,7 @@ static void debounce_init(void)
     if (db_ms < 0)   db_ms = 0;
     if (db_ms > 100) db_ms = 100;
     e = getenv("PISTORM_MOUSE_TRACE");
-    db_trace = e && *e == '1';
+    db_trace = e && (*e == '1' || *e == '2') ? *e - '0' : 0;
     db_t0 = now_us();
     printf("[KBD] mouse button debounce: %d ms%s\n", db_ms,
            db_trace ? ", trace on" : "");
@@ -748,15 +781,25 @@ static int ikbd_pkt_len(uint8_t v)
 }
 
 /* One FRESH real byte on its way to the guest. */
-static uint8_t mouse_debounce(uint8_t v, int relative)
+static uint8_t mouse_debounce(uint8_t v, int relative, uint8_t rs)
 {
     if (db_ms < 0)
         debounce_init();
     if (db_skip > 0) {
         db_skip--;
+        if (db_trace == 2) {
+            pk_byte(v, rs, 0);
+            if (!db_skip)
+                pk_flush();
+        }
         return v;
     }
     db_skip = ikbd_pkt_len(v);
+    if (db_trace == 2) {
+        pk_byte(v, rs, 1);
+        if (!db_skip)
+            pk_flush();
+    }
     if (!relative || v < 0xF8 || v > 0xFB || (db_ms <= 0 && !db_trace))
         return v;
 
@@ -877,7 +920,7 @@ uint8_t kbd_native_rx_filter(uint8_t v, int fresh)
         return IKBD_DIVERTED_BYTE;
     }
     if (fresh)
-        nat_last = v = mouse_debounce(v, nat_mouse_rel);
+        nat_last = v = mouse_debounce(v, nat_mouse_rel, 0);
     else if (kbd_mouse_debounce_on())
         v = nat_last;                   /* the chip repeats: as we sent it */
     if (mouse_thresh <= 0)
@@ -1760,7 +1803,7 @@ static uint8_t data_shim_inner(int *fresh)
         raw_main_pending = -1;
         hk_watched = 1;                          /* ... which watched it */
         return joy_usb_real_rx_filter(mouse_scale_byte(
-                   mouse_debounce(v, ikbd.mouse_mode == MOUSE_REL)));
+                   mouse_debounce(v, ikbd.mouse_mode == MOUSE_REL, atomic_load_explicit(&real_last_status, memory_order_relaxed) & ACIA_ERRS)));
     }
     if (kbd_usb_rx_priority())
         return kbd_usb_rx_read();
@@ -1794,7 +1837,7 @@ static uint8_t data_shim_inner(int *fresh)
             return IKBD_DIVERTED_BYTE;   /* nothing for the main guest */
         }
         return joy_usb_real_rx_filter(mouse_scale_byte(
-                   mouse_debounce(v, ikbd.mouse_mode == MOUSE_REL)));
+                   mouse_debounce(v, ikbd.mouse_mode == MOUSE_REL, rs & ACIA_ERRS)));
     }
     if (kbd_usb_rx_ready())
         return kbd_usb_rx_read();
