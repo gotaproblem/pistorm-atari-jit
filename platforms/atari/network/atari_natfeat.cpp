@@ -7461,7 +7461,15 @@ static uae_u32 nf_call_psvidel(uae_u32 subid, uaecptr params)
           if (!said++)
             fprintf(stderr, "[PSVIDEL] PSVIDEL.PRG under Falcon TOS - SuperVidel "
                             "XBIOS only (TOS keeps the Videl)\n");
-          return 1u | 2u | 16u;
+          /* bit5: Setbuffer and Buffptr through the host all the same.
+           * TOS's Setbuffer writes the 24-bit DMA registers, so a buffer
+           * in TT-RAM (Sonic Falcon: loaded to TT-RAM, its stream ring in
+           * BSS at $010F59B0) played the ST-RAM alias ($0F59B0) - silence
+           * and clicks - and TOS's Buffptr gave back a 24-bit position the
+           * program never found in its buffer, so it stopped mixing. The
+           * host keeps all 32 bits (falcon_sound_xbios); the registers it
+           * sets are the same ones TOS reads. */
+          return 1u | 2u | 16u | (falcon_configured() ? 32u : 0u);
         }
         if (!said++)
           fprintf(stderr, "[PSVIDEL] PSVIDEL.PRG under Falcon TOS - refused "
