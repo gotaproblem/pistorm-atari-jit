@@ -1382,6 +1382,31 @@ void psvidel_vbl(void)
     /* the split the guest made in the frame that just ended */
     g_split_line = __atomic_exchange_n(&g_split_cur_line, 0, __ATOMIC_ACQ_REL);
     g_split_addr = __atomic_load_n(&g_split_cur_addr, __ATOMIC_ACQUIRE);
+    /* The board's beam is read when the CPU gets to the write, which
+     * wanders a line or two from frame to frame (traced: 29-31 for the
+     * same split) - the picture jumped by that much. A game's split stays
+     * put, so the line only moves when the reading has been more than two
+     * lines off for four frames in a row. */
+    {
+        static uint32_t stable, off_run, none_run;
+        if (g_split_line) {
+            none_run = 0;
+            uint32_t m = g_split_line;
+            if (!stable) {
+                stable = m;
+            } else if (m + 2u < stable || m > stable + 2u) {
+                if (++off_run >= 4u) {
+                    stable = m;
+                    off_run = 0;
+                }
+            } else
+                off_run = 0;
+            g_split_line = stable;
+        } else if (++none_run >= 50u) {     /* a second with no split */
+            stable = 0;
+            off_run = 0;
+        }
+    }
     {
         static int shown = -1;
         static uint64_t t0;
