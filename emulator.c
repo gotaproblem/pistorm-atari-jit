@@ -4476,12 +4476,13 @@ extern "C"
       cpu_data_fc();
       /* hotkeys see only FRESH bytes - status (RDRF) sampled first, a
        * status read clears nothing; same as natmem's kbd_acia_data_read */
-      int fresh = (kbd_hotkeys_on () || ikbd_clock_on ()) &&
+      int fresh = (kbd_hotkeys_on () || ikbd_clock_on () ||
+                   kbd_mouse_debounce_on ()) &&
                   (ps_read_8 (0x00FFFC00) & 0x01);
       uint8_t v = ikbd_clock_rx (ps_read_8 (address), fresh);
       if (kbd_hotkeys_on ())
         kbd_hotkey_ikbd_byte (v, fresh);
-      return kbd_native_rx_filter (v);
+      return kbd_native_rx_filter (v, fresh);
     }
 
     /* STE enhanced joypad ports ("usb gamepad"): merge the pads into what
@@ -4600,12 +4601,13 @@ extern "C"
     else if (address == 0x00FFFC02 &&
              (kbd_native_mouse_enabled () || kbd_ikbd_divert_active ())) {
       cpu_data_fc();
-      int fresh = (kbd_hotkeys_on () || ikbd_clock_on ()) &&
+      int fresh = (kbd_hotkeys_on () || ikbd_clock_on () ||
+                   kbd_mouse_debounce_on ()) &&
                   (ps_read_8 (0x00FFFC00) & 0x01);
       uint8_t v = ikbd_clock_rx (ps_read_8 (address), fresh);
       if (kbd_hotkeys_on ())
         kbd_hotkey_ikbd_byte (v, fresh);
-      return (uint16_t)((kbd_native_rx_filter (v) << 8) | 0xFF);
+      return (uint16_t)((kbd_native_rx_filter (v, fresh) << 8) | 0xFF);
     }
 
     /* STE enhanced joypad ports ("usb gamepad"): merge the pads into what

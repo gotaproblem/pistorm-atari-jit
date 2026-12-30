@@ -3800,12 +3800,13 @@ static inline uae_u8 kbd_acia_data_read(void)
      * The hotkeys watch only FRESH bytes (RDRF set before the read: a
      * guest may read the data register twice and get the same byte), so
      * the status is sampled first - a status read clears nothing. */
-    int fresh = (kbd_hotkeys_on() || ikbd_clock_on()) &&
+    int fresh = (kbd_hotkeys_on() || ikbd_clock_on() ||
+                 kbd_mouse_debounce_on()) &&
                 (ps_acia_kbd_read8(KBD_ACIA_CTRL) & 0x01);
     uae_u8 v = ikbd_clock_rx(ps_acia_kbd_read8(KBD_ACIA_DATA), fresh);
     if (kbd_hotkeys_on())
         kbd_hotkey_ikbd_byte(v, fresh);
-    return kbd_native_rx_filter(v);
+    return kbd_native_rx_filter(v, fresh);
 }
 
 /* The JIT/natmem banks are the path that actually runs; the equivalent

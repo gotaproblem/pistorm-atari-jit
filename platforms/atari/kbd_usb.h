@@ -135,7 +135,8 @@ int     kbd_ikbd_divert_active(void);     /* STBOX running: shadow $FFFC02
                                              routed into the sandbox,
                                              or the IKBD clock is on     */
 void    kbd_native_tx_snoop(uint8_t v);   /* guest -> IKBD byte        */
-uint8_t kbd_native_rx_filter(uint8_t v);  /* IKBD -> guest byte        */
+uint8_t kbd_native_rx_filter(uint8_t v, int fresh); /* IKBD -> guest */
+int     kbd_mouse_debounce_on(void);      /* button debounce/trace on  */
 int     kbd_hotkeys_on(void);             /* emulator hotkeys enabled  */
 void    kbd_hotkey_ikbd_byte(uint8_t v, int fresh); /* a byte the guest read off the IKBD; acted on only when fresh (RDRF was set) */
 

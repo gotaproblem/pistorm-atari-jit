@@ -684,6 +684,220 @@ static uint8_t mouse_scale_byte(uint8_t v)
     return mouse_scale_byte_mode(v, ikbd.mouse_mode == MOUSE_REL);
 }
 
+/* ------------------------------------------------------------------ */
+/* Real mouse: a worn button switch                                    */
+/*                                                                     */
+/* A worn ST mouse switch drops out while held: in a drag the IKBD     */
+/* reports the left button up for 15-20 ms, then down again (traced:   */
+/* clean packets, no ACIA errors - it is the mouse). GEM takes that as */
+/* a drop, or, early in the press, as a double click that opens the    */
+/* file. So a RELEASE is passed on only once the button has stayed up  */
+/* for PISTORM_MOUSE_DEBOUNCE ms; a press inside that time means the   */
+/* release was a drop-out, and the guest never sees it. Presses go     */
+/* through at once (a bounce after one is a short release, caught by   */
+/* the same rule). The packet's dx/dy are untouched.                   */
+/*                                                                     */
+/* A held-back release that no later packet confirms (button let go    */
+/* with the mouse still) is sent by the input thread as its own packet */
+/* when the time is up - so the hold needs the USB/Bluetooth injection */
+/* layer ("kbd usb", or gamepads, on). Without it nothing can be sent  */
+/* later, and releases pass straight through (trace still works).      */
+/*                                                                     */
+/*   PISTORM_MOUSE_DEBOUNCE=ms   0 = off, default 40, max 150          */
+/*   PISTORM_MOUSE_TRACE=1       one line per button change seen       */
+/*   PISTORM_MOUSE_TRACE=2       ... and every real IKBD packet, with   */
+/*                               its time, length and the ACIA's error  */
+/*                               flags (an overrun means a lost byte)   */
+/*                                                                     */
+/* Real IKBD bytes only, relative mode only. Only header bytes are     */
+/* looked at; the packet tracker skips the data bytes of every IKBD    */
+/* packet so a dy of -8..-5 is never read as a header.                 */
+/* ------------------------------------------------------------------ */
+
+static int      db_ms = -1;             /* -1 = env not read yet        */
+static int      db_trace;
+static int      db_skip;                /* data bytes of the packet     */
+static uint8_t  db_state;               /* accepted button bits         */
+static uint64_t db_at[2];               /* last accepted change, per bit */
+static uint8_t  db_pend;                /* bits whose release is held   */
+static uint64_t db_pend_at[2];          /* ... since                    */
+static _Atomic int db_inject_ok;        /* input thread can send later  */
+static pthread_mutex_t db_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t db_t0;
+static char     pk_txt[64];             /* trace 2: the packet so far   */
+static int      pk_len;
+static uint8_t  pk_err;
+static uint64_t pk_at, pk_prev;
+
+static void pk_flush(void)
+{
+    if (!pk_len)
+        return;
+    printf("[IKBD] %9.1f ms  +%7.1f  %-26s%s%s%s\n",
+           (pk_at - db_t0) / 1000.0, (pk_at - pk_prev) / 1000.0, pk_txt,
+           (pk_err & ACIA_OVRN) ? " OVERRUN" : "",
+           (pk_err & ACIA_FE) ? " FRAMING" : "",
+           (pk_err & ACIA_PE) ? " PARITY" : "");
+    pk_prev = pk_at;
+    pk_len = 0;
+    pk_err = 0;
+}
+
+static void pk_byte(uint8_t v, uint8_t rs, int start)
+{
+    if (start)
+        pk_flush();
+    if (!pk_len)
+        pk_at = now_us();
+    if (pk_len < (int)sizeof pk_txt - 4)
+        pk_len += snprintf(pk_txt + pk_len, sizeof pk_txt - pk_len,
+                           "%s%02X", pk_len ? " " : "", v);
+    pk_err |= rs;
+}
+
+static void debounce_init(void)
+{
+    const char *e = getenv("PISTORM_MOUSE_DEBOUNCE");
+    db_ms = e && *e ? atoi(e) : 40;
+    if (db_ms < 0)   db_ms = 0;
+    if (db_ms > 150) db_ms = 150;
+    e = getenv("PISTORM_MOUSE_TRACE");
+    db_trace = e && (*e == '1' || *e == '2') ? *e - '0' : 0;
+    db_t0 = now_us();
+    printf("[KBD] mouse button: a release counts after %d ms up%s\n", db_ms,
+           db_trace ? ", trace on" : "");
+}
+
+int kbd_mouse_debounce_on(void)
+{
+    if (db_ms < 0)
+        debounce_init();
+    return db_ms > 0 || db_trace;
+}
+
+/* data bytes following an IKBD packet header */
+static int ikbd_pkt_len(uint8_t v)
+{
+    switch (v) {
+    case 0xF6: return 7;                /* status report                */
+    case 0xF7: return 5;                /* absolute mouse               */
+    case 0xF8: case 0xF9: case 0xFA: case 0xFB: return 2;
+    case 0xFC: return 6;                /* time of day                  */
+    case 0xFD: return 2;                /* both joysticks               */
+    case 0xFE: case 0xFF: return 1;     /* joystick event               */
+    default:   return 0;                /* key make/break               */
+    }
+}
+
+/* One FRESH real byte on its way to the guest. */
+static uint8_t mouse_debounce(uint8_t v, int relative, uint8_t rs)
+{
+    if (db_ms < 0)
+        debounce_init();
+    if (db_skip > 0) {
+        db_skip--;
+        if (db_trace == 2) {
+            pk_byte(v, rs, 0);
+            if (!db_skip)
+                pk_flush();
+        }
+        return v;
+    }
+    db_skip = ikbd_pkt_len(v);
+    if (db_trace == 2) {
+        pk_byte(v, rs, 1);
+        if (!db_skip)
+            pk_flush();
+    }
+    if (!relative || v < 0xF8 || v > 0xFB || (db_ms <= 0 && !db_trace))
+        return v;
+
+    uint64_t now = now_us();
+    uint8_t  in = v & 3;
+    int hold = db_ms > 0 && atomic_load(&db_inject_ok);
+
+    pthread_mutex_lock(&db_lock);
+    for (int b = 0; b < 2; b++) {
+        uint8_t m = (uint8_t)(1 << b);
+        const char *nm = b ? "left" : "right";
+        double t = (now - db_t0) / 1000.0;
+        if (in & m) {                           /* reported down        */
+            if (db_pend & m) {                  /* a drop-out, swallowed */
+                db_pend &= (uint8_t)~m;
+                if (db_trace)
+                    printf("[MOUSE] %8.1f ms  %s down again after %.1f ms up - drop-out, not passed on\n",
+                           t, nm, (now - db_pend_at[b]) / 1000.0);
+            } else if (!(db_state & m)) {
+                db_state |= m;
+                if (db_trace)
+                    printf("[MOUSE] %8.1f ms  %s down  %.1f ms after the last change\n",
+                           t, nm, (now - db_at[b]) / 1000.0);
+                db_at[b] = now;
+            }
+        } else if (db_state & m) {              /* reported up          */
+            if (!hold) {
+                db_state &= (uint8_t)~m;
+                if (db_trace)
+                    printf("[MOUSE] %8.1f ms  %s up    %.1f ms after the last change\n",
+                           t, nm, (now - db_at[b]) / 1000.0);
+                db_at[b] = now;
+            } else if (!(db_pend & m)) {
+                db_pend |= m;
+                db_pend_at[b] = now;
+            } else if (now - db_pend_at[b] >= (uint64_t)db_ms * 1000u) {
+                db_pend &= (uint8_t)~m;
+                db_state &= (uint8_t)~m;
+                if (db_trace)
+                    printf("[MOUSE] %8.1f ms  %s up    after %.1f ms down, %.1f ms up\n",
+                           t, nm, (db_pend_at[b] - db_at[b]) / 1000.0,
+                           (now - db_pend_at[b]) / 1000.0);
+                db_at[b] = now;
+            }
+        }
+    }
+    uint8_t out = db_state;
+    pthread_mutex_unlock(&db_lock);
+    return (uint8_t)(0xF8 | out);
+}
+
+/* Input thread, every few ms: a held release whose time is up and that
+ * no real packet has confirmed goes to the guest as its own packet. */
+static void mouse_debounce_tick(void)
+{
+    uint8_t pkt[3];
+    int send = 0;
+
+    atomic_store(&db_inject_ok, 1);
+    if (db_ms <= 0 || !db_pend)
+        return;
+    if (ikbd.mouse_mode != MOUSE_REL) {         /* no relative packet now */
+        db_pend = 0;
+        return;
+    }
+    uint64_t now = now_us();
+    pthread_mutex_lock(&db_lock);
+    for (int b = 0; b < 2; b++) {
+        uint8_t m = (uint8_t)(1 << b);
+        if ((db_pend & m) && now - db_pend_at[b] >= (uint64_t)db_ms * 1000u) {
+            db_pend &= (uint8_t)~m;
+            db_state &= (uint8_t)~m;
+            if (db_trace)
+                printf("[MOUSE] %8.1f ms  %s up    after %.1f ms down, %.1f ms up (sent)\n",
+                       (now - db_t0) / 1000.0, b ? "left" : "right",
+                       (db_pend_at[b] - db_at[b]) / 1000.0,
+                       (now - db_pend_at[b]) / 1000.0);
+            db_at[b] = now;
+            send = 1;
+        }
+    }
+    pkt[0] = (uint8_t)(0xF8 | db_state);
+    pthread_mutex_unlock(&db_lock);
+    if (send) {
+        pkt[1] = pkt[2] = 0;
+        ring_push_packet(pkt, 3);
+    }
+}
+
 /* ---- native path: used when "kbd usb" is OFF ---------------------- */
 /* Its own tiny command tracker, because kbd_usb_tx_snoop() returns
  * immediately when USB is disabled and so ikbd.pending_params is not
@@ -763,7 +977,8 @@ void kbd_native_tx_snoop(uint8_t v)
  * $FF: that is the joystick-1 event header and would eat the next real
  * byte as joystick state when routing hands the stream back. */
 #define IKBD_DIVERTED_BYTE 0x80
-uint8_t kbd_native_rx_filter(uint8_t v)
+static uint8_t nat_last;
+uint8_t kbd_native_rx_filter(uint8_t v, int fresh)
 {
     if (raw_main_pending >= 0)
     {
@@ -773,8 +988,13 @@ uint8_t kbd_native_rx_filter(uint8_t v)
     else if (stbox_divert_real_byte(v))
     {
         mouse_pkt_left = 0;            /* scaler restarts at the next header */
+        db_skip = 0;                   /* ... and so does the debounce */
         return IKBD_DIVERTED_BYTE;
     }
+    if (fresh)
+        nat_last = v = mouse_debounce(v, nat_mouse_rel, 0);
+    else if (kbd_mouse_debounce_on())
+        v = nat_last;                   /* the chip repeats: as we sent it */
     if (mouse_thresh <= 0)
         return v;
     if (thresh_tx_left > 0)
@@ -1497,7 +1717,7 @@ void kbd_hotkey_ikbd_byte(uint8_t v, int fresh)
 int kbd_ikbd_divert_active(void)
 {
     return stbox_running() || psdos_view_open() || raw_main_pending >= 0 ||
-           kbd_hotkeys_on() || ikbd_clock_on();
+           kbd_hotkeys_on() || ikbd_clock_on() || kbd_mouse_debounce_on();
 }
 
 static void real_drain(uint8_t rs)
@@ -1654,7 +1874,8 @@ static uint8_t data_shim_inner(int *fresh)
         uint8_t v = (uint8_t)raw_main_pending;   /* popped by the status shim */
         raw_main_pending = -1;
         hk_watched = 1;                          /* ... which watched it */
-        return joy_usb_real_rx_filter(mouse_scale_byte(v));
+        return joy_usb_real_rx_filter(mouse_scale_byte(
+                   mouse_debounce(v, ikbd.mouse_mode == MOUSE_REL, atomic_load_explicit(&real_last_status, memory_order_relaxed) & ACIA_ERRS)));
     }
     if (kbd_usb_rx_priority())
         return kbd_usb_rx_read();
@@ -1682,11 +1903,13 @@ static uint8_t data_shim_inner(int *fresh)
         hk_watched = 1;
         if (stbox_divert_real_byte(v))  /* raw, for the sandbox */
         {
+            db_skip = 0;
             if (kbd_usb_rx_ready())
                 return kbd_usb_rx_read();
             return IKBD_DIVERTED_BYTE;   /* nothing for the main guest */
         }
-        return joy_usb_real_rx_filter(mouse_scale_byte(v));
+        return joy_usb_real_rx_filter(mouse_scale_byte(
+                   mouse_debounce(v, ikbd.mouse_mode == MOUSE_REL, rs & ACIA_ERRS)));
     }
     if (kbd_usb_rx_ready())
         return kbd_usb_rx_read();
@@ -2429,6 +2652,7 @@ static void *input_thread(void *arg)
         n++;
 
         (void)poll(pfd, (nfds_t)n, 4 /* ms */);
+        mouse_debounce_tick();
 
         /* hotplug */
         if (in_state.ifd >= 0 && (pfd[n - 1].revents & POLLIN))
