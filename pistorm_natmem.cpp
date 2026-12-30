@@ -2123,6 +2123,12 @@ extern "C" void pistorm_set_blitter_mode(int mode)
     pistorm_blitter_real_bus = (pistorm_blitter_mode == 1) ? 1 : 0;
 }
 
+/* the mode in force: PSCTRL's PS_CFG_BLITTER hands it to the guest */
+extern "C" int pistorm_get_blitter_mode(void)
+{
+    return pistorm_blitter_mode;
+}
+
 extern "C" void pistorm_set_blitter_enabled(int enabled)   /* legacy shim */
 {
     pistorm_set_blitter_mode(enabled ? 2 : 0);

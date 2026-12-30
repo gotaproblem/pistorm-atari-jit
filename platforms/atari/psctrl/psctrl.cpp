@@ -603,6 +603,7 @@ void psctrl_sampler_start(void)
 /* --- the indexed read -------------------------------------------------- */
 
 extern "C" bool tt_ram_available;     /* emulator.c */
+extern "C" int pistorm_get_blitter_mode(void);   /* pistorm_natmem.cpp */
 extern "C" uint32_t tt_ram_size;
 
 uint32_t psctrl_getint(uint32_t index)
@@ -628,6 +629,8 @@ uint32_t psctrl_getint(uint32_t index)
        * vetoes it on a 68000/010. FASTRAM.PRG hands this to Maddalt under
        * Falcon TOS - a size past the mapping would crash the guest. */
       return tt_ram_available ? tt_ram_size : 0;
+    case PS_CFG_BLITTER:
+      return (uint32_t)pistorm_get_blitter_mode();
 
     /* sampled guest/JIT statistics */
     case PS_STAT_EPOCH:

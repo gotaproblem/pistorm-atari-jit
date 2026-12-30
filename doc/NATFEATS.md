@@ -190,7 +190,9 @@ host statistics every 500 ms; guest reads are O(1) and side-effect free.
 | 1      | GETINT  | param0 = index; returns value, -1 = unknown index   |
 
 GETINT index namespace (full list in `platforms/atari/psctrl/psctrl.h`):
-0-31 configuration (JIT enabled, cache size KB, CPU/FPU model, TT-RAM);
+0-31 configuration (JIT enabled, cache size KB, CPU/FPU model, TT-RAM,
+5 `PS_CFG_BLITTER`: the blitter in force - 0 none, 1 the real chip, 2
+emulated);
 32-63 sampled guest/JIT statistics (epoch, cache used/total bytes, blocks
 compiled, hard flushes, `execute_normal()` calls and STOP-state iterations
 per 500 ms window); 64+ host statistics (SoC temperature in millidegrees C,
