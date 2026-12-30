@@ -1235,7 +1235,7 @@ static int pub_read(psvidel_frame_t *f)
 /* PISTORM_PSVIDEL_DUMP=<dir>: every 2 s, the ST-RAM frame the VBL just
  * latched, as the guest left it in the Pi's copy of ST-RAM, written to
  * <dir>/psv-NNN.ppm (16-bit truecolour frames) or psv-NNN.raw with the
- * Videl registers in the log (any other depth), the first 12. Tells a
+ * Videl registers in the log (any other depth), the first 90. Tells a
  * frame the guest never drew from one the display path loses. */
 static void psv_dump(const psvidel_frame_t *f, const uint8_t *src)
 {
@@ -1248,7 +1248,7 @@ static void psv_dump(const psvidel_frame_t *f, const uint8_t *src)
         if (dir && !*dir)
             dir = NULL;
     }
-    if (!dir || n >= 12 || !f->w || !f->h || f->w > 2048 || f->h > 2048)
+    if (!dir || n >= 90 || !f->w || !f->h || f->w > 2048 || f->h > 2048)
         return;
     uint64_t t = now_ns();
     if (last && t - last < 2000000000ull)
