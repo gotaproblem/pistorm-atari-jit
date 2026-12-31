@@ -227,6 +227,7 @@ built yourself more recently.
 | `FVDIMODE.PRG` / `.ACC` | fVDI resolution and colour-depth switcher |
 | `FVDICON.PRG` | TOS VT52 console on the fVDI screen - goes in the AUTO folder |
 | `PSVIDEL.PRG` | Arms the PSVIDEL (Falcon Videl on HDMI) - goes in the AUTO folder |
+| `ARANYM.SYS`  | Patched fVDI driver (32-bit video in Basilisk II) - copy it over `C:\GEMSYS\ARANYM.SYS` in APJ-OS yourself, keeping the old one, and restart |
 | `STBOX.PRG`   | A sandboxed ST in a GEM window (installed to `apj-os/STBox/`) |
 
 The installer also sets up two first-boot helpers used by the APJ-OS SD
