@@ -451,10 +451,13 @@ chmod +x "$HERE/capmux.sh" 2>/dev/null || true
 # PSINFO (PiSTorm System Info) runs on any TOS, full screen or windowed.
 # PSSYSINF is HWAM SysInfo (freeware) patched for the PiStorm
 # (atari-tools/pssysinf).
+# ARANYM.SYS is our patched fVDI driver (third_party/fvdi). fVDI loads it from
+# C:\GEMSYS inside the Atari's own disk image, which nothing here can write to:
+# it is put where the Atari can reach it, and the closing notes say so.
 GEM_APPS="PSCTRL.ACC PSCTRL.PRG PSMON.ACC PSMON.PRG MP3GEM.PRG VIDGEM.PRG \
           PDFGEM.PRG WEBGEM.PRG DOSGEM.PRG PSCLEAN.PRG PSBULB.PRG PSMANDEL.PRG \
           PSGAMES.PRG PSINFO.PRG PSSYSINF.PRG \
-          FVDIMODE.PRG FVDIMODE.ACC FVDICON.PRG PSVIDEL.PRG"
+          FVDIMODE.PRG FVDIMODE.ACC FVDICON.PRG PSVIDEL.PRG ARANYM.SYS"
 GEM_DEST="$ROOT/atari-share/apj-os/natfeats"
 if [ -d "$HERE/configs/gem-binaries" ]; then
   say "Installing GEM programs into $GEM_DEST"
@@ -466,7 +469,7 @@ if [ -d "$HERE/configs/gem-binaries" ]; then
       warn "configs/gem-binaries/$prg missing — not installed"
     fi
   done
-  ls "$GEM_DEST"/*.PRG "$GEM_DEST"/*.ACC 2>/dev/null \
+  ls "$GEM_DEST"/*.PRG "$GEM_DEST"/*.ACC "$GEM_DEST"/*.SYS 2>/dev/null \
     | sed 's|.*/|    |' || true
 else
   warn "no configs/gem-binaries — GEM programs not installed"
@@ -1106,6 +1109,13 @@ echo "  GEM programs : $ROOT/atari-share/apj-os/natfeats/"
 echo "  APJ-OS       : v$(cat "$ROOT/atari-share/APJOS.VER")  (S:\\APJOS.VER)"
 echo "                 (point a HOSTFS drive at $ROOT/atari-share)"
 echo
+if [ -e "$ROOT/atari-share/apj-os/natfeats/ARANYM.SYS" ]; then
+  echo "  fVDI driver (APJ-OS) - to be copied by hand, on the Atari:"
+  echo "      S:\\apj-os\\natfeats\\ARANYM.SYS  ->  C:\\GEMSYS\\ARANYM.SYS"
+  echo "      Keep the old one under another name, then restart. Fixes 32-bit"
+  echo "      video in Basilisk II. Skip it if your APJ-OS already has it."
+  echo
+fi
 echo "  HOSTFS drives on plain TOS / EmuTOS (PSHOSTFS):"
 echo "      floppy image -> $ROOT/dkimages/fdd/pshostfs.st  (AUTO\\PSHOSTFS.PRG)"
 echo "      1. the [gem] build in a new psctrl.cfg has  hostfs Q $ROOT/gem-share"
