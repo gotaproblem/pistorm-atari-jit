@@ -14,6 +14,7 @@
 #include "options.h"
 
 #include "platforms/atari/psctrl/psctrl.h"
+#include "platforms/atari/psctrl/psctrl_idle.h"
 #include "platforms/atari/psctrl/psctrl_tunables.h"
 #include "platforms/atari/psctrl/psctrl_settings.h"
 #include "config_file/config_file.h"
@@ -67,6 +68,7 @@ struct psctrl_snapshot {
   volatile uint32_t jit_eff_khz;
   volatile uint32_t jit_hit_x10;
   volatile uint32_t jit_idle_x10;
+  volatile uint32_t jit_work_khz;
   volatile uint32_t flushes_total;
   volatile uint32_t smc_inv;
   volatile uint32_t pi_model;     /* static after init */
@@ -436,14 +438,20 @@ static void psctrl_sample_once(void)
    *             CYCLE_UNIT/2 clock units = 125 ns) over measured wall time
    *   hit rate: 1 - interpreted cycles / all cycles (cycle-weighted, so a
    *             million cheap interpreted instructions don't hide)
-   *   idle    : STOP iterations x 4 x cpucycleunit / all cycles - true
-   *             MiNT idle, since do_cycles_stop feeds the same clock
+   *   idle    : the share of TIME spent in STOP - see psctrl_idle.h
+   *   work    : speed without the cycles do_cycles_stop put on the clock
    * PISTORM_NOSTATS=1 skips the arithmetic entirely (A/B benchmarking). */
   {
     static int nostats = -1;
     static signed long long prev_cc;
     static uint32_t prev_ic, prev_si;
     static struct timespec prev_ts;
+    static struct psctrl_idle idle;
+
+    if (nostats == 0 && prev_ts.tv_sec != 0)      /* not in the first call: */
+      psctrl_idle_probe(&idle, &psctrl_ctr_stop_iters,   /* that is on the */
+                        g_snap.arm_freq_khz);             /* CPU thread    */
+
     signed long long cc = currcycle;
     uint32_t ic = psctrl_ctr_interp_cycles;
     uint32_t si = psctrl_ctr_stop_iters;
@@ -478,7 +486,10 @@ static void psctrl_sample_once(void)
                 (double)cpucycleunit / (double)dcc;
         if (share > 1.0)
           share = 1.0;
-        g_snap.jit_idle_x10 = (uint32_t)(share * 1000.0 + 0.5);
+        g_snap.jit_work_khz =
+            (uint32_t)(cyc68k * (1.0 - share) / dt / 1000.0 + 0.5);
+        g_snap.jit_idle_x10 = psctrl_idle_x10(&idle, si - prev_si, dt,
+                                              g_snap.arm_freq_khz);
       }
     }
 
@@ -684,6 +695,8 @@ uint32_t psctrl_getint(uint32_t index)
       return g_snap.jit_hit_x10;
     case PS_JIT_IDLE_X10:
       return g_snap.jit_idle_x10;
+    case PS_JIT_WORK_KHZ:
+      return g_snap.jit_work_khz;
     case PS_PI_MODEL:
       return g_snap.pi_model;
     case PS_PI_RAM_MB:
