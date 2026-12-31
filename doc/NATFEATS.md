@@ -215,7 +215,10 @@ memory of psweb and its WebKit processes). 73 `PS_JIT_IDLE_X10` is the share of
 **time** the guest spent in STOP, tenths of a percent (up to 31 Dec 2026 it was
 the share of cycles, which read an idle desktop 5 to 13 points too busy); the
 rest is time awake, interrupts and waits for the ST bus included; 85
-`PS_JIT_WORK_KHZ` is the speed of 71 without the cycles that passed in STOP. TeraDesk hands 78 and 80 to
+`PS_JIT_WORK_KHZ` is the speed of 71 without the cycles that passed in STOP.
+86 `PS_HDMI_HZ_X100`, 87 `PS_HDMI_HSYNC_HZ` and 88 `PS_HDMI_SIZE` are the HDMI
+output's refresh (hundredths of a Hz), line rate (Hz) and size (width << 16 |
+height), 0 when the emulator is not driving HDMI. TeraDesk hands 78 and 80 to
 XaAES every tick (`appl_control` opcode 122), which draws the network and
 USB icons left of the menu-bar clock from `apjglyphs.bin`.
 

@@ -33,6 +33,12 @@
  * that answers it also gives PS_JIT_IDLE_X10 as a share of time. */
 #define PS_JIT_WORK_KHZ 85
 
+/* The HDMI output, read when asked for. All 0 when the emulator is not
+ * driving it. */
+#define PS_HDMI_HZ_X100 86      /* refresh, hundredths of a Hz (5994, 6000) */
+#define PS_HDMI_HSYNC_HZ 87     /* line rate, Hz */
+#define PS_HDMI_SIZE 88         /* width << 16 | height */
+
 struct psctrl_idle {
   double rate;                  /* turns a second of a CPU wholly in STOP */
   uint32_t arm_khz;             /* the ARM clock that was seen at */
