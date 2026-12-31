@@ -1060,6 +1060,27 @@ int drmpres_dst_h(void) { return g_dst_h ? g_dst_h : (int)g_mode.vdisplay; }
 uint32_t drmpres_mode_w(void)     { return g_mode.hdisplay; }
 uint32_t drmpres_mode_h(void)     { return g_mode.vdisplay; }
 
+/* What the display is being driven at, from the mode's own timings (vrefresh
+ * is rounded to a whole Hz, and a trimmed clock does not show in it at all):
+ * refresh in hundredths of a Hz, line rate in Hz. 0 = no HDMI output. */
+int drmpres_mode_sync(uint32_t *hz_x100, uint32_t *hsync_hz)
+{
+    const drmModeModeInfo m = g_mode;
+
+    *hz_x100 = *hsync_hz = 0;
+    if (g_fd < 0 || !m.htotal || !m.vtotal)
+        return 0;
+    const double line = (double)m.clock * 1000.0 / m.htotal;
+    double hz = line / m.vtotal;
+    if (m.flags & DRM_MODE_FLAG_INTERLACE)
+        hz *= 2.0;                    /* fields */
+    if (m.flags & DRM_MODE_FLAG_DBLSCAN)
+        hz /= 2.0;
+    *hsync_hz = (uint32_t)(line + 0.5);
+    *hz_x100 = (uint32_t)(hz * 100.0 + 0.5);
+    return 1;
+}
+
 void drmpres_close(void)
 {
     if (g_fd < 0)

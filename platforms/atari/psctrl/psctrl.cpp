@@ -617,6 +617,10 @@ extern "C" bool tt_ram_available;     /* emulator.c */
 extern "C" int pistorm_get_blitter_mode(void);   /* pistorm_natmem.cpp */
 extern int mmujit_enabled;                       /* mmu_jit.cpp */
 extern "C" uint32_t tt_ram_size;
+/* et4000_drm.c. Declared here: the presenter's callers have no use for the first */
+extern "C" int drmpres_mode_sync(uint32_t *hz_x100, uint32_t *hsync_hz);
+extern "C" uint32_t drmpres_mode_w(void);
+extern "C" uint32_t drmpres_mode_h(void);
 
 uint32_t psctrl_getint(uint32_t index)
 {
@@ -697,6 +701,16 @@ uint32_t psctrl_getint(uint32_t index)
       return g_snap.jit_idle_x10;
     case PS_JIT_WORK_KHZ:
       return g_snap.jit_work_khz;
+    case PS_HDMI_HZ_X100:
+    case PS_HDMI_HSYNC_HZ:
+    case PS_HDMI_SIZE: {
+      uint32_t hz, line;
+
+      if (!drmpres_mode_sync(&hz, &line))
+        return 0;
+      return index == PS_HDMI_HZ_X100 ? hz : index == PS_HDMI_HSYNC_HZ ? line :
+             drmpres_mode_w() << 16 | drmpres_mode_h();
+    }
     case PS_PI_MODEL:
       return g_snap.pi_model;
     case PS_PI_RAM_MB:
