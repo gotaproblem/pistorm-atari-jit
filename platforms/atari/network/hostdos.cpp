@@ -617,8 +617,24 @@ static hit make_hit(const std::string &name, const struct stat &st)
   return h;
 }
 
-static void dta_fill(uint32_t dta, uint32_t id, const hit &h)
+/* The ROM desktop has room for eight digits of file size in a directory
+ * line. TOS 1.04 writes the ninth over its own data: opening a folder with a
+ * file of 100,000,000 bytes or more was four bombs (31 Dec 2026). No disk of
+ * its day could hold one, a Pi folder can. So a process whose code is in ROM
+ * is told 99,999,999; programs get the true size. */
+#define DESK_MAX_SIZE 99999999u
+
+static bool caller_in_rom(uint32_t bp)
 {
+  uint32_t text = bp ? rd32(bp + 8) & 0x00FFFFFF : 0;      /* p_tbase */
+  return text >= 0xE00000 && text < 0xFF0000 && rd32(bp) == bp;
+}
+
+static void dta_fill(uint32_t dta, uint32_t id, const hit &h, uint32_t bp)
+{
+  uint32_t size = h.size;
+  if (size > DESK_MAX_SIZE && caller_in_rom(bp))
+    size = DESK_MAX_SIZE;
   uint8_t b[44];
   memset(b, 0, sizeof b);
   b[0] = (uint8_t)(HOSTDOS_DTA_MAGIC >> 24);
@@ -630,13 +646,13 @@ static void dta_fill(uint32_t dta, uint32_t id, const hit &h)
   b[21] = h.attr;
   b[22] = (uint8_t)(h.time >> 8); b[23] = (uint8_t)h.time;
   b[24] = (uint8_t)(h.date >> 8); b[25] = (uint8_t)h.date;
-  b[26] = (uint8_t)(h.size >> 24); b[27] = (uint8_t)(h.size >> 16);
-  b[28] = (uint8_t)(h.size >> 8);  b[29] = (uint8_t)h.size;
+  b[26] = (uint8_t)(size >> 24); b[27] = (uint8_t)(size >> 16);
+  b[28] = (uint8_t)(size >> 8);  b[29] = (uint8_t)size;
   strncpy((char *)b + 30, h.name.c_str(), 13);
   g_mem.write(dta, b, sizeof b);
 }
 
-static int32_t do_fsfirst(int d, uint32_t a, uint32_t dta)
+static int32_t do_fsfirst(int d, uint32_t a, uint32_t dta, uint32_t bp)
 {
   std::string spec = rdstr(rd32(a + 2));
   uint16_t attr = rd16(a + 6);
@@ -678,8 +694,8 @@ static int32_t do_fsfirst(int d, uint32_t a, uint32_t dta)
       s->hits.push_back(make_hit(e.tos, st));
     }
   }
-  LOG("[HOSTDOS] Fsfirst %c: '%s' attr=%02X -> %zu\n", 'A' + d, spec.c_str(), attr,
-      s->hits.size());
+  LOG("[HOSTDOS] Fsfirst %c: '%s' attr=%02X -> %zu (caller %06X code %08X)\n", 'A' + d,
+      spec.c_str(), attr, s->hits.size(), bp, bp ? rd32(bp + 8) : 0);
   if (s->hits.empty()) {
     s->id = 0;
     return EFILNF;
@@ -687,12 +703,12 @@ static int32_t do_fsfirst(int d, uint32_t a, uint32_t dta)
   s->id = g_next_search++;
   if (g_next_search == 0)
     g_next_search = 1;
-  dta_fill(dta, s->id, s->hits[0]);
+  dta_fill(dta, s->id, s->hits[0], bp);
   s->pos = 1;
   return 0;
 }
 
-static int32_t do_fsnext(uint32_t dta)
+static int32_t do_fsnext(uint32_t dta, uint32_t bp)
 {
   if (!dta || rd32(dta) != HOSTDOS_DTA_MAGIC)
     return ENMFIL;
@@ -705,7 +721,7 @@ static int32_t do_fsnext(uint32_t dta)
       s.hits.clear();
       return ENMFIL;
     }
-    dta_fill(dta, id, s.hits[s.pos++]);
+    dta_fill(dta, id, s.hits[s.pos++], bp);
     return 0;
   }
   return ENMFIL;
@@ -1169,7 +1185,7 @@ static int32_t dispatch(uint32_t a, int d, uint32_t bp, uint32_t dta)
     case 0x40: return do_fwrite(a);
     case 0x42: return do_fseek(a);
     case 0x57: return do_fdatime(a);
-    case 0x4F: return do_fsnext(dta);
+    case 0x4F: return do_fsnext(dta, bp);
   }
 
   if (!drive_ok(d))
@@ -1186,7 +1202,7 @@ static int32_t dispatch(uint32_t a, int d, uint32_t bp, uint32_t dta)
     case 0x43: return do_fattrib(d, a);
     case 0x47: return do_dgetpath(d, a);
     case 0x4B: return do_pexec(d, a);
-    case 0x4E: return do_fsfirst(d, a, dta);
+    case 0x4E: return do_fsfirst(d, a, dta, bp);
     case 0x56: return do_frename(d, a);
   }
   return (int32_t)HOSTDOS_PASS;

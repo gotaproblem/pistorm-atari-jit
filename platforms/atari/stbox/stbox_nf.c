@@ -55,6 +55,7 @@ uint32_t stbox_hostdos_call(uint32_t subid, const uint32_t *p);
 static int g_debug;
 static int g_hostfs_any;                 /* drives given: HOSTDOS answers  */
 static int g_metal, g_metal_mach, g_metal_blit;   /* stbox_nf_metal()    */
+static uint32_t (*g_metal_host)(uint32_t index);
 
 static uint32_t rd32(uint32_t a)
 {
@@ -213,18 +214,21 @@ int stbox_nf_illg(int opcode)
     if (opcode == NF_CALL) {
         const uint32_t id = rd32(sp + 4);
         if (g_metal && (id & 0xFFF00000u) == NF_PSCTRL) {
-            /* the PSCTRL a metal run can answer: what PSSYSINF asks
-             * (psctrl.h): 5 blitter, 6 JIT power, 7 engine, 8 machine */
+            /* the PSCTRL a metal run can answer (psctrl.h): 5 blitter,
+             * 6 JIT power, 7 engine, 8 machine, 9 MMU, and the Pi's own
+             * figures. No JIT statistics: there is no JIT. */
             uint32_t r = 0xFFFFFFFFu;
+            const uint32_t idx = rd32(sp + 8);
             if ((id & 0xFFFFFu) == 0)
                 r = 1;                           /* VERSION */
             else if ((id & 0xFFFFFu) == 1)
-                switch (rd32(sp + 8)) {
+                switch (idx) {
                 case 5: r = g_metal_blit ? 1 : 0; break;   /* the board's chip */
                 case 6: r = 0; break;                      /* no JIT */
                 case 7: r = 1; break;                      /* metal */
                 case 8: r = (uint32_t)g_metal_mach; break;
                 case 9: r = 0; break;                      /* a 68000: no MMU */
+                default: if (g_metal_host) r = g_metal_host(idx); break;
                 }
             m68k_set_reg(M68K_REG_D0, r);
             return 1;
@@ -275,8 +279,9 @@ int stbox_nf_hostfs_init(const stbox_nf_drive_t *drv, int n, int debug)
     return any;
 }
 
-void stbox_nf_metal(int machine, int blitter)
+void stbox_nf_metal(int machine, int blitter, uint32_t (*host)(uint32_t index))
 {
+    g_metal_host = host;
     g_metal = 1;
     g_metal_mach = machine;
     g_metal_blit = blitter;

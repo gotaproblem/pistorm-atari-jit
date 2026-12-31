@@ -118,6 +118,8 @@ int drmpres_dst_w(void);
 int drmpres_dst_h(void);
 
 uint32_t drmpres_mode_w(void);
+/* refresh in hundredths of a Hz, line rate in Hz; 0 = no HDMI output */
+int      drmpres_mode_sync(uint32_t *hz_x100, uint32_t *hsync_hz);
 uint32_t drmpres_mode_h(void);
 
 #ifdef __cplusplus
