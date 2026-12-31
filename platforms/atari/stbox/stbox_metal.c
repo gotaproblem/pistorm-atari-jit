@@ -95,6 +95,9 @@
 #include <linux/input.h>
 #include "../linux_st_scan.h"
 #include "../et4000/et4000_drm.h"                 /* the HDMI mirror's presenter */
+#include "../psctrl/psctrl.h"
+#include "../psctrl/psctrl_idle.h"                /* PS_HDMI_*                   */
+#include "../psctrl/psctrl_host.h"
 #include "stbox_render.h"
 #include "../../../third_party/musashi/m68k.h"
 
@@ -709,6 +712,7 @@ static void padq_drain(void)                   /* bus thread */
 }
 
 static volatile int g_pad_stop;
+static volatile int g_n_kbd, g_n_mouse, g_n_pad;   /* attached, for PSCTRL      */
 static int g_pads;                          /* gamepads wanted (psctrl.cfg `usb`), below */
 static void *pad_thread(void *arg)
 {
@@ -776,6 +780,11 @@ static void *pad_thread(void *arg)
                 nd++;
             }
             if (d) closedir(d);
+        }
+        {
+            int k = 0, m = 0, p = 0;
+            for (int i = 0; i < nd; i++) { k += !!(dev[i].kind & 2); m += !!(dev[i].kind & 4); p += dev[i].kind == 1; }
+            g_n_kbd = k; g_n_mouse = m; g_n_pad = p;
         }
         struct pollfd pf[16];
         for (int i = 0; i < nd; i++) { pf[i].fd = dev[i].fd; pf[i].events = POLLIN; }
@@ -1196,6 +1205,51 @@ static void fc_report(void)
 static int g_hdmi = 1;
 static volatile int g_hdmi_stop;
 static volatile int g_hdmi_up;                 /* the mirror is showing      */
+
+/* ---- PSCTRL's Pi figures (PSINFO's Pi page) ---------------------------- */
+/* The box asks on the bus thread, which must not touch a file: it gets the
+ * last sample. The sampler reads the sensors only while something is asking
+ * (within the last 3 s), so a game never has it running beside it. */
+static struct psctrl_host g_host;
+static volatile uint32_t g_host_asked;         /* bumped by every question   */
+
+static uint32_t m_psctrl_host(uint32_t index)
+{
+    uint32_t hz, line, w;
+
+    g_host_asked++;
+    switch (index) {
+    case PS_HDMI_HZ_X100: case PS_HDMI_HSYNC_HZ: case PS_HDMI_SIZE:
+        if (!g_hdmi_up || !drmpres_mode_sync(&hz, &line)) return 0;
+        return index == PS_HDMI_HZ_X100 ? hz : index == PS_HDMI_HSYNC_HZ ? line :
+               drmpres_mode_w() << 16 | drmpres_mode_h();
+    case PS_HOST_INPUT:                        /* kbd_usb_input_word()'s bits */
+        w = 1 | 255u << 8;                     /* age of the last event: not kept */
+        if (g_n_kbd)   w |= 2;
+        if (g_n_mouse) w |= 4;
+        if (M.acia_in > M.acia_zero) w |= 8;   /* real bytes from the ST's IKBD */
+        if (g_n_pad)   w |= 16;
+        return w;
+    }
+    return psctrl_host_getint(&g_host, index);
+}
+
+static void *host_thread(void *arg)
+{
+    (void)arg;
+    cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(0, &cs);
+    sched_setaffinity(0, sizeof cs, &cs);
+    uint32_t seen = g_host_asked;
+    int left = 1;                              /* one sample before anyone asks */
+    for (int n = 0; ; usleep(500000)) {
+        if (g_host_asked != seen) { seen = g_host_asked; left = 6; }
+        if (!left) { n = 0; continue; }
+        left--;
+        psctrl_host_sample(&g_host);
+        if ((n++ & 3) == 0) psctrl_host_sample_net(&g_host);
+    }
+    return NULL;
+}
 static volatile unsigned g_hdmi_shown, g_hdmi_skip, g_hdmi_render_max_us;
 static void *hdmi_thread(void *arg)
 {
@@ -2178,8 +2232,8 @@ int main(int argc, char **argv)
     stbox_core_set_machine(g_ste);
     stbox_core_set_blitter(g_blit);
     stbox_core_set_dmasnd(g_dmasnd);
-    /* PSSYSINF's PSCTRL questions; before setup, which hands the hook to the CPU */
-    stbox_nf_metal(g_ste ? 1 : g_blit ? 2 : 0, g_blit);
+    /* PSCTRL for PSSYSINF and PSINFO; before setup, which hands the hook to the CPU */
+    stbox_nf_metal(g_ste ? 1 : g_blit ? 2 : 0, g_blit, m_psctrl_host);
     if (stbox_core_setup(ram, g_ram_bytes, rom, (uint32_t)rsz)) { printf("box setup failed (ROM?)\n"); return 1; }
     if (g_ndisks) {
         uint32_t sz = 0;
@@ -2267,9 +2321,11 @@ int main(int argc, char **argv)
                g_from_cfg ? "setup page" : "reset", g_ndisks ? g_ndisks : 1);
     }
     if (hdmi_arg >= 0) g_hdmi = hdmi_arg;
-    pthread_t rep, padt, hdmit;
+    pthread_t rep, padt, hdmit, hostt;
     pthread_create(&rep, NULL, reporter, NULL);
     pthread_create(&padt, NULL, pad_thread, NULL);   /* pads (unless usb off), keyboards, mice */
+    if (pthread_create(&hostt, NULL, host_thread, NULL) == 0)   /* PSCTRL's Pi figures */
+        pthread_detach(hostt);
     if (g_hdmi) pthread_create(&hdmit, NULL, hdmi_thread, NULL);
 
     const double guard = GUARD_NS / NSPT, boxrun = BOXRUN_NS / NSPT,

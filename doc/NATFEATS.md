@@ -197,8 +197,9 @@ emulated; 6 `PS_CFG_JIT_POWER`: 0 the interpreter, 1-8 the JIT power; 7
 2 megast, 3 falcon, 4 tt, 5 ct60, -1 no `machine` line; 9 `PS_CFG_MMU`: 0
 off, 1 full MMU emulation, 2 `mmu jit`). Under metal
 (stboxmetal) the box's own NatFeats answer PSCTRL with 0 VERSION and 1
-GETINT for 5-8 only (blitter 1 or 0 from the board, power 0, engine 1,
-machine st / ste / megast from the board);
+GETINT for 5-9 (blitter 1 or 0 from the board, power 0, engine 1,
+machine st / ste / megast from the board, MMU 0) and for the Pi's own
+figures (64-67, 70, 74, 75, 78-80, 86-88) - no JIT statistics;
 32-63 sampled guest/JIT statistics (epoch, cache used/total bytes, blocks
 compiled, hard flushes, `execute_normal()` calls and STOP-state iterations
 per 500 ms window); 64+ host statistics (SoC temperature in millidegrees C,

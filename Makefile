@@ -90,6 +90,7 @@ CFILES += $(MUSASHI_C)
 
 # STBOX - the sandboxed ST that Musashi drives (game sandbox in a GEM window)
 CFILES += platforms/atari/psctrl/psctrl_tunables.c \
+          platforms/atari/psctrl/psctrl_host.c \
           config_file/config_file_save.c \
           platforms/atari/stbox/stbox.c \
           platforms/atari/stbox/stbox_host.c \
@@ -515,6 +516,7 @@ setupvtest: platforms/atari/setup/setupvtest.c $(SETUP_SRC) gpio/ps_protocol.c g
 # stop the emulator first, then sudo ./stboxmetal --tos ROM --disk IMG.
 METAL_SRC = platforms/atari/stbox/stbox_metal.c platforms/atari/stbox/stbox.c \
             platforms/atari/stbox/stbox_blit.c platforms/atari/psctrl/psctrl_tunables.c \
+            platforms/atari/psctrl/psctrl_host.c \
             third_party/musashi/m68kcpu.c third_party/musashi/m68kops.c \
             third_party/musashi/m68kdasm.c third_party/musashi/softfloat/softfloat.c \
             platforms/atari/setup/shifter_setup.c gpio/ps_protocol.c gpio/bus_lock.c \

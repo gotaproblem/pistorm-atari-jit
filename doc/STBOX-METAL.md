@@ -79,8 +79,10 @@ A `hostfs X /path [ro]` line in the build gives the box a Pi directory as
 drive X:, as in an emulator build: copy `atari-tools/hostdos/PSHOSTFS.PRG`
 into the AUTO folder of the disk the build boots from. The box answers the
 NatFeat PSHOSTFS.PRG asks for (`HOSTDOS`, platforms/atari/stbox/stbox_nf.c)
-and nothing else - every other illegal instruction is an exception, as on
-a real 68000, and a build without `hostfs` lines has no NatFeats at all.
+and `PSCTRL`, read-only: what the machine is and the Pi's figures (clock,
+temperature, network...) for PSINFO and PSSYSINF, sampled only while a
+program is asking. Every other illegal instruction is an exception, as on
+a real 68000.
 Data read from the drive goes into the box's RAM and on to the real ST's
 through the dirty bitmap, like a hard disk's.
 
