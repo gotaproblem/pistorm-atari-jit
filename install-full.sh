@@ -443,9 +443,9 @@ chmod +x "$HERE/capmux.sh" 2>/dev/null || true
 # AUTO folder and are shipped here for copying across. SETMCH.PRG is not
 # listed: the cfg's `machine` key sets the _MCH cookie from the host, so
 # the emulator never needs it (atari-tools/setmch remains for real
-# hardware). DOSGEM.PRG is built from apj-os-tools/dosgem. The PS* and
-# *GEM programs are copies of the .PRG/.ACC in gotaproblem/apj-os-tools:
-# refresh configs/gem-binaries from there when one changes. PSBULB and
+# hardware). configs/gem-binaries is the only place these programs are
+# kept in git: gotaproblem/apj-os-tools has the source of most of them and
+# no built copies. To release a new one, copy it here. PSBULB and
 # PSMANDEL need a 68020+FPU and a 16/32-bit colour screen (APJ-OS).
 # PSGAMES (the Atari ST Game Launcher) needs STBOX.PRG and APJ-OS.
 # PSINFO (PiSTorm System Info) runs on any TOS, full screen or windowed.
