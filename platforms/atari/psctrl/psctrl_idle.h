@@ -2,15 +2,22 @@
 //
 // PSCTRL idle: the share of TIME the guest spent in STOP (PS_JIT_IDLE_X10).
 //
-// It used to be STOP's share of the CYCLES. The STOP loop's cycles pass some
-// 17 times slower than compiled code's (Pi 4: ~205 MHz against ~3500), so a
-// desktop that was 2 % busy read 26 % busy on the taskbar.
+// It used to be STOP's share of the CYCLES. The STOP loop puts cycles on the
+// clock some 15 times slower than compiled code does (Pi 4: ~215 MHz against
+// ~3500), so what the guest did when awake was weighted by how fast that
+// code happened to run: the idle APJ-OS desktop wandered between 22 and 30 %
+// busy with the same 17 % of the time spent awake.
 //
 // The loop takes the same time every turn, so time in STOP is turns / rate.
 // The rate is learned, not assumed: besides its 500 ms window the sampler
-// looks at a 1 ms one. An idle guest wakes only for its 200 Hz tick and the
-// VBL, so many of those hold nothing but STOP, and the fastest seen are the
-// loop's own speed. Nothing is added to the CPU thread.
+// looks at a 1 ms one, and about half of those hold nothing but STOP when the
+// guest is idle. They run at one of two speeds 3.6 % apart (27 or 28 ARM
+// clocks a turn, logged on a Pi 4), so the rate follows the looks that are
+// near the top instead of being the fastest ever seen. Nothing is added to
+// the CPU thread.
+//
+// Awake is not the same as computing: interrupts are awake time, and much of
+// that is the CPU waiting for the real ST bus.
 //
 // Kept out of psctrl.h on purpose: newcpu.cpp and the JIT include that one,
 // and take most of a full build to compile again.
@@ -29,8 +36,8 @@
 struct psctrl_idle {
   double rate;                  /* turns a second of a CPU wholly in STOP */
   uint32_t arm_khz;             /* the ARM clock that was seen at */
-  double top;                   /* the fastest look; rate is the runner-up, */
-                                /* so one freak reading can not stick       */
+  double top;                   /* the fastest look but one: a single freak */
+  double freak;                 /* reading (this one) can not set it       */
 };
 
 static inline double psctrl_ts_diff(const struct timespec *a, const struct timespec *b)
@@ -54,12 +61,15 @@ static inline void psctrl_idle_probe(struct psctrl_idle *s, const volatile uint3
 
   double dt = psctrl_ts_diff(&t1, &t0);
   double r = dt > 0.0 ? (double)n / dt : 0.0;
-  if (r <= s->rate)
+  if (r > s->top) {
+    s->top = r < s->freak ? r : s->freak;
+    if (r > s->freak)
+      s->freak = r;
+  }
+  if (s->top <= 0.0 || r < s->top * 0.95)       /* it woke up during this one */
     return;
-  s->rate = r < s->top ? r : s->top;
+  s->rate = s->rate < s->top * 0.95 ? r : s->rate + (r - s->rate) / 8.0;
   s->arm_khz = arm_khz;
-  if (r > s->top)
-    s->top = r;
 }
 
 /* Tenths of a percent of dt seconds that `turns` turns account for. A Pi

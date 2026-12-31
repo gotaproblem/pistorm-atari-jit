@@ -213,7 +213,8 @@ since the last forwarded event), 81 `PS_WEB_STATE` (0 no psweb, 1 socket,
 (frames and KB per second the guest fetched), 84 `PS_WEB_RSS_MB` (resident
 memory of psweb and its WebKit processes). 73 `PS_JIT_IDLE_X10` is the share of
 **time** the guest spent in STOP, tenths of a percent (up to 31 Dec 2026 it was
-the share of cycles, which read a 2 % busy desktop as 26 %); 85
+the share of cycles, which read an idle desktop 5 to 13 points too busy); the
+rest is time awake, interrupts and waits for the ST bus included; 85
 `PS_JIT_WORK_KHZ` is the speed of 71 without the cycles that passed in STOP. TeraDesk hands 78 and 80 to
 XaAES every tick (`appl_control` opcode 122), which draws the network and
 USB icons left of the menu-bar clock from `apjglyphs.bin`.
