@@ -493,54 +493,6 @@ static void psctrl_sample_once(void)
       }
     }
 
-    /* TEMPORARY (idle-time branch): PISTORM_IDLE_LOG=<file>. One line a tick:
-     * the whole window's STOP turns a second against the learned rate, then
-     * twenty 1 ms looks, fastest first, all as % of the fastest ever. Looks
-     * bunched at 100 with some low = time really spent out of STOP; no look
-     * near 100 = the loop itself has become slower than when learned. */
-    {
-      static int tried;
-      static FILE *lf;
-      static struct timespec t00;
-
-      if (!tried) {
-        const char *fn = getenv("PISTORM_IDLE_LOG");
-        tried = 1;
-        if (fn && *fn && (lf = fopen(fn, "w")) != NULL) {
-          setvbuf(lf, NULL, _IOLBF, 0);
-          t00 = ts;
-          fprintf(lf, "# sec | window Mturns/s | rate top Mturns/s | idle_x10 "
-                      "old_idle_x10 work_khz eff_khz | arm_khz(now,learned) | "
-                      "compiles smc interp | 20 looks %% of top\n");
-        }
-      }
-      if (lf && prev_ts.tv_sec != 0) {
-        double dt = psctrl_ts_diff(&ts, &prev_ts);
-        double tps = dt > 0 ? (double)(uint32_t)(si - prev_si) / dt : 0;
-        double oldidle = cc > prev_cc ? (double)(uint32_t)(si - prev_si) * 4.0 *
-                         (double)cpucycleunit / (double)(cc - prev_cc) : 0;
-        int look[20];
-
-        for (int i = 0; i < 20; i++) {
-          struct psctrl_idle one = { 0, 0, 0 };
-          psctrl_idle_probe(&one, &psctrl_ctr_stop_iters, 0);
-          int v = idle.top > 0 ? (int)(one.top / idle.top * 1000.0 + 0.5) : 0;
-          int j = i;
-          while (j > 0 && look[j - 1] < v) { look[j] = look[j - 1]; j--; }
-          look[j] = v;
-        }
-        fprintf(lf, "%.1f | %.3f | %.3f %.3f | %u %.0f %u %u | %u %u | %u %u %u |",
-                psctrl_ts_diff(&ts, &t00), tps / 1e6, idle.rate / 1e6,
-                idle.top / 1e6, g_snap.jit_idle_x10, oldidle * 1000.0,
-                g_snap.jit_work_khz, g_snap.jit_eff_khz, g_snap.arm_freq_khz,
-                idle.arm_khz, g_snap.compiles, g_snap.smc_inv,
-                g_snap.interp_calls);
-        for (int i = 0; i < 20; i++)
-          fprintf(lf, " %d.%d", look[i] / 10, look[i] % 10);
-        fputc('\n', lf);
-      }
-    }
-
     prev_cc = cc;
     prev_ic = ic;
     prev_si = si;
