@@ -1239,10 +1239,15 @@ static uint32_t svhw_ctrl(void)
     if (S.src == SRC_SVHW)
         v |= 0x40u;
     /* vertical blank: the first 1.2 ms after the VBL the picture is
-     * latched at (psvidel_vbl); free-running if there has been none */
+     * latched at (psvidel_vbl); free-running if there has been none. The
+     * first read after a VBL sees it however late it comes: a poll held up
+     * by a long VBL handler would otherwise miss every one */
+    static uint64_t seen;
     const uint64_t t = now_ns(), b = __atomic_load_n(&g_vbl_ns, __ATOMIC_ACQUIRE);
     const uint64_t d = (b && t - b < 100000000ull) ? t - b : t % 16683333ull;
-    if (d < 1200000ull)
+    const int fresh = b != seen;
+    seen = b;
+    if (fresh || d < 1200000ull)
         v |= 0x14u;
     return v;
 }

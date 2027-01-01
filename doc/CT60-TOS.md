@@ -10,7 +10,7 @@ machine ct60
 rom     ct60/ct60tos-300.rom
 addr32  enabled
 ttram   256M          # 64M, 128M or 256M: a module size the card knows
-mmu     disabled
+mmu     jit
 psvidel enabled       # the Falcon's Videl and the SuperVidel
 ```
 
@@ -34,9 +34,10 @@ SuperBlitter that was there already. The boot screen says `SuperVidel rev.2
 `[PSVIDEL] SuperVidel 1920x1080 16-bit, screen at $A0000000`.
 
 * `PSVIDEL.PRG` is not needed and refuses to install under this TOS.
-* Modes: up to 1920x1200; planar 1-8 bit, 8-bit chunky, 16, 24, 32 bit. The
-  desktop's own VDI draws 8-bit chunky and 32-bit only if `CT60CONF.CPX`,
-  page SuperVidel, says so. The boot mode is set there too.
+* Modes: up to 1920x1200; planar 1-8 bit, 8-bit chunky, 16, 24, 32 bit, from
+  the desktop's Options, Set Video. It greys out 32-bit and 8-bit chunky
+  unless the card's settings allow them; with no `ct60_flash.bin` yet they
+  are allowed. `CT60CONF.CPX`, page SuperVidel, changes that and the boot mode.
 * `PISTORM_CT60_SV=0` in the environment: a CT60 without a SuperVidel.
 * A program that finds the `CT60` cookie and calls `ct60_vmalloc` (`$C60E`)
   crashes on this TOS without a SuperVidel, on a real card too: TOS 4.04's
@@ -47,13 +48,19 @@ SuperBlitter that was there already. The boot screen says `SuperVidel rev.2
 
 ## MMU
 
-The TOS copies itself to TT-RAM and maps the copy over `$E00000` with the
-68060's MMU. With `mmu disabled` the translation is ignored and it runs from
-the flash instead, which works. `mmu jit` and `mmu enabled` are untested.
+The TOS copies itself to TT-RAM, maps the copy over `$E00000` and leaves the
+68060's MMU on for good (`TC=$C210`, 8 KB pages). Use `mmu jit`; the log has
+one `[MMUJIT] translation ON` line for the TOS and one each way for a program
+with tables of its own (Rayman). With `mmu disabled` the translation is
+ignored and the TOS runs from the flash: that works too, and is a little
+faster, as `mmu jit` leaves some FPU and MOVE16 forms to the interpreter
+while translation is on.
 
 ## Checked
 
 In Hatari (Falcon, 68060, no MMU) with the same `ct60_card.c` linked in: the
 module is found and TOS reaches the GEM desktop. With `psvidel.c` linked in
 as well: the desktop at 640x480x4, 1680x1050x8 chunky, 1920x1080x16 and
-1920x1080x32, and Boing at 640x480x8.
+1920x1080x32, and Boing at 640x480x8. With `mmu_jit.cpp` in front of
+every access: the desktop, and Rayman from a Falcon and a 32-bit SuperVidel
+desktop.

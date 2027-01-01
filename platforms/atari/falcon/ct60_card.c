@@ -297,20 +297,36 @@ void ct60_card_reset(void)
     if (g_dirty) { g_dirty = 0; param_save(); }
 }
 
+/* A card nobody has set up yet: as CT60CONF.CPX would leave it, with 32-bit
+ * and 8-bit chunky allowed for the desktop (Set Video greys them out on an
+ * erased sector). One block: long 0 clear = in use, then parameter n in
+ * long n+1, -1 = never set. Parameter 6 is the SuperVidel's: boot mode
+ * $401A (640x480, 16 colours, the ROM's own choice) and $105F = layout 1,
+ * PMMU boost, Videl modes accelerated, video dialog, both outputs, 32-bit,
+ * 8-bit chunky. */
+static void param_default(void)
+{
+    static const uint8_t sv[4] = { 0x40, 0x1A, 0x10, 0x5F };
+    memset(g_flash + CT60_PARAM_OFF, 0, 4);
+    memcpy(g_flash + CT60_PARAM_OFF + 7 * 4, sv, 4);
+}
+
 int ct60_card_init(uint8_t *flash, const char *param_file, uint32_t ram_bytes)
 {
     FILE *f;
+    size_t n = 0;
     g_flash = flash;
     g_file[0] = 0;
     memset(flash + CT60_PARAM_OFF, 0xFF, CT60_FLASH_SIZE - CT60_PARAM_OFF);
     if (param_file && *param_file) {
         snprintf(g_file, sizeof g_file, "%s", param_file);
         if ((f = fopen(g_file, "rb"))) {
-            size_t n = fread(flash + CT60_PARAM_OFF, 1, CT60_FLASH_SIZE - CT60_PARAM_OFF, f);
+            n = fread(flash + CT60_PARAM_OFF, 1, CT60_FLASH_SIZE - CT60_PARAM_OFF, f);
             fclose(f);
             fprintf(stderr, "[CT60] settings from %s (%zu bytes)\n", g_file, n);
         }
     }
+    if (!n) param_default();
     g_dirty = 0;
     const int mb = spd_make(ram_bytes);
     ic.mod = mb != 0;

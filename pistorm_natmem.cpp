@@ -6659,9 +6659,6 @@ extern "C" void jit_mem_init(void)
         ct60_card_set_temp(emulator_ct60_temp);
         if (mb)
             printf("[CT60] SDRAM module: %d MB of TT-RAM\n", mb);
-        if (currprefs.mmu_model)
-            printf("[CT60] `mmu` is on: this TOS builds 68060 page tables at reset - untested, "
-                   "use `mmu disabled` if it does not start\n");
         else
             printf("[CT60] no SDRAM module: the CT60 TOS needs `ttram` 64M, 128M, 256M or 512M\n");
     }

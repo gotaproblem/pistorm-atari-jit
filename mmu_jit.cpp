@@ -436,6 +436,16 @@ uae_u8 *mmujit_xlate(uae_u32 a)
     return b->baseaddr ? b->baseaddr + (p - b->start) : NULL;
 }
 
+/* PLPAR/PLPAW: the physical address of logical a for the DFC's function
+ * code. A fault leaves the address alone (no exception yet, see phase 3). */
+uae_u32 mmujit_plpa(uae_u32 a, int super, int data, int write)
+{
+    uae_u32 e = tab[super][a >> 12];
+    if (!(e & E_VALID) || (write && !(e & E_WRITE)) || (!data && (e & E_TT)))
+        e = walk(a, super, write, !data);
+    return e ? (e & 0xfffff000) | (a & 0xfff) : a;
+}
+
 /* the bank every regs.mem_banks entry points at while translation is on
  * (the JIT's special-memory paths load the bank through regs.mem_banks) */
 static uae_u32 REGPARAM2 b_lget(uaecptr a) { mmujit_src = 2; return mmujit_lget(a); }

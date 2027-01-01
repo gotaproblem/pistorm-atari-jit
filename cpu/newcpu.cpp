@@ -7700,7 +7700,8 @@ void mmu_op(uae_u32 opcode, uae_u32 extra)
 
 			if (fake_mmu_match_ttr(addr, super, data) == TTR_NO_MATCH)
 			{
-				m68k_areg(regs, regno) = addr;
+				m68k_areg(regs, regno) = mmujit_on
+					? mmujit_plpa(addr, super, data, write) : addr;
 			}
 #if MMUOP_DEBUG > 0
 			write_log(_T("PLPA\n"));

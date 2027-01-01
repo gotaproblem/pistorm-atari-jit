@@ -97,4 +97,4 @@ interpreter while translation is on (they address natmem directly).
   inline entries.
 * A compiled block is assumed to sit in physically contiguous memory.
 * The 68030 MMU (PMOVE, its own table format) - Basilisk II on a 68030.
-* PTEST/PLPA do not use the layer.
+* PTEST (68040) does not use the layer. PLPA (68060) does.
