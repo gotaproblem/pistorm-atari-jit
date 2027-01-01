@@ -65,6 +65,10 @@ uint8_t  psvidel_st_shift(void);
 void     psvidel_vram_dirty(uint32_t off, uint32_t len);
 uint32_t psvidel_svreg_read(uint32_t a, int size);
 void     psvidel_svreg_write(uint32_t a, uint32_t v, int size);
+/* a CT60 TOS drives the SuperVidel itself: its display registers
+ * ($80010000-$80010050) are live, and the host XBIOS stays out of it */
+void     psvidel_svhw_enable(void);
+int      psvidel_svhw(void);
 /* how the SuperBlitter reaches the low 16MB alias (the real ST-RAM banks) */
 void     psvidel_set_mem_hooks(uint32_t (*rd8)(uint32_t),
                                void (*wr8)(uint32_t, uint32_t));
@@ -116,6 +120,7 @@ typedef struct {
 #define PSV_FMT_CHUNKY8 1   /* SuperVidel 8-bit chunky                */
 #define PSV_FMT_RGB565  2   /* Falcon / SV 16-bit, big endian         */
 #define PSV_FMT_ARGB32  3   /* SuperVidel 32-bit, big endian A,R,G,B  */
+#define PSV_FMT_RGB24   4   /* SuperVidel 24-bit, R,G,B               */
 
 /* 0 = PSVIDEL is not showing anything this frame */
 /* ipl_task: the real VBL - latch the display for the next frame */

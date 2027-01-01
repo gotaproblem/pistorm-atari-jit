@@ -6748,16 +6748,19 @@ extern "C" void jit_mem_init(void)
         psvidel_init_tt(natmem_offset, GUEST_RESERVE);
     if (emulator_config_psvidel_enabled())
     {
-        /* under a CT60 TOS: the Videl alone. Its built-in SV XBIOS drives the
-         * SuperVidel's own display registers, which are not emulated yet, so
-         * the card must not be found */
-        if (psvidel_init(natmem_offset, GUEST_RESERVE, !pistorm_addr24 && !emulator_ct60_tos()))
+        /* a CT60 TOS has the SuperVidel's XBIOS built in and programs the
+         * card's registers itself. PISTORM_CT60_SV=0: a CT60 without one */
+        const char *sv = getenv("PISTORM_CT60_SV");
+        const int no_sv = emulator_ct60_tos() && sv && *sv == '0';
+        if (psvidel_init(natmem_offset, GUEST_RESERVE, !pistorm_addr24 && !no_sv))
         {
             psv_vram_ptr = psvidel_vram();
             psvidel_set_mem_hooks(psv_mem_rd8, psv_mem_wr8);
             map_region(PSV_LO_BASE, PSV_LO_SIZE, &pistorm_psvlo_bank);
             map_region(PSV_VRAM_BASE, PSV_VRAM_SIZE, &pistorm_psvram_bank);
             map_region(PSV_SVREG_BASE, PSV_SVREG_SIZE, &pistorm_psvreg_bank);
+            if (emulator_ct60_tos())
+                psvidel_svhw_enable();
         }
     }
 

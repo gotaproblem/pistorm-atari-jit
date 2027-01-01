@@ -7457,6 +7457,12 @@ static uae_u32 nf_call_psvidel(uae_u32 subid, uaecptr params)
          * SV_XBIOS a real CT60 runs - SupV cookie and the SV calls only
          * (bit4), the Videl/DSP/sound left to TOS. */
         static int said;
+        if (psvidel_svhw()) {
+          if (!said++)
+            fprintf(stderr, "[PSVIDEL] PSVIDEL.PRG under the CT60 TOS - refused "
+                            "(the SuperVidel's XBIOS is in the ROM)\n");
+          return 0;
+        }
         if (psvidel_configured() && psvidel_vram()) {
           if (!said++)
             fprintf(stderr, "[PSVIDEL] PSVIDEL.PRG under Falcon TOS - SuperVidel "

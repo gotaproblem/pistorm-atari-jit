@@ -11,7 +11,7 @@ rom     ct60/ct60tos-300.rom
 addr32  enabled
 ttram   256M          # 64M, 128M or 256M: a module size the card knows
 mmu     disabled
-psvidel enabled       # the Falcon's Videl
+psvidel enabled       # the Falcon's Videl and the SuperVidel
 ```
 
 | Address | What answers (`platforms/atari/falcon/ct60_card.c`) |
@@ -20,14 +20,30 @@ psvidel enabled       # the Falcon's Videl
 | `$F0000000-$F0FFFFFF` | the I2C lines: the SDRAM module's SPD EEPROM, made up from `ttram`. No clock generator |
 | `$F1000000` | the 68060's temperature sensor: the Pi's temperature |
 | `$F2000000-$FBFFFFFF` | SDRAM set-up, IDE select, power off: accepted, no effect |
-| above the TT-RAM, below `$F0000000` | bus error, as on the card. The TOS looks for a SuperVidel (`$80010000`) and a CTPCI (`$E0000000`) this way. The first 24 are logged as `[CT60] nothing at` |
+| the rest above the TT-RAM | bus error, as on the card; the TOS looks for a CTPCI (`$E0000000`) this way. The first 24 are logged as `[CT60] nothing at` |
+| `$80010000`, `$A0000000-$A7FFFFFF` | the SuperVidel, with `psvidel enabled` |
 
 ## SuperVidel
 
-Not offered to this TOS yet, so it starts as a Falcon with a plain CT60:
-the desktop has the Falcon's own VGA modes, and `PSVIDEL.PRG` in AUTO finds
-no video RAM. The TOS has the SuperVidel's XBIOS built in and drives the
-card's registers at `$80010000` directly; those come next.
+CT60 TOS 3.00 has the SuperVidel's XBIOS built in and programs the card
+itself, so the emulator answers the card's display registers
+(`psvidel.c`, "The SuperVidel's display registers"): two outputs' timing,
+line length, pixel format and base, the vertical blank bits, and the
+SuperBlitter that was there already. The boot screen says `SuperVidel rev.2
+(FW9, internal clock, DVI)` and the log one line per mode,
+`[PSVIDEL] SuperVidel 1920x1080 16-bit, screen at $A0000000`.
+
+* `PSVIDEL.PRG` is not needed and refuses to install under this TOS.
+* Modes: up to 1920x1200; planar 1-8 bit, 8-bit chunky, 16, 24, 32 bit. The
+  desktop's own VDI draws 8-bit chunky and 32-bit only if `CT60CONF.CPX`,
+  page SuperVidel, says so. The boot mode is set there too.
+* `PISTORM_CT60_SV=0` in the environment: a CT60 without a SuperVidel.
+* A program that finds the `CT60` cookie and calls `ct60_vmalloc` (`$C60E`)
+  crashes on this TOS without a SuperVidel, on a real card too: TOS 4.04's
+  XBIOS takes the number for a negative index (`BOING060.PRG`).
+* The TOS's planar VDI spoils partial copies into a bitmap in TT-RAM or video
+  RAM: it draws in a fresh ST-RAM buffer without loading the old picture
+  first (`blitter2.S`, `det_vdi`). Boing: Options, Type RAM, `ST RAM`.
 
 ## MMU
 
@@ -38,4 +54,6 @@ the flash instead, which works. `mmu jit` and `mmu enabled` are untested.
 ## Checked
 
 In Hatari (Falcon, 68060, no MMU) with the same `ct60_card.c` linked in: the
-module is found and TOS reaches the GEM desktop.
+module is found and TOS reaches the GEM desktop. With `psvidel.c` linked in
+as well: the desktop at 640x480x4, 1680x1050x8 chunky, 1920x1080x16 and
+1920x1080x32, and Boing at 640x480x8.
