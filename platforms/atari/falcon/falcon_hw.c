@@ -2147,9 +2147,16 @@ static void *engine(void *arg)
         }
         if (st == DSP_BOOT) {
             dsp_boot_drain();
-            if (atomic_load(&F.dsp_state) == DSP_BOOT)
+            if (atomic_load(&F.dsp_state) != DSP_BOOT)
+                continue;
+            /* A DSP waiting for its bootstrap does not stop the sound DMA:
+             * Rayman resets the DSP as it quits and sends no new program,
+             * and the DMA buffer of whatever ran next (Sonic) never played
+             * (1 Jan 2027: play ON with the frame count standing still). */
+            if (!matrix_active()) {
                 falcon_audio_wait(200);
-            continue;
+                continue;
+            }
         }
         if (!matrix_active()) {
             out_flush();
@@ -2388,7 +2395,7 @@ void falcon_step(unsigned frames)
     if (st == DSP_BOOT) {
         dsp_boot_drain();
         st = atomic_load(&F.dsp_state);
-        if (st != DSP_RUN)
+        if (st != DSP_RUN && !matrix_active())
             return;
     }
     if (!matrix_active()) {
