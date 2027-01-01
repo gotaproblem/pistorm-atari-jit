@@ -33,6 +33,8 @@ SuperBlitter that was there already. The boot screen says `SuperVidel rev.2
 (FW9, internal clock, DVI)` and the log one line per mode,
 `[PSVIDEL] SuperVidel 1920x1080 16-bit, screen at $A0000000`.
 
+* Its mode changes write 50 Hz to `$FF820A`, which a VGA Falcon ignores. The
+  board's GLUE would not, so the bit is masked: 60 VBLs a second.
 * `PSVIDEL.PRG` is not needed and refuses to install under this TOS.
 * Modes: up to 1920x1200; planar 1-8 bit, 8-bit chunky, 16, 24, 32 bit, from
   the desktop's Options, Set Video. It greys out 32-bit and 8-bit chunky

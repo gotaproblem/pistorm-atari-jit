@@ -4073,6 +4073,17 @@ extern "C" void pistorm_gov_sync_read(void);   /* the same, before a read */
  * the CPU thread reaches after its time still goes at once. */
 extern "C" int pistorm_gov_beam_live(void);    /* cpu/events.cpp */
 static int g_beam_pal = -1;
+extern "C" int emulator_ct60_tos(void);
+/* $FF820A under the CT60 TOS: its SuperVidel driver writes $0200 (50 Hz) on
+ * every mode change. With a VGA monitor the Falcon's Videl makes 60 Hz
+ * whatever that bit says; here it would reach the board's GLUE and the whole
+ * machine would run on 50 VBLs a second. The external-sync bit (0) would
+ * leave the GLUE with no sync at all. */
+static inline uae_u32 ct60_sync(uae_u32 v, int size)
+{
+    return emulator_ct60_tos() ? v & ~(size == 2 ? 0x0300u : 0x03u) : v;
+}
+
 static inline void beam_pal_sync(uaecptr a)
 {
     a &= 0x00FFFFFFu;
@@ -4638,6 +4649,8 @@ static void hw_wput_raw(uaecptr a, uae_u32 v)
     switch (hw_page_addr(a))
     {
         case HW_PAGE_VIDEO:
+            if (a == 0x00FF820Au)
+                v = ct60_sync(v, 2);
             st_video_snoop16(a, (uint16_t)v);
             psvidel_video_snoop(a, v & 0xFFFFu, 2);
             if (__builtin_expect(beam_timed_reg(a), 0))
@@ -4763,6 +4776,8 @@ static void hw_bput_raw(uaecptr a, uae_u32 v)
     switch (hw_page_addr(a))
     {
         case HW_PAGE_VIDEO:
+            if (a == 0x00FF820Au)
+                v = ct60_sync(v, 1);
             st_video_snoop8(a, (uint8_t)v);
             psvidel_video_snoop(a, v & 0xFFu, 1);
             if (__builtin_expect(beam_timed_reg(a), 0))
