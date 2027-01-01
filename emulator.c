@@ -1162,10 +1162,10 @@ int emulator_falcon_tos(void) { return g_falcon_tos; }
 /* the CT60's own TOS (ct60tos) on `machine ct60`: the card's flash, SDRAM
  * module and registers answer (falcon/ct60_card.c, mapped in jit_mem_init) */
 static int g_ct60_tos;
-int emulator_ct60_tos(void) { return g_ct60_tos; }
+extern "C" int emulator_ct60_tos(void) { return g_ct60_tos; }
 
 /* the temperature the CT60 TOS shows as its 68060's: the Pi's */
-int emulator_ct60_temp(void)
+extern "C" int emulator_ct60_temp(void)
 {
   int mc = 40000;
   FILE *f = fopen ("/sys/class/thermal/thermal_zone0/temp", "r");
