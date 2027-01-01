@@ -20,6 +20,7 @@
 #include <sys/time.h>
 #include <time.h>       /* nanosleep() for the IPL stats thread */
 
+#include "platforms/atari/falcon/ct60_card.h"
 #include "platforms/atari/et4000/et4000.h"
 // #include "platforms/atari/et4000/native_vga.h"
 #include "config_file/config_file.h"
@@ -1158,6 +1159,22 @@ static void *ipl_stats_task(void *)
  * memory from (bits 5, 4, 1; bits 3-2 = 01, two ROM wait states). */
 static int g_falcon_tos;
 int emulator_falcon_tos(void) { return g_falcon_tos; }
+/* the CT60's own TOS (ct60tos) on `machine ct60`: the card's flash, SDRAM
+ * module and registers answer (falcon/ct60_card.c, mapped in jit_mem_init) */
+static int g_ct60_tos;
+int emulator_ct60_tos(void) { return g_ct60_tos; }
+
+/* the temperature the CT60 TOS shows as its 68060's: the Pi's */
+int emulator_ct60_temp(void)
+{
+  int mc = 40000;
+  FILE *f = fopen ("/sys/class/thermal/thermal_zone0/temp", "r");
+  if (f) {
+    if (fscanf (f, "%d", &mc) != 1) mc = 40000;
+    fclose (f);
+  }
+  return mc / 1000;
+}
 /* TOS 3.0x on `machine tt`: the TT's own chips answered on the Pi
  * (platforms/atari/tt/tt_hw.c, doc/TT-DESIGN.md) */
 static int g_tt;
@@ -1166,6 +1183,8 @@ int emulator_tt(void) { return g_tt; }
 extern "C" uint32_t pistorm_stram_top(void);   /* pistorm_natmem.cpp */
 static void falcon_tos_arm(int cold)
 {
+  if (ct60_card_present ())
+    ct60_card_reset ();
   if (g_tt) {                          /* a TT: RTC, SCC, 5380 (falcon_tos) */
     falcon_tos_reset();                /* and the TT's own (tt_hw)          */
     tt_hw_reset(cold);
@@ -3354,6 +3373,23 @@ int main (int argc, char *argv[])
        * paths were all false, pistorm_rom_size came out 0 in jit_mem_init,
        * and pistorm_seed_reset_vector() copied 8 zero bytes to address 0.
        * The CPU then reset to SSP=0 PC=0 and executed nothing at all. */
+      if (ct60_is_tos ((const uint8_t *)config->rom.rom_ptr, (uint32_t)config->rom.rom_size))
+      {
+        extern int emulator_config_ct60 (void);
+        uint8_t *fl = emulator_config_ct60 () ? (uint8_t *)malloc (CT60_FLASH_SIZE) : NULL;
+        if (fl)
+        {
+          /* the card's whole flash: the image, then erased to the end */
+          memset (fl, 0xFF, CT60_FLASH_SIZE);
+          memcpy (fl, config->rom.rom_ptr, (size_t)config->rom.rom_size);
+          free (config->rom.rom_ptr);
+          config->rom.rom_ptr = fl;
+          config->rom.rom_size = CT60_FLASH_SIZE;
+          g_ct60_tos = 1;
+        }
+        else
+          printf ("[INIT] this ROM is a CT60 TOS: it needs `machine ct60`\n");
+      }
       ROM_START = config->rom.rom_address;
       ROM_END = ROM_START + config->rom.rom_size;
       ROM_MASK = config->rom.rom_size - 1;
@@ -3390,7 +3426,9 @@ int main (int argc, char *argv[])
          * TOS 4.0x does); stock TOS 4.0x itself halts on the 68060 */
         if (emulator_config_ct60 ()) {
           g_falcon_tos = 1;
-          if ((ver & 0xFF00u) == 0x0400u)
+          if (g_ct60_tos)
+            printf ("[INIT] machine ct60: CT60 TOS - the card's flash, SDRAM module and registers are on the Pi\n");
+          else if ((ver & 0xFF00u) == 0x0400u)
             printf ("[INIT] machine ct60: TOS %u.%02X is the stock Falcon TOS - it programs the 68030's "
                     "MMU (PMOVE) at reset and halts on a 68060; use EmuTOS or a CT60 TOS\n",
                     ver >> 8, ver & 0xFFu);

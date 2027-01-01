@@ -1237,7 +1237,7 @@ int psvidel_init(uint8_t *st_ram, uint32_t st_limit, int want_vram)
     vram_alloc_reset();
     recompute();
     printf("[INIT] PSVIDEL Falcon/SuperVidel on HDMI%s\n",
-           g_vram ? ", VRAM $A1000000-$A7FFFFFF" : " (24-bit bus: no VRAM window)");
+           g_vram ? ", VRAM $A1000000-$A7FFFFFF" : " (no SuperVidel window)");
     return g_vram != NULL;
 }
 
