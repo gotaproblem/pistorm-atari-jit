@@ -18,6 +18,7 @@
 //   - S_READ / S_WRITE values (memory.h)
 //   - the one-line hook in compile_block() that calls pistorm_mark_code()
 
+#include "platforms/atari/falcon/ct60_card.h"
 #include "sysconfig.h"
 #include "sysdeps.h"
 #include "pistorm_hugepage.h"
@@ -4072,6 +4073,17 @@ extern "C" void pistorm_gov_sync_read(void);   /* the same, before a read */
  * the CPU thread reaches after its time still goes at once. */
 extern "C" int pistorm_gov_beam_live(void);    /* cpu/events.cpp */
 static int g_beam_pal = -1;
+extern "C" int emulator_ct60_tos(void);
+/* $FF820A under the CT60 TOS: its SuperVidel driver writes $0200 (50 Hz) on
+ * every mode change. With a VGA monitor the Falcon's Videl makes 60 Hz
+ * whatever that bit says; here it would reach the board's GLUE and the whole
+ * machine would run on 50 VBLs a second. The external-sync bit (0) would
+ * leave the GLUE with no sync at all. */
+static inline uae_u32 ct60_sync(uae_u32 v, int size)
+{
+    return emulator_ct60_tos() ? v & ~(size == 2 ? 0x0300u : 0x03u) : v;
+}
+
 static inline void beam_pal_sync(uaecptr a)
 {
     a &= 0x00FFFFFFu;
@@ -4637,6 +4649,8 @@ static void hw_wput_raw(uaecptr a, uae_u32 v)
     switch (hw_page_addr(a))
     {
         case HW_PAGE_VIDEO:
+            if (a == 0x00FF820Au)
+                v = ct60_sync(v, 2);
             st_video_snoop16(a, (uint16_t)v);
             psvidel_video_snoop(a, v & 0xFFFFu, 2);
             if (__builtin_expect(beam_timed_reg(a), 0))
@@ -4762,6 +4776,8 @@ static void hw_bput_raw(uaecptr a, uae_u32 v)
     switch (hw_page_addr(a))
     {
         case HW_PAGE_VIDEO:
+            if (a == 0x00FF820Au)
+                v = ct60_sync(v, 1);
             st_video_snoop8(a, (uint8_t)v);
             psvidel_video_snoop(a, v & 0xFFu, 1);
             if (__builtin_expect(beam_timed_reg(a), 0))
@@ -5727,6 +5743,69 @@ static addrbank pistorm_psvreg_bank = {
     ABFLAG_IO | ABFLAG_INDIRECT,
     S_READ, S_WRITE};
 
+/* ================================================================== */
+/* The CT60 card (`machine ct60` with a CT60 TOS) - falcon/ct60_card.c  */
+/*   0xFFE00000   1MB  the flash again: parameters read and programmed  */
+/*                     here (0x00E00000 is the ROM bank, same bytes)     */
+/*   0xF0000000 192MB  card registers                                   */
+/*   the rest of the space above the TT-RAM: a bus error, as on the     */
+/*   card - the TOS looks for a SuperVidel and a CTPCI that way         */
+/* ================================================================== */
+extern "C" int emulator_ct60_tos(void);
+extern "C" int emulator_ct60_temp(void);
+extern "C" volatile uint32_t g_buserr_addr;    /* ps_protocol.c */
+
+static uae_u32 c6f_lget(uaecptr a) { return ct60_flash_read(a & 0xFFFFFu, 4); }
+static uae_u32 c6f_wget(uaecptr a) { return ct60_flash_read(a & 0xFFFFFu, 2); }
+static uae_u32 c6f_bget(uaecptr a) { return ct60_flash_read(a & 0xFFFFFu, 1); }
+static void c6f_lput(uaecptr a, uae_u32 v) { ct60_flash_write(a & 0xFFFFFu, v, 4); }
+static void c6f_wput(uaecptr a, uae_u32 v) { ct60_flash_write(a & 0xFFFFFu, v & 0xFFFFu, 2); }
+static void c6f_bput(uaecptr a, uae_u32 v) { ct60_flash_write(a & 0xFFFFFu, v & 0xFFu, 1); }
+static uae_u8 *c6f_xlate(uaecptr a) { return natmem_offset + (a & 0x00FFFFFFu); }
+static int c6_check(uaecptr a, uae_u32 sz) { (void)a; (void)sz; return 0; }
+static addrbank pistorm_ct60flash_bank = {
+    c6f_lget, c6f_wget, c6f_bget, c6f_lput, c6f_wput, c6f_bput,
+    c6f_xlate, c6_check, NULL, "CT60 flash", "CT60 flash",
+    c6f_lget, c6f_wget, ABFLAG_IO | ABFLAG_INDIRECT, S_READ, S_WRITE};
+
+static uae_u8 c6_scratch[0x10000 + 16];
+static uae_u8 *c6_xlate(uaecptr a) { return c6_scratch + (a & 0xFFFFu); }
+static uae_u32 c6r_lget(uaecptr a) { return ct60_reg_read(a, 4); }
+static uae_u32 c6r_wget(uaecptr a) { return ct60_reg_read(a, 2); }
+static uae_u32 c6r_bget(uaecptr a) { return ct60_reg_read(a, 1); }
+static void c6r_lput(uaecptr a, uae_u32 v) { ct60_reg_write(a, v, 4); }
+static void c6r_wput(uaecptr a, uae_u32 v) { ct60_reg_write(a, v & 0xFFFFu, 2); }
+static void c6r_bput(uaecptr a, uae_u32 v) { ct60_reg_write(a, v & 0xFFu, 1); }
+static addrbank pistorm_ct60reg_bank = {
+    c6r_lget, c6r_wget, c6r_bget, c6r_lput, c6r_wput, c6r_bput,
+    c6_xlate, c6_check, NULL, "CT60 regs", "CT60 regs",
+    c6r_lget, c6r_wget, ABFLAG_IO | ABFLAG_INDIRECT, S_READ, S_WRITE};
+
+static void c6v_berr(uaecptr a, uae_u32 v, bool rd, int sz)
+{
+    static int said;
+    if (said < 24) {
+        said++;
+        fprintf(stderr, "[CT60] nothing at $%08X (%s %c) pc=$%08X - bus error\n", (unsigned)a,
+                rd ? "read" : "write", sz == sz_long ? 'l' : sz == sz_word ? 'w' : 'b',
+                (unsigned)m68k_getpc());
+    }
+    fc_data();
+    g_buserr = 1;
+    g_buserr_addr = a;
+    pistorm_buserr(a, v, rd, sz);
+}
+static uae_u32 c6v_lget(uaecptr a) { c6v_berr(a, 0, true, sz_long); return 0xFFFFFFFFu; }
+static uae_u32 c6v_wget(uaecptr a) { c6v_berr(a, 0, true, sz_word); return 0xFFFFu; }
+static uae_u32 c6v_bget(uaecptr a) { c6v_berr(a, 0, true, sz_byte); return 0xFFu; }
+static void c6v_lput(uaecptr a, uae_u32 v) { c6v_berr(a, v, false, sz_long); }
+static void c6v_wput(uaecptr a, uae_u32 v) { c6v_berr(a, v, false, sz_word); }
+static void c6v_bput(uaecptr a, uae_u32 v) { c6v_berr(a, v, false, sz_byte); }
+static addrbank pistorm_ct60void_bank = {
+    c6v_lget, c6v_wget, c6v_bget, c6v_lput, c6v_wput, c6v_bput,
+    c6_xlate, c6_check, NULL, "CT60 void", "CT60 void",
+    c6v_lget, c6v_wget, ABFLAG_IO | ABFLAG_INDIRECT, S_READ, S_WRITE};
+
 /* the SuperBlitter's way into the low 16MB: the real banks, SMC and all */
 static uint32_t psv_mem_rd8(uint32_t a) { return get_mem_bank(a).bget(a); }
 static void psv_mem_wr8(uint32_t a, uint32_t v) { get_mem_bank(a).bput(a, v); }
@@ -6586,6 +6665,18 @@ extern "C" void jit_mem_init(void)
 
     if (pistorm_rom_ptr) // && pistorm_tos_image_len <= pistorm_rom_size)
         memcpy(natmem_offset + pistorm_rom_start, pistorm_rom_ptr, pistorm_rom_size);
+    if (emulator_ct60_tos())
+    {
+        const char *pf = getenv("PISTORM_CT60_FLASH");
+        const int mb = ct60_card_init(natmem_offset + CT60_FLASH_BASE,
+                                      pf && *pf ? pf : "ct60_flash.bin",
+                                      tt_ram_available ? tt_ram_size : 0);
+        ct60_card_set_temp(emulator_ct60_temp);
+        if (mb)
+            printf("[CT60] SDRAM module: %d MB of TT-RAM\n", mb);
+        else
+            printf("[CT60] no SDRAM module: the CT60 TOS needs `ttram` 64M, 128M, 256M or 512M\n");
+    }
    // else
     //    printf("[JITINIT] ROM copy failed\n");
     //printf ("rom ptr %p\n", pistorm_rom_ptr);
@@ -6609,6 +6700,12 @@ extern "C" void jit_mem_init(void)
      * direct-mapped regions. IDE (0xF00000) and HW (0xFF8000) stay on the bus. */
     // map_region(0,           0x01000000,       &pistorm_dummy_bank);
     map_region(0, GUEST_RESERVE, &pistorm_dummy_bank); //&pistorm_io_bank);
+    if (emulator_ct60_tos()) {
+        const uint32_t top = tt_ram_available ? TT_RAM_BASE + tt_ram_size : TT_RAM_BASE;
+        map_region(top, CT60_REG_BASE - top, &pistorm_ct60void_bank);
+        map_region(CT60_REG_BASE, CT60_REG_SIZE, &pistorm_ct60reg_bank);
+        map_region(CT60_FLASH_ALIAS, CT60_FLASH_SIZE, &pistorm_ct60flash_bank);
+    }
     stram_wb_init();                    /* PISTORM_WRBEHIND */
     map_region(0, ST_RAM_SIZE, &pistorm_stram_bank);
     if (emulator_config_stram_direct_enabled()) {
@@ -6663,13 +6760,19 @@ extern "C" void jit_mem_init(void)
         psvidel_init_tt(natmem_offset, GUEST_RESERVE);
     if (emulator_config_psvidel_enabled())
     {
-        if (psvidel_init(natmem_offset, GUEST_RESERVE, !pistorm_addr24))
+        /* a CT60 TOS has the SuperVidel's XBIOS built in and programs the
+         * card's registers itself. PISTORM_CT60_SV=0: a CT60 without one */
+        const char *sv = getenv("PISTORM_CT60_SV");
+        const int no_sv = emulator_ct60_tos() && sv && *sv == '0';
+        if (psvidel_init(natmem_offset, GUEST_RESERVE, !pistorm_addr24 && !no_sv))
         {
             psv_vram_ptr = psvidel_vram();
             psvidel_set_mem_hooks(psv_mem_rd8, psv_mem_wr8);
             map_region(PSV_LO_BASE, PSV_LO_SIZE, &pistorm_psvlo_bank);
             map_region(PSV_VRAM_BASE, PSV_VRAM_SIZE, &pistorm_psvram_bank);
             map_region(PSV_SVREG_BASE, PSV_SVREG_SIZE, &pistorm_psvreg_bank);
+            if (emulator_ct60_tos())
+                psvidel_svhw_enable();
         }
     }
 

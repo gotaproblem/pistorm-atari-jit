@@ -26,6 +26,9 @@
 | except Setbuffer and Buffptr (host flag bit 5): the host keeps their
 | addresses 32-bit, so a sound buffer in TT-RAM plays.
 |
+| On the CT60's own TOS (ct60tos 3.00), which has the SuperVidel's XBIOS
+| built in, only those two sound calls are hooked (host flag bit 6).
+|
 | and it arms the host's register emulation ($FF8266, $FF8210, the
 | $FF8282-$FF82C2 timing block, $FF9800 palette, $FF8006 monitor type),
 | which stays invisible until now so the boot-time Videl probes still
@@ -104,8 +107,12 @@ _start:
         move.l  host_flags(pc),d0
         btst    #4,d0
         beq.s   5f
-        lea     msg_svonly(pc),a0       | Falcon TOS: SuperVidel only
-        bsr     print
+        btst    #6,d0
+        beq.s   6f
+        lea     msg_sndonly(pc),a0      | CT60 TOS: the sound calls only
+        bra.s   7f
+6:      lea     msg_svonly(pc),a0       | Falcon TOS: SuperVidel only
+7:      bsr     print
         bra.s   4f
 5:      btst    #3,d0
         beq.s   3f
@@ -186,7 +193,8 @@ install:
         bne.s   1f
         moveq   #0,d0
         rts
-1:      moveq   #0,d0
+1:      moveq   #1,d0                   | bit 16: this PRG knows flag bit 6
+        swap    d0
         move.w  init_mode(pc),d0
         move.l  d0,-(sp)
         NF      P_ENABLE
@@ -590,7 +598,9 @@ svx:    btst    #5,d1                   | the host keeps 32-bit sound addresses:
         beq     x_sndx                  | Setbuffer writes 24-bit registers)
         cmp.w   #141,d0
         beq     x_sndx
-1:      cmp.w   #88,d0
+1:      btst    #6,d1                   | CT60 TOS: the SuperVidel's XBIOS is
+        bne     pass                    | in the ROM, nothing else is ours
+        cmp.w   #88,d0
         beq     sv_setmode
         cmp.w   #5,d0
         beq     sv_setscreen
@@ -722,6 +732,7 @@ msg_ok:         .asciz  "PSVIDEL: Falcon Videl + SuperVidel XBIOS on the HDMI ou
 msg_vram:       .asciz  "PSVIDEL: video RAM at $A1000000, SupV cookie set\r\n"
 msg_novram:     .asciz  "PSVIDEL: 24-bit bus - no video RAM, no SupV cookie\r\n"
 msg_svonly:     .asciz  "PSVIDEL: Falcon TOS keeps the Videl - SuperVidel XBIOS only, video RAM at $A1000000, SupV cookie set\r\n"
+msg_sndonly:    .asciz  "PSVIDEL: CT60 TOS has the SuperVidel's XBIOS - sound buffers in TT-RAM only\r\n"
 msg_dsp:        .asciz  "PSVIDEL: Falcon DSP56001 + sound matrix, XBIOS 104-105 109-110 128-141\r\n"
 msg_nonf:       .asciz  "PSVIDEL: no PSVIDEL NatFeat (cfg psvidel / falcon_dsp) - not installed\r\n"
 msg_refused:    .asciz  "PSVIDEL: the host refused - not installed\r\n"

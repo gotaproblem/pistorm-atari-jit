@@ -7457,6 +7457,22 @@ static uae_u32 nf_call_psvidel(uae_u32 subid, uaecptr params)
          * SV_XBIOS a real CT60 runs - SupV cookie and the SV calls only
          * (bit4), the Videl/DSP/sound left to TOS. */
         static int said;
+        if (psvidel_svhw()) {
+          /* The SuperVidel's XBIOS is in that ROM: no SupV, no SV calls.
+           * Setbuffer and Buffptr still have to come here (bit5, see
+           * below); bit6 tells the PRG to hook nothing else. An older PRG
+           * does not know bit6 (no bit 16 in its argument) and would take
+           * the SV calls from the ROM. */
+          const int knows = (nf_get_param(params, 0) >> 16) & 1;
+          const int snd = knows && falcon_configured();
+          if (!said++)
+            fprintf(stderr, "[PSVIDEL] PSVIDEL.PRG under the CT60 TOS - %s\n",
+                    snd ? "TT-RAM sound buffers only (the SuperVidel's XBIOS is in the ROM)"
+                        : knows ? "refused (cfg falcon_dsp is off, nothing for it to do)"
+                                : "refused: an older copy, sound buffers in TT-RAM will be "
+                                  "silent - copy the new PSVIDEL.PRG to AUTO");
+          return snd ? 1u | 16u | 32u | 64u : 0u;
+        }
         if (psvidel_configured() && psvidel_vram()) {
           if (!said++)
             fprintf(stderr, "[PSVIDEL] PSVIDEL.PRG under Falcon TOS - SuperVidel "

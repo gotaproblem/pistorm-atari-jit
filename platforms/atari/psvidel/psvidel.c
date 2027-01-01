@@ -56,7 +56,7 @@ extern volatile uint16_t st_palette[16];   /* snooped $FF8240..$FF825E */
 #define BPS32  5   /* SuperVidel only */
 #define BPS8C  7   /* SuperVidel only */
 
-enum { SRC_NONE = 0, SRC_FALCON, SRC_SV };
+enum { SRC_NONE = 0, SRC_FALCON, SRC_SV, SRC_SVHW };
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
@@ -82,6 +82,10 @@ static struct {
     uint32_t phys;               /* 32-bit display base                    */
 
     uint32_t gen;                /* model generation                       */
+
+    int      svhw;               /* a CT60 TOS: its own driver programs the
+                                    SuperVidel's display registers        */
+    uint32_t sv_phys;            /* ...and its base, $A0000000-$A7FFFFFF   */
 
     int      tt;                 /* a TT030: the TT Shifter decides        */
     uint8_t  tt_mode;            /* $FF8262                                */
@@ -308,6 +312,59 @@ static void publish(const psvidel_frame_t *f, int active)
     __atomic_add_fetch(&g_seq, 1, __ATOMIC_ACQ_REL);   /* even: stable */
 }
 
+/* ------------------------------------------------------------------ */
+/* The SuperVidel's display registers ($80010000-$80010050)            */
+/* ------------------------------------------------------------------ */
+/* As the SuperVidel XBIOS in the CT60 TOS (sv_xbios.bin) programs them.
+ * Two identical outputs, A at $18 and B at $38:
+ *   +$00  hstart << 16 | hend            in 2-pixel units
+ *   +$04  hsync polarity | width
+ *   +$08  vstart << 16 | vend            in lines
+ *   +$0C  vsync polarity | width
+ *   +$10  (htotal-1)/2 << 16 | vtotal-1
+ *   +$14  bytes per line << 16 | bytes fetched
+ *   +$18  bit5 lines doubled, bit4 pixels doubled, bits 2-0 the format
+ * their bases at $14 and $34, and $00:
+ *   bits 0,1  output A, B held while it is programmed (1) / running (0)
+ *   bits 2,4  A, B in vertical blank          (read only)
+ *   bit 6     a SuperVidel mode is on, as opposed to the Videl's (r.o.)
+ *   bit 7     a DVI monitor                   (r.o.)
+ *   bits 10,11  the Falcon's video clocks are connected (r.o., no)
+ *   bit 18    board revision 1                (r.o., no)               */
+#define SVR_CTRL  0x00
+#define SVR_BASE  0x14
+#define SVR_MODE  0x18
+#define SVR_B     0x20                       /* output B's registers      */
+static uint32_t g_svb[0x100 / 4];
+
+static int svhw_frame(psvidel_frame_t *f)
+{
+    static const uint8_t k_bpp[8] = { 1, 2, 4, 8, 8, 16, 24, 32 };
+    static const uint8_t k_fmt[8] = {
+        PSV_FMT_PLANAR, PSV_FMT_PLANAR, PSV_FMT_PLANAR, PSV_FMT_PLANAR,
+        PSV_FMT_CHUNKY8, PSV_FMT_RGB565, PSV_FMT_RGB24, PSV_FMT_ARGB32 };
+    const uint32_t o = (g_svb[SVR_CTRL / 4] & 1u) ? SVR_B : 0;
+    const uint32_t *r = &g_svb[(SVR_MODE + o) / 4];
+    const uint32_t hs = r[0] >> 16, he = r[0] & 0xFFFFu;
+    const uint32_t vs = r[2] >> 16, ve = r[2] & 0xFFFFu;
+    if (he <= hs || ve <= vs)
+        return 0;
+    f->w = (he - hs) * 2u;
+    f->h = ve - vs;
+    if (r[6] & 0x10u) f->w >>= 1;
+    if (r[6] & 0x20u) f->h >>= 1;
+    f->bpp = k_bpp[r[6] & 7u];
+    f->fmt = k_fmt[r[6] & 7u];
+    f->pitch = r[5] >> 16;
+    f->base = S.sv_phys;
+    f->ste_pal = (f->bpp == 2);      /* the driver keeps TOS's rule       */
+    if (f->fmt == PSV_FMT_PLANAR)
+        f->w &= ~15u;
+    if (f->w > PSV_MAX_W) f->w = PSV_MAX_W;
+    if (f->h > PSV_MAX_H) f->h = PSV_MAX_H;
+    return f->pitch >= f->w * f->bpp / 8u;
+}
+
 /* The one place the display is derived. */
 static void recompute(void)
 {
@@ -345,6 +402,15 @@ static void recompute(void)
     }
     if (!S.armed || S.src == SRC_NONE) {
         publish(&f, 0);
+        return;
+    }
+
+    if (S.src == SRC_SVHW) {
+        if (!svhw_frame(&f)) {
+            publish(&f, 0);
+            return;
+        }
+        publish(&f, f.w >= 16 && f.h >= 1);
         return;
     }
 
@@ -1089,7 +1155,6 @@ void psvidel_video_snoop(uint32_t a, uint32_t v, int size)
 #define SVB_FIFO   0x80
 #define SV_FW_VERSION 9            /* >= 9: the command FIFO exists */
 
-static uint32_t g_svb[0x100 / 4];
 static uint32_t g_fifo[9];
 static int      g_fifo_n;
 static uint32_t (*g_rd8)(uint32_t);
@@ -1139,6 +1204,9 @@ static void svblit_run(void)
     uint32_t od = g_svb[SVB_DOFF / 4];
     uint32_t lines = g_svb[SVB_LINES / 4] & 0xFFFu;
     uint32_t mode = (g_svb[SVB_CTRL / 4] >> 1) & 0xFu;
+#ifdef SVB_TRACE
+    SVB_TRACE(s1, s2, d, n, o1, o2, od, lines, mode);
+#endif
 
     for (uint32_t y = 0; y < lines; y++) {
         uint8_t *ps1 = sv_ptr(s1, n), *ps2 = sv_ptr(s2, n), *pd = sv_ptr(d, n);
@@ -1162,12 +1230,79 @@ static void svblit_run(void)
     g_svb[SVB_CTRL / 4] &= ~1u;                   /* never busy */
 }
 
+void psvidel_svhw_enable(void) { S.svhw = g_vram != NULL; }
+int  psvidel_svhw(void) { return S.svhw; }
+
+static uint32_t svhw_ctrl(void)
+{
+    uint32_t v = (g_svb[SVR_CTRL / 4] & 3u) | 0x80u;
+    if (S.src == SRC_SVHW)
+        v |= 0x40u;
+    /* vertical blank: the first 1.2 ms after the VBL the picture is
+     * latched at (psvidel_vbl); free-running if there has been none. The
+     * first read after a VBL sees it however late it comes: a poll held up
+     * by a long VBL handler would otherwise miss every one */
+    static uint64_t seen;
+    const uint64_t t = now_ns(), b = __atomic_load_n(&g_vbl_ns, __ATOMIC_ACQUIRE);
+    const uint64_t d = (b && t - b < 100000000ull) ? t - b : t % 16683333ull;
+    const int fresh = b != seen;
+    seen = b;
+    if (fresh || d < 1200000ull)
+        v |= 0x14u;
+    return v;
+}
+
+/* one display register written (merged long in g_svb already) */
+static void svhw_effect(uint32_t o)
+{
+    if (o == SVR_CTRL) {
+        /* released after programming: the SuperVidel has the screen */
+        if ((g_svb[0] & 3u) != 3u && g_svb[SVR_MODE / 4]) {
+            if (S.src != SRC_SVHW) {
+                S.src = SRC_SVHW;
+                S.sp16 = 0;
+                S.sv_phys = PSV_LO_BASE | (S.phys & 0x07FFFFFFu);
+            }
+            recompute();
+            static uint32_t lw, lh, lb;
+            psvidel_frame_t f;
+            memset(&f, 0, sizeof f);
+            if (svhw_frame(&f) && (f.w != lw || f.h != lh || f.bpp != lb)) {
+                lw = f.w; lh = f.h; lb = f.bpp;
+                fprintf(stderr, "[PSVIDEL] SuperVidel %ux%u %u-bit, screen at $%08X\n",
+                        (unsigned)f.w, (unsigned)f.h, (unsigned)f.bpp, (unsigned)S.sv_phys);
+            }
+        }
+        return;
+    }
+    if (o == SVR_BASE + ((g_svb[0] & 1u) ? SVR_B : 0u)) {
+        /* The XBIOS writes the program's own address: video RAM as $A1xxxxxx,
+         * ST-RAM as $00xxxxxx. TT-RAM ($01000000 up) no real card can show,
+         * but this one reads it in place, as PSVIDEL.PRG's XBIOS did; a
+         * program asks the PSVIDEL NatFeat first (PSCUBE) */
+        const uint32_t raw = g_svb[o / 4];
+        const uint32_t np = raw >= 0x01000000u && raw < 0x80000000u
+                                ? raw : PSV_LO_BASE | (raw & 0x07FFFFFFu);
+        if (np != S.sv_phys) {
+            __atomic_add_fetch(&g_base_changes, 1, __ATOMIC_RELAXED);
+            S.sv_phys = np;
+            if (S.src == SRC_SVHW)
+                recompute();
+        }
+        return;
+    }
+    if (o >= SVR_MODE && o < 0x54 && S.src == SRC_SVHW && (g_svb[0] & 3u) != 3u)
+        recompute();                          /* a live timing change     */
+}
+
 uint32_t psvidel_svreg_read(uint32_t a, int size)
 {
     uint32_t o = a & 0xFFFFu;
     uint32_t lv;
     if ((o & ~3u) == SVB_VER)
         lv = SV_FW_VERSION;
+    else if (S.svhw && (o & ~3u) == SVR_CTRL)
+        lv = svhw_ctrl();
     else if ((o & ~3u) == SVB_FIFO)
         lv = 1;                                   /* empty, not full */
     else if ((o & ~3u) == SVB_CTRL)
@@ -1214,6 +1349,8 @@ void psvidel_svreg_write(uint32_t a, uint32_t v, int size)
     g_svb[o / 4] = v;
     if (o == SVB_CTRL && (v & 1u))
         svblit_run();
+    else if (S.svhw && o < 0x54)
+        svhw_effect(o);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1237,7 +1374,7 @@ int psvidel_init(uint8_t *st_ram, uint32_t st_limit, int want_vram)
     vram_alloc_reset();
     recompute();
     printf("[INIT] PSVIDEL Falcon/SuperVidel on HDMI%s\n",
-           g_vram ? ", VRAM $A1000000-$A7FFFFFF" : " (24-bit bus: no VRAM window)");
+           g_vram ? ", VRAM $A1000000-$A7FFFFFF" : " (no SuperVidel window)");
     return g_vram != NULL;
 }
 
@@ -1279,6 +1416,9 @@ void psvidel_reset(void)
     S.sp16 = 0;
     S.cur_mode = 0;
     g_fifo_n = 0;
+    memset(g_svb, 0, sizeof g_svb);
+    g_svb[SVR_CTRL / 4] = 3u;
+    S.sv_phys = 0;
     vram_alloc_reset();
     recompute();
 }
@@ -1583,6 +1723,11 @@ static void row_convert(const psvidel_frame_t *f, uint32_t *out,
                      ((g << 2) | (g >> 4)) << 8 | ((b << 3) | (b >> 2));
         }
         break;
+    case PSV_FMT_RGB24:
+        for (uint32_t x = 0; x < w; x++, row += 3)
+            out[x] = 0xFF000000u | ((uint32_t)row[0] << 16) |
+                     ((uint32_t)row[1] << 8) | row[2];
+        break;
     case PSV_FMT_ARGB32:
         row += hs * 4u;
         for (uint32_t x = 0; x < w; x++) {
@@ -1614,6 +1759,7 @@ int psvidel_frame_draw(const psvidel_frame_t *f, uint32_t *dst,
     uint32_t pal_gen = __atomic_load_n(&g_pal_gen, __ATOMIC_ACQUIRE);
     int redraw_all = force_full || f->gen != last_gen ||
                      (f->fmt != PSV_FMT_RGB565 && f->fmt != PSV_FMT_ARGB32 &&
+                      f->fmt != PSV_FMT_RGB24 &&
                       pal_gen != last_pal);
 
     /* the palette the frame uses */

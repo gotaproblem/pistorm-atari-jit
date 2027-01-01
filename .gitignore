@@ -37,6 +37,7 @@ pistorm-rpi-ffmpeg-*.tar.gz.sha256
 
 # Disk images, logs, profiling, run-time leftovers
 *.img
+/ct60_flash.bin
 !/platforms/atari/*.img.bak
 *.log
 nprog_log.txt
