@@ -35,7 +35,13 @@ SuperBlitter that was there already. The boot screen says `SuperVidel rev.2
 
 * Its mode changes write 50 Hz to `$FF820A`, which a VGA Falcon ignores. The
   board's GLUE would not, so the bit is masked: 60 VBLs a second.
-* `PSVIDEL.PRG` is not needed and refuses to install under this TOS.
+* `PSVIDEL.PRG` is not needed for video. In AUTO it loads for sound only:
+  `Setbuffer` and `Buffptr` go to the host, so a sound buffer in TT-RAM
+  (Sonic Falcon) plays. Copies from before 1 January 2027 are refused.
+* A screen in TT-RAM (`$01000000` up) is shown in place, which no real card
+  can; a program asks the `PSVIDEL` NatFeat first (PSCUBE).
+* Bit 3 of a mode (80 columns) counts in SuperVidel modes: `$4015` is
+  320x480, `$401D` is 640x480.
 * Modes: up to 1920x1200; planar 1-8 bit, 8-bit chunky, 16, 24, 32 bit, from
   the desktop's Options, Set Video. It greys out 32-bit and 8-bit chunky
   unless the card's settings allow them; with no `ct60_flash.bin` yet they

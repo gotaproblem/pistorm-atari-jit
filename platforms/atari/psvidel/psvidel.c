@@ -1276,7 +1276,13 @@ static void svhw_effect(uint32_t o)
         return;
     }
     if (o == SVR_BASE + ((g_svb[0] & 1u) ? SVR_B : 0u)) {
-        const uint32_t np = PSV_LO_BASE | (g_svb[o / 4] & 0x07FFFFFFu);
+        /* The XBIOS writes the program's own address: video RAM as $A1xxxxxx,
+         * ST-RAM as $00xxxxxx. TT-RAM ($01000000 up) no real card can show,
+         * but this one reads it in place, as PSVIDEL.PRG's XBIOS did; a
+         * program asks the PSVIDEL NatFeat first (PSCUBE) */
+        const uint32_t raw = g_svb[o / 4];
+        const uint32_t np = raw >= 0x01000000u && raw < 0x80000000u
+                                ? raw : PSV_LO_BASE | (raw & 0x07FFFFFFu);
         if (np != S.sv_phys) {
             __atomic_add_fetch(&g_base_changes, 1, __ATOMIC_RELAXED);
             S.sv_phys = np;
