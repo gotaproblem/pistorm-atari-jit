@@ -72,3 +72,12 @@ as well: the desktop at 640x480x4, 1680x1050x8 chunky, 1920x1080x16 and
 1920x1080x32, and Boing at 640x480x8. With `mmu_jit.cpp` in front of
 every access: the desktop, and Rayman from a Falcon and a 32-bit SuperVidel
 desktop.
+
+## Programs that poke the Videl from a SuperVidel desktop
+
+ACE Tracker saves the Videl's registers, writes a 640x480 16-colour mode of
+its own into them, and puts the old values back for the file selector and on
+exit. The restored values are the fallback the ROM's SuperVidel driver left
+there, so the emulator gives the display back to the SuperVidel when they
+return (`svhw_videl_restored()` in `psvidel.c`). Before that the screen was a
+256x240 2-colour picture of the wrong memory: black.

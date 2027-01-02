@@ -365,6 +365,53 @@ static int svhw_frame(psvidel_frame_t *f)
     return f->pitch >= f->w * f->bpp / 8u;
 }
 
+/* Going back to a SuperVidel mode by restoring the Videl's registers.
+ *
+ * The ROM's SuperVidel driver loads a fixed fallback into the Videl before
+ * it programs the card. A program that pokes a mode of its own into the
+ * Videl (ACE Tracker, 640x480x16) saves those registers first and puts them
+ * back for the file selector and on exit: it knows nothing of the card, so
+ * that is its only way of saying "the old screen again". When every one of
+ * them holds what it held in the SuperVidel mode, the card has the display
+ * again.
+ *
+ * The fallback is also what TOS's 320-wide 2-colour modes ($0010, $0110)
+ * load, so equal values are not enough. A restore has had another geometry
+ * in the registers since the SuperVidel mode, and it ends with SPSHIFT
+ * ($FF8266); the ROM's mode set writes $FF82C2, $FF820E and $FF8210 after
+ * it, and going straight to $0010 changes none of the geometry. */
+static const struct { uint8_t from, n; } k_vsave[] = {
+    { 0x0E, 4 }, { 0x82, 10 }, { 0xA2, 10 }, { 0xC0, 4 }, { 0x66, 2 } };
+static uint8_t g_vsave[0x100];
+static int     g_vsave_ok;
+static int     g_vsave_left;        /* another geometry has been loaded since */
+
+static void svhw_videl_save(void)
+{
+    memcpy(g_vsave, S.regs, sizeof g_vsave);
+    g_vsave_ok = 1;
+    g_vsave_left = 0;
+}
+
+/* after a write of `size` bytes at $FF8200 + o; 1 = the card is back */
+static int svhw_videl_restored(uint32_t o, int size)
+{
+    if (!S.svhw || !g_vsave_ok || S.src == SRC_SVHW || (g_svb[SVR_CTRL / 4] & 3u) == 3u)
+        return 0;
+    for (size_t i = 0; i < sizeof k_vsave / sizeof k_vsave[0]; i++)
+        if (memcmp(S.regs + k_vsave[i].from, g_vsave + k_vsave[i].from, k_vsave[i].n)) {
+            if (k_vsave[i].from != 0x66)
+                g_vsave_left = 1;
+            return 0;
+        }
+    if (!g_vsave_left || o + (uint32_t)size != 0x68)
+        return 0;
+    g_vsave_left = 0;
+    S.src = SRC_SVHW;
+    S.sp16 = 0;
+    return 1;
+}
+
 /* The one place the display is derived. */
 static void recompute(void)
 {
@@ -1035,6 +1082,8 @@ int psvidel_hw_write(uint32_t a, uint32_t v, int size)
     }
     if (pal_dirty)
         __atomic_add_fetch(&g_pal_gen, 1, __ATOMIC_RELEASE);
+    if (svhw_videl_restored(a - 0xFF8200u, size))
+        mode_dirty = 1;
     if (mode_dirty)
         recompute();
 
@@ -1261,6 +1310,7 @@ static void svhw_effect(uint32_t o)
             if (S.src != SRC_SVHW) {
                 S.src = SRC_SVHW;
                 S.sp16 = 0;
+                svhw_videl_save();
                 S.sv_phys = PSV_LO_BASE | (S.phys & 0x07FFFFFFu);
             }
             recompute();
@@ -1419,6 +1469,7 @@ void psvidel_reset(void)
     memset(g_svb, 0, sizeof g_svb);
     g_svb[SVR_CTRL / 4] = 3u;
     S.sv_phys = 0;
+    g_vsave_ok = 0;
     vram_alloc_reset();
     recompute();
 }

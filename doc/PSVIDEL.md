@@ -166,3 +166,12 @@ PSVIDEL: video RAM at $A1000000, SupV cookie set
 and the emulator log `[PSVIDEL] armed, mode $0192, VRAM 112MB at $A1000000`.
 Every mode change is logged, e.g.
 `[PSVIDEL] VsetMode($401F) -> 640x480 8-bit SuperVidel`.
+
+## One boot disk for the falcon and ct60 profiles
+
+The CT60 TOS saves a SuperVidel desktop mode in `NEWDESK.INF` (`#E ... 40 1C`).
+TOS 4.04 reads the same file but its VDI cannot draw in such a mode. When
+TOS 4.04 itself asks `Vfixmode` about one, `PSVIDEL.PRG` answers with $001B,
+640x480 in 256 colours; programs still get the SuperVidel modes. Saving the
+desktop under TOS 4.04 writes its own mode to the file, and the CT60 TOS
+then starts in that.
