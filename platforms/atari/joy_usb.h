@@ -126,6 +126,15 @@ int  joy_usb_map_set(const char *button, const char *targets);
  * is Normal): the same as map_set(button, "key_<key>") */
 int  joy_usb_key_line(const char *line);
 
+/* A whole new mapping while the pads are in use (PSPAD), by padmap_btns
+ * index: the input thread takes it over at its next tick and lets go of
+ * whatever the old one held. Any thread. */
+void joy_usb_map_live(const uint16_t act[][2]);
+/* The buttons held now on any pad, and the sticks pushed past half way
+ * (JOYB_* bits; any thread, for a display). A pad's name, "" if none. */
+unsigned joy_usb_held(void);
+const char *joy_usb_name(int pad);
+
 /* The IKBD (re)entered joystick event mode ($14): a real IKBD forgets its
  * previous joystick state, so held directions are sent again. Any thread. */
 void joy_usb_resend(void);

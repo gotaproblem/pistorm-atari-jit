@@ -6,6 +6,7 @@
 #include "platforms/atari/network/atari_natfeat.h"
 #include "platforms/atari/network/pistorm_net.h"
 #include "platforms/atari/network/hostdos.h"
+#include "platforms/atari/padlive.h"
 #include "platforms/atari/psctrl/psctrl.h"
 #include "platforms/atari/psctrl/psctrl_settings.h"
 #include "platforms/atari/psctrl/psctrl_tunables.h"
@@ -143,6 +144,7 @@ enum nf_feature_index {
   NF_FEATURE_PSDOS,
   NF_FEATURE_HOSTDOS,
   NF_FEATURE_PS3D,
+  NF_FEATURE_PSPAD,
   NF_FEATURE_COUNT
 };
 
@@ -324,7 +326,8 @@ static const char *nf_feature_names[NF_FEATURE_COUNT] = {
   "PSVIDEL",
   "PSDOS",
   "HOSTDOS",
-  "PS3D"
+  "PS3D",
+  "PSPAD"
 };
 
 extern "C" uint32_t pistorm_fvdi_fb_base(void);
@@ -7756,6 +7759,12 @@ static uae_u32 nf_call(uaecptr stack)
       return nf_call_hostdos(subid, params);
     case NF_FEATURE_PS3D:
       return nf_call_ps3d(subid, params);
+    case NF_FEATURE_PSPAD: {             /* the gamepad's mapping: padlive.h */
+      uint32_t p[4];
+      for (unsigned i = 0; i < 4; i++)
+        p[i] = nf_get_param(params, i);
+      return (uae_u32)padlive_call(subid, p);
+    }
   }
 
   return 0;

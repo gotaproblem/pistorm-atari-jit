@@ -86,6 +86,7 @@ extern uae_sem_t cpu_wakeup_sema;
 #include "platforms/atari/ikbd_clock.h"
 #include "platforms/atari/joy_usb.h"
 #include "platforms/atari/padmap.h"
+#include "platforms/atari/padlive.h"
 #include "gpio/bus_lock.h"
 #include "pistorm_hugepage.h"
 
@@ -890,7 +891,7 @@ static void hostop_name(uint32_t op, char *nm, size_t len)
   static const char *const nf_names[] = {
     "NAME", "VERSION", "STDERR", "ETHERNET", "HOSTFS", "FVDI", "MP3",
     "VIDEO", "PSCTRL", "PSIMG", "STBOX", "PSPDF", "PSWEB", "FVDICON",
-    "PSVIDEL"
+    "PSVIDEL", "PSDOS", "HOSTDOS", "PS3D", "PSPAD"
   };
   static const char *const fvdi_names[] = {
     "GET_VERSION", "GET_PIXEL", "PUT_PIXEL", "MOUSE", "EXPAND_AREA",
@@ -3588,6 +3589,7 @@ int main (int argc, char *argv[])
         for (int k = 0; k < config->n_pad_key; k++)
           joy_usb_key_line (config->pad_key[k]);
     }
+    padlive_init (config_file, boot_section, config->pad_map);
     kbd_usb_force_mode = config->kbd_mode;
     kbd_usb_mouse_div  = config->kbd_mouse_div > 0 ? config->kbd_mouse_div : 1;
     if (kbd_usb_init (config->kbd_grab || !config->kbd_usb ? 1 : 0, devs) != 0)

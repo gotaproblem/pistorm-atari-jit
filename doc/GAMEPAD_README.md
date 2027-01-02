@@ -127,6 +127,28 @@ jag_b jag_c jag_option jag_pause kp_0`..`kp_9 kp_star kp_hash key_<key>`
 `map_<name>_rs`) `none stick_wasd stick_arrows stick_mouse`. The emulator reports the mapping at start
 (`[JOY] pad mapping: jaguar (12 buttons mapped)`).
 
+## From the desktop: PSPAD.PRG
+
+`PSPAD.PRG` does the same from TOS, GEM or APJ-OS, without a restart - to
+set the pad up before running a game:
+
+- Click a mapping: the pad uses it at once, until the machine restarts.
+  **Keep** makes it the profile's (its `pad_map` line).
+- The lower half shows what each button does, and lights up the ones held,
+  so the pad can be tried. While a pad button is held PSPAD ignores the
+  keys and mouse buttons its mapping presses.
+- Click a button to choose what it does (**+ Fire** adds the joystick's
+  fire). Saved in the mapping at once, as on STL's page: every profile
+  using that mapping gets it. Normal is fixed; **New** makes a copy of the
+  mapping in use under a name of its own. Renaming and deleting are STL's.
+- Keys: arrows, Tab (mappings / buttons), Return, `N`, `K`, `+`, `T`,
+  Esc. In the list of choices a letter or digit jumps to that key.
+
+The profile needs `usb gamepad` (STL: Input tab). It talks to the emulator
+through the `PSPAD` NatFeat (`platforms/atari/padlive.c`); STL's page and
+PSPAD read and write the mappings through the same code (`padmap_cfg.c`).
+A mapping changed on STL's page is read when PSPAD starts.
+
 ## Buttons as keys (`pad_key`), under Normal
 
 A profile can still carry `pad_key` lines; they are used only while its

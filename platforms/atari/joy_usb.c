@@ -27,6 +27,7 @@
 #include <strings.h>
 #include <stdatomic.h>
 #include <time.h>
+#include <pthread.h>
 #include <sys/ioctl.h>
 #include <linux/input.h>
 
@@ -116,6 +117,10 @@ static joy_usb_emit_hooks hooks;
 static uint16_t map_act[MAP_BITS][2];
 static unsigned map_mask;
 static uint8_t  keys_down[128 / 8];
+/* joy_usb_map_live: the next mapping, taken over by the input thread */
+static pthread_mutex_t next_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint16_t next_act[PADMAP_NBTN][2];
+static _Atomic int next_wanted;
 
 /* monitoring modes ($17 / $18): what the IKBD reports, and how often */
 static int mbtn_sent;                      /* what set_pad_mbuttons last got */
@@ -373,6 +378,7 @@ static void publish(joypad *p)
 
 static int16_t an_norm(const joypad *p, int a);
 static int bit_index(unsigned bit);
+static void map_put(int bi, const uint16_t a[2]);
 
 void joy_usb_handle_event(int pad, const struct input_event *ev)
 {
@@ -678,6 +684,12 @@ int joy_usb_map_set(const char *button, const char *targets)
         }
         a[i] = (uint16_t)v;
     }
+    map_put(bi, a);
+    return 0;
+}
+
+static void map_put(int bi, const uint16_t a[2])
+{
     const unsigned bit = padmap_btns[bi].bit;
     const int k = bit_index(bit);
     map_act[k][0] = a[0];
@@ -692,7 +704,59 @@ int joy_usb_map_set(const char *button, const char *targets)
         if (a[0] || a[1]) map_mask |= B_TRIG;
         else map_mask &= ~B_TRIG;
     }
-    return 0;
+}
+
+void joy_usb_map_live(const uint16_t act[][2])
+{
+    pthread_mutex_lock(&next_lock);
+    memcpy(next_act, act, sizeof next_act);
+    atomic_store(&next_wanted, 1);
+    pthread_mutex_unlock(&next_lock);
+}
+
+/* input thread: what the old mapping holds is let go, then the new one is
+ * read against the pads as they are now */
+static void map_take_next(void)
+{
+    if (!atomic_load_explicit(&next_wanted, memory_order_relaxed))
+        return;
+    for (int sc = 1; sc < 128; sc++)
+        if (((keys_down[sc >> 3] >> (sc & 7)) & 1) && hooks.send_key)
+            hooks.send_key((uint8_t)sc, 0);
+    joy_usb_map_clear();
+    pthread_mutex_lock(&next_lock);
+    atomic_store(&next_wanted, 0);
+    for (int b = 0; b < PADMAP_NBTN; b++)
+        map_put(b, next_act[b]);
+    pthread_mutex_unlock(&next_lock);
+    for (int i = 0; i < JOY_USB_MAX_PADS; i++)
+        if (pads[i].fd >= 0)
+            publish(&pads[i]);
+}
+
+unsigned joy_usb_held(void)
+{
+    unsigned m = 0;
+    for (int i = 0; i < JOY_USB_MAX_PADS; i++) {
+        const joypad *p = &pads[i];
+        if (p->fd < 0)
+            continue;
+        m |= p->btn | p->atrig;
+        if (p->hat[0] < 0) m |= B_DLEFT;
+        if (p->hat[0] > 0) m |= B_DRIGHT;
+        if (p->hat[1] < 0) m |= B_DUP;
+        if (p->hat[1] > 0) m |= B_DDOWN;
+        for (int a = AX_LX; a <= AX_RY; a++) {
+            const int v = an_norm(p, a);
+            if (v > 16384 || v < -16384) m |= a <= AX_LY ? B_LS : B_RS;
+        }
+    }
+    return m;
+}
+
+const char *joy_usb_name(int pad)
+{
+    return pad >= 0 && pad < JOY_USB_MAX_PADS && pads[pad].fd >= 0 ? pads[pad].name : "";
 }
 
 int joy_usb_key_line(const char *line)
@@ -722,6 +786,7 @@ void joy_usb_resend(void)
 void joy_usb_tick(void)
 {
     const int resend = atomic_exchange(&resend_wanted, 0);
+    map_take_next();
 
     /* monitoring with no real IKBD to do the reporting: report ourselves
      * at the rate the guest asked for */

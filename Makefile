@@ -62,6 +62,7 @@ CFILES = config_file/config_file.c \
          platforms/atari/kbd_usb.c \
          platforms/atari/ikbd_clock.c \
          platforms/atari/joy_usb.c platforms/atari/padmap.c \
+         platforms/atari/padmap_cfg.c platforms/atari/padlive.c \
          platforms/atari/web/psweb_client.c \
          platforms/atari/ps3d/ps3d_client.c \
          platforms/atari/dos/psdos_client.c \
@@ -560,12 +561,12 @@ STL_COMMON = platforms/stl/stl.c platforms/stl/stl_gfx.c \
                platforms/stl/stl_env.c platforms/stl/stl_sys.c \
                platforms/stl/stl_input.c platforms/stl/stl_settings.c \
                platforms/stl/stl_status.c platforms/stl/stl_files.c platforms/stl/stl_fat.c platforms/stl/stl_view.c platforms/stl/stl_net.c platforms/stl/stl_prefs.c platforms/stl/stl_zip.c platforms/stl/stl_bt.c platforms/stl/stl_map.c \
-               platforms/atari/padmap.c platforms/atari/setup/setup_cfg.c \
+               platforms/atari/padmap.c platforms/atari/padmap_cfg.c platforms/atari/setup/setup_cfg.c \
                platforms/atari/setup/setup_input.c platforms/atari/setup/shifter_setup.c \
                platforms/atari/setup/setup_page.c platforms/atari/setup/setup_enums.c
 STL_SRC = $(STL_COMMON) platforms/stl/stl_hw.c platforms/atari/setup/setup_hdmi.c \
             platforms/atari/setup/native_probe.c gpio/ps_protocol.c gpio/bus_lock.c
-STL_HDR = platforms/stl/stl.h platforms/stl/stl_input.h platforms/stl/stl_settings.h platforms/stl/stl_files.h platforms/stl/stl_fat.h platforms/stl/stl_view.h platforms/stl/stl_net.h platforms/stl/stl_prefs.h platforms/stl/stl_zip.h platforms/stl/stl_bt.h platforms/stl/stl_map.h platforms/atari/padmap.h
+STL_HDR = platforms/stl/stl.h platforms/stl/stl_input.h platforms/stl/stl_settings.h platforms/stl/stl_files.h platforms/stl/stl_fat.h platforms/stl/stl_view.h platforms/stl/stl_net.h platforms/stl/stl_prefs.h platforms/stl/stl_zip.h platforms/stl/stl_bt.h platforms/stl/stl_map.h platforms/atari/padmap.h platforms/atari/padmap_cfg.h
 STL_OWN = $(filter platforms/stl/%,$(STL_SRC))
 STL_OBJ = $(STL_OWN:%.c=obj/stl/%.o) $(patsubst %.c,%.o,$(filter-out $(STL_OWN),$(STL_SRC)))
 obj/stl/%.o: %.c

@@ -456,7 +456,7 @@ chmod +x "$HERE/capmux.sh" 2>/dev/null || true
 # it is put where the Atari can reach it, and the closing notes say so.
 GEM_APPS="PSCTRL.ACC PSCTRL.PRG PSMON.ACC PSMON.PRG MP3GEM.PRG VIDGEM.PRG \
           PDFGEM.PRG WEBGEM.PRG DOSGEM.PRG PSCLEAN.PRG PSBULB.PRG PSMANDEL.PRG \
-          PSGAMES.PRG PSINFO.PRG PSSYSINF.PRG \
+          PSGAMES.PRG PSINFO.PRG PSPAD.PRG PSSYSINF.PRG \
           FVDIMODE.PRG FVDIMODE.ACC FVDICON.PRG PSVIDEL.PRG ARANYM.SYS"
 GEM_DEST="$ROOT/atari-share/apj-os/natfeats"
 if [ -d "$HERE/configs/gem-binaries" ]; then

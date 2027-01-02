@@ -92,4 +92,9 @@ int main(void){ int fails=0;
  mdx=0; ev(EV_ABS,ABS_RX,32767); for(int i=0;i<100;i++){ usleep(2000); syn(); } { int full=mdx; CHK(full>100 && full<260,"full right ~0.2 s: %d",full);
  mdx=0; ev(EV_ABS,ABS_RX,-20000); for(int i=0;i<100;i++){ usleep(2000); syn(); } CHK(mdx<0 && -mdx<full/2,"part left %d (full %d)",mdx,full); }
  ev(EV_ABS,ABS_RX,0); syn(); nl=0;log_[0]=0; CHK(!(lj&(STJOY_LEFT|STJOY_RIGHT)),"rs is not the joystick");
+ /* PSPAD: a new mapping while a key is held lets go of it, then reads the pad as it is */
+ nl=0;log_[0]=0; ev(EV_KEY,BTN_SOUTH,1); syn(); CHK(!strcmp(log_,"+39 "),"A holds Space '%s'",log_); CHK(joy_usb_held()==JOYB_A,"held %x",joy_usb_held());
+ { uint16_t m[PADMAP_NBTN][2]; memset(m,0,sizeof m); m[0][0]=PT(PT_KEY,0x2C); joy_usb_map_live(m); nl=0;log_[0]=0; joy_usb_tick(); CHK(!strcmp(log_,"-39 +2C "),"swap to Z '%s'",log_);
+   memset(m,0,sizeof m); joy_usb_map_live(m); nl=0;log_[0]=0; joy_usb_tick(); CHK(!strcmp(log_,"-2C ") && (lj&STJOY_FIRE),"swap to Normal '%s' j%02X",log_,lj); }
+ ev(EV_KEY,BTN_SOUTH,0); syn(); CHK(!(lj&STJOY_FIRE),"let go");
  printf("%s: %d failure(s)\n", fails?"FAILED":"PASSED", fails); return fails!=0; }
