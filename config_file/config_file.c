@@ -1009,7 +1009,7 @@ struct emulator_config *load_config_file_section(char *filename,
            * Accepts enabled/disabled; legacy explicit values like
            * 'mmu 68040' still parse as enabled (model still comes from
            * the cpu line). */
-          /* 'mmu jit': 68040/060 translation layer with the JIT kept on
+          /* 'mmu jit': 68030/040/060 translation layer with the JIT kept on
            * (mmu_jit.cpp) - for guests that set their tables up and leave
            * them (Rayman's CT60 path). No access-fault exceptions yet. */
           {
@@ -1019,7 +1019,7 @@ struct emulator_config *load_config_file_section(char *filename,
           }
           if (cfg->mmu_jit) {
             cfg->mmu = false;
-            printf("[CFG] MMU jit (68040/060 translation with the JIT on)\n");
+            printf("[CFG] MMU jit (68030/040/060 translation with the JIT on)\n");
             break;
           }
           cfg->mmu = get_bool_default_true(parse_line + str_pos);

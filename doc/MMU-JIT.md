@@ -13,6 +13,26 @@ machine ct60
 mmu jit
 ```
 
+## 68030
+
+With `cpu 68030` (the Falcon) the layer reads the 68030's own registers
+and tables instead: TC, CRP, SRP, TT0 and TT1 from PMOVE, short and long
+descriptors with limits, early-termination and indirect descriptors,
+function code lookup, pages of 4 to 32 KB. PMOVE to any of them, PFLUSH
+and reset drop the cached translations. TOS 4.04 turns translation on
+itself at boot, so on a Falcon it is on all the time.
+
+Bad Mood (Doom for the Falcon) needs it: it installs its own page tables
+and uses addresses that exist nowhere else.
+
+The walker was compared with UAE's interpreter MMU (`cpummu30.cpp`) over
+180,000 lookups in random tables: same result, same physical address and
+same used/modified bits every time.
+
+Not done on the 68030: pages under 4 KB (translation then stays off, with
+a console line), PTEST (always answers 0), PLOAD (does nothing). A program
+with function code lookup or separate roots gets no inline path.
+
 ## What it does now (phase 1)
 
 * 68040/68060 table format: 4 KB and 8 KB pages, indirect page
@@ -96,5 +116,4 @@ interpreter while translation is on (they address natmem directly).
 * Guests with separate supervisor and user roots (URP != SRP) get no
   inline entries.
 * A compiled block is assumed to sit in physically contiguous memory.
-* The 68030 MMU (PMOVE, its own table format) - Basilisk II on a 68030.
 * PTEST (68040) does not use the layer. PLPA (68060) does.
