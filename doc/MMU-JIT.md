@@ -22,12 +22,25 @@ function code lookup, pages of 4 to 32 KB. PMOVE to any of them, PFLUSH
 and reset drop the cached translations. TOS 4.04 turns translation on
 itself at boot, so on a Falcon it is on all the time.
 
+Two things keep that free of charge:
+
+* Tables that map every address to itself (TOS 4.04's) need no
+  translation. They are checked on every PMOVE and PFLUSH, and while they
+  do, the layer stays off: `[MMUJIT] guest MMU on, its tables map every
+  address to itself`. `PISTORM_MMU_JIT_FAST=0` disables the check.
+* With other tables, each 64 KB block that maps to itself gets its normal
+  `jit_grd_tab` byte back, and compiled code reaches it exactly as
+  without an MMU. Only the rest goes through the translated inline path.
+  Bad Mood maps everything to itself except $0E000000-$0EFFFFFF, its
+  second view of ST-RAM.
+
 Bad Mood (Doom for the Falcon) needs it: it installs its own page tables
 and uses addresses that exist nowhere else.
 
 The walker was compared with UAE's interpreter MMU (`cpummu30.cpp`) over
 180,000 lookups in random tables: same result, same physical address and
 same used/modified bits every time.
+`PISTORM_MMU_JIT_DEBUG=1` also prints what the guest's tables map.
 
 Not done on the 68030: pages under 4 KB (translation then stays off, with
 a console line), PTEST (always answers 0), PLOAD (does nothing). A program

@@ -57,6 +57,7 @@ extern "C" uae_u32 jit_fast_len;
 
 int mmujit_enabled;          /* cfg/env: the layer may be used */
 int mmujit_on;               /* translation active now (TC.E set) */
+int mmujit_grd;              /* compiled code tries jit_grd_tab before the tables */
 int mmujit_fast;             /* phase 2: compiled code uses the inline path */
 int mmujit_flush_pending;
 int mmujit_src;
@@ -83,6 +84,7 @@ static uae_u32 *filled;              /* indices filled since the last flush */
 static unsigned nfilled;
 #define FILL_MAX   65536u
 static int fill_overflow;
+static int grd_open;                 /* 64 KB blocks opened since the last flush */
 
 /* Phase 2: one host delta per logical 4 KB page for the JIT's inline
  * path (mmujit_rtab / mmujit_wtab): host address of the physical
@@ -135,6 +137,10 @@ static void tables_flush(void)
     }
     nfilled = 0;
     fill_overflow = 0;
+    if (grd_open) {                     /* 68030: blocks opened by block_open */
+        memset(jit_grd_tab, 0x03, 65536);
+        grd_open = 0;
+    }
 }
 
 static inline void tab_set(int s, uae_u32 page, uae_u32 e)
@@ -256,24 +262,13 @@ static inline int lim30_bad(uae_u32 d0, uae_u32 idx)
     return (d0 & 0x80000000) ? idx < lim : idx > lim;
 }
 
-static uae_u32 walk30(uae_u32 a, int s, int write, int instr)
+#define E_SUP      8u                /* core30 only: supervisor-only page */
+
+/* The table walk. peek: look only - no log, no U/M bits, E_WRITE = not
+ * write-protected, a supervisor-only page is E_SUP for user mode too.
+ * *span = log2 of the size of the area this descriptor maps. 0 = fault. */
+static uae_u32 core30(uae_u32 a, int s, int write, int fc, int peek, int *span)
 {
-    uae_u32 page = a >> 12;
-    int fc = (s ? 4 : 0) | (instr ? 2 : 1);
-
-    int m = tt30_any(a, fc, write);
-    if (m) {
-        uae_u32 e = (page << 12) | E_VALID | E_TT | ((m == 1 || write) ? E_WRITE : 0);
-        if (currprefs.address_space_24)
-            e &= 0x00ffffff;
-        if (!instr && m == 1) {             /* one direction only: not kept */
-            tab_set(s, page, e);
-            if (tt30_any(a, fc ^ 4, write) == 1)
-                fast_fill(page, e);
-        }
-        return e;
-    }
-
     /* index fields: IS bits are skipped, then TIA..TID up to the first 0 */
     int ps = (tc30 >> 20) & 15;
     int left = 32 - (int)((tc30 >> 16) & 15);   /* address bits not used yet */
@@ -293,43 +288,58 @@ static uae_u32 walk30(uae_u32 a, int s, int write, int instr)
     for (;;) {
         int dt = d0 & 3;
         if (!dt) {
-            fault_log(a, s, write, !da ? "root pointer invalid" : "descriptor invalid");
+            /* how much is unmapped: the descriptor's whole area */
+            if (span) *span = left > 31 ? 31 : left;
+            if (!peek)
+                fault_log(a, s, write, !da ? "root pointer invalid" : "descriptor invalid");
             return 0;
         }
         if (da && !(lvl == n && dt != 1)) {  /* an indirect descriptor has neither */
             if (lng && (d0 & 0x100)) sup = 1;
             wp |= d0 & 4;
         }
-        if (sup && !s) { fault_log(a, s, write, "supervisor page"); return 0; }
+        if (sup && !s && !peek) { fault_log(a, s, write, "supervisor page"); return 0; }
         uae_u32 next = lng ? d1 : d0;
         if (dt == 1)
             break;                          /* a page, early termination or not */
-        if (da && lvl < n && !(d0 & 8))
+        if (!peek && da && lvl < n && !(d0 & 8))
             phys_lput(da, d0 |= 8);                            /* U */
         if (fcl) {                          /* the top table, by function code */
             fcl = 0;
             da = (next & 0xfffffff0) + fc * (dt == 3 ? 8 : 4);
         } else if (lvl < n) {
             uae_u32 idx = (a >> (left - ti[lvl])) & ((1u << ti[lvl]) - 1);
-            if (lng && lim30_bad(d0, idx)) { fault_log(a, s, write, "limit"); return 0; }
+            if (lng && lim30_bad(d0, idx)) {
+                if (span) *span = left - ti[lvl];
+                if (!peek) fault_log(a, s, write, "limit");
+                return 0;
+            }
             left -= ti[lvl++];
             da = (next & 0xfffffff0) + idx * (dt == 3 ? 8 : 4);
         } else if (lvl == n) {              /* indirect to the page descriptor */
             lvl++;
             da = next & 0xfffffffc;
-        } else { fault_log(a, s, write, "double indirect"); return 0; }
+        } else {
+            if (span) *span = ps;
+            if (!peek) fault_log(a, s, write, "double indirect");
+            return 0;
+        }
         lng = dt == 3;
         d0 = phys_lget(da);
         d1 = lng ? phys_lget(da + 4) : 0;
     }
     if (lvl < n && lng && (da || !(tc30 & 0x01000000)) &&
         lim30_bad(d0, (a >> (left - ti[lvl])) & ((1u << ti[lvl]) - 1))) {
-        fault_log(a, s, write, "limit");
+        if (span) *span = left - ti[lvl];
+        if (!peek) fault_log(a, s, write, "limit");
         return 0;
     }
-    if (write && wp) { fault_log(a, s, write, "write-protected"); return 0; }
+    if (span) *span = lvl < n ? (left > 31 ? 31 : left) : ps;
+    if (write && wp && !peek) { fault_log(a, s, write, "write-protected"); return 0; }
     int mod = !da;                          /* a root pointer page has no M bit */
-    if (da) {
+    if (peek)
+        mod = 1;
+    else if (da) {
         uae_u32 nd = d0 | 8 | (write ? 0x10 : 0);              /* U, M */
         if (nd != d0) phys_lput(da, nd);
         mod = (nd & 0x10) != 0;
@@ -342,15 +352,152 @@ static uae_u32 walk30(uae_u32 a, int s, int write, int instr)
     phys |= a & pm & 0xfffff000;
     if (currprefs.address_space_24)
         phys &= 0x00ffffff;
-    uae_u32 e = phys | E_VALID | ((!wp && mod) ? E_WRITE : 0);
+    return phys | E_VALID | ((!wp && mod) ? E_WRITE : 0) | (sup ? E_SUP : 0);
+}
+
+/* A TT register makes all of a's 16 MB transparent for every kind of access */
+static int tt30_all(uae_u32 a)
+{
+    for (int fc = 1; fc <= 6; fc++)
+        if (fc != 3 && fc != 4 &&
+            (tt30_any(a, fc, 0) != 1 || tt30_any(a, fc, 1) != 1))
+            return 0;
+    return 1;
+}
+
+static inline int one_root30(void)
+{
+    return !(tc30 & 0x01000000) && (!(tc30 & 0x02000000) || srp30 == crp30);
+}
+
+/* Do the guest's tables map every address to itself? TOS 4.04 turns
+ * translation on at boot with such tables: nothing to translate, so the
+ * layer can stay off and the JIT runs at full speed. Areas the tables leave
+ * out do not count (an access there does not fault in this layer either).
+ * $FFxxxxxx -> $00xxxxxx is the same place on a Falcon's 24-bit bus. */
+static int identity30(void)
+{
+    if (!one_root30())
+        return 0;
+    for (uae_u32 b = 0; b < 256; b++) {
+        uae_u32 a = b << 24, end = a + 0xffffff;
+        if (tt30_all(a))
+            continue;
+        for (;;) {
+            int span;
+            uae_u32 e = core30(a, 1, 0, 5, 1, &span);
+            uae_u32 want = a & 0xfffff000;
+            if (currprefs.address_space_24 || b == 0xff)
+                want &= 0x00ffffff;
+            if (e && (e & 0xfffff000) != want && (e & 0xfffff000) != (a & 0xfffff000))
+                return 0;
+            uae_u32 last = a | (span > 31 ? 0xffffffffu : (1u << span) - 1);
+            if (last >= end)
+                break;
+            a = last + 1;
+        }
+    }
+    return 1;
+}
+
+/* PISTORM_MMU_JIT_DEBUG=1: what the tables map, as runs */
+static void map_print30(void)
+{
+    uae_u32 from = 0, delta = 0, a = 0;
+    int kind = -1, lines = 0;
+    for (;;) {
+        int span;
+        uae_u32 e = core30(a, 1, 0, 5, 1, &span);
+        int k = !e ? 0 : (e & E_WRITE) ? 2 : 1;
+        uae_u32 d = e ? (e & 0xfffff000) - (a & 0xfffff000) : 0;
+        if (k != kind || d != delta) {
+            if (kind > 0 && lines++ < 64)
+                printf("[MMUJIT]   %08X-%08X -> %08X%s\n", from, a - 1, from + delta,
+                       kind == 1 ? " (write-protected)" : "");
+            from = a; kind = k; delta = d;
+        }
+        uae_u32 last = a | (span > 31 ? 0x7fffffffu : (1u << span) - 1);
+        if (last == 0xffffffffu) {
+            if (kind > 0)
+                printf("[MMUJIT]   %08X-FFFFFFFF -> %08X\n", from, from + delta);
+            return;
+        }
+        a = last + 1;
+    }
+}
+
+/* A 64 KB block that maps to itself for every kind of access needs no
+ * translation at all: its jit_grd_tab byte gets its real value back and
+ * compiled code goes straight to natmem, as without an MMU. The block
+ * after it must do the same, for accesses that run over the end. */
+static int self30(uae_u32 a, int *span, int *wr)
+{
+    if (tt30_all(a)) { *span = 16; return 1; }
+    for (int fc = 1; fc <= 6; fc++)
+        if (fc != 3 && fc != 4 && (tt30_any(a, fc, 0) || tt30_any(a, fc, 1)))
+            return 0;
+    uae_u32 e = core30(a, 1, 0, 5, 1, span);
+    if (!e || (e & E_SUP) || (e & 0xfffff000) != (a & 0xfffff000))
+        return 0;
+    if (!(e & E_WRITE)) *wr = 0;
+    return 1;
+}
+
+static void block_open(uae_u32 a, int write)
+{
+    uae_u32 b = a >> 16, base = b << 16;
+    if (!fast_ok || !one_root30() || b == 0xffff ||
+        !(jit_grd_tab[b] & ~grd_saved[b] & (write ? 2 : 1)))
+        return;
+    int span, wr = 1, x = 1;
+    for (uae_u32 o = 0; o < 0x10000; o += span >= 16 ? 0x10000 : 1u << span)
+        if (!self30(base + o, &span, &wr))
+            return;
+    if (write && !wr)
+        return;
+    if (!self30(base + 0x10000, &span, &x) || (write && !x))
+        return;
+    if (!tt30_all(base))                    /* used / modified */
+        for (uae_u32 o = 0; o < 0x10000; o += span >= 16 ? 0x10000 : 1u << span)
+            core30(base + o, 1, write, 5, 0, &span);
+    jit_grd_tab[b] &= (uae_u8)~((write ? 3 : 1) & ~grd_saved[b]);
+    grd_open++;
+}
+
+static uae_u32 walk30(uae_u32 a, int s, int write, int instr)
+{
+    uae_u32 page = a >> 12;
+    int fc = (s ? 4 : 0) | (instr ? 2 : 1);
+
+    int m = tt30_any(a, fc, write);
+    if (m) {
+        uae_u32 e = (page << 12) | E_VALID | E_TT | ((m == 1 || write) ? E_WRITE : 0);
+        if (currprefs.address_space_24)
+            e &= 0x00ffffff;
+        if (!instr && m == 1) {             /* one direction only: not kept */
+            tab_set(s, page, e);
+            if (tt30_any(a, fc ^ 4, write) == 1) {
+                fast_fill(page, e);
+                block_open(a, write);
+            }
+        }
+        return e;
+    }
+
+    uae_u32 e = core30(a, s, write, fc, 0, NULL);
+    if (!e)
+        return 0;
+    int sup = (e & E_SUP) != 0;
+    e &= ~E_SUP;
     if (instr && (tc30 & 0x01000000))
         return e;                           /* may not be the data mapping */
     tab_set(s, page, e);
-    if (!instr && !sup && !(tc30 & 0x01000000) &&
-        (!(tc30 & 0x02000000) || srp30 == crp30) &&
+    if (!instr && !sup && one_root30() &&
         !tt30_any(a, fc ^ 4, 0) && !tt30_any(a, fc ^ 4, 1) &&
-        !tt30_any(a, fc, !write))
+        !tt30_any(a, fc, !write)) {
         fast_fill(page, e);
+        block_open(a, write);
+    }
     return e;
 }
 
@@ -661,6 +808,7 @@ static void layer_on(void)
 
 static void layer_off(void)
 {
+    grd_open = 0;
     mmujit_on = 0;
     bank_flags_restore();
     mmujit_fast = fast_ok = 0;
@@ -736,6 +884,7 @@ int mmujit_grd_set(unsigned page, const addrbank *b)
 void mmujit_init(int enable, int cpu)
 {
     m030 = cpu == 68030;
+    mmujit_grd = m030;
     const char *e = getenv("PISTORM_MMU_JIT_DEBUG");
     dbg = e && *e == '1';
     e = getenv("PISTORM_MMU_JIT_FAST");          /* 0 = phase 1 only (A/B) */
@@ -769,6 +918,18 @@ void mmujit_update(void)
                                 "translation stays off\n", tc30);
             want = 0;
         }
+        int self = want && !nofast && identity30();
+        static int was;
+        if (self && !was)
+            printf("[MMUJIT] guest MMU on, its tables map every address to itself: "
+                   "nothing to translate, full speed (TC=%08X CRP=%08X%08X TT0=%08X TT1=%08X pc=%08X)\n",
+                   tc30, (uae_u32)(crp30 >> 32), (uae_u32)crp30, tt30[0], tt30[1], m68k_getpc());
+        was = self;
+        if (self) {
+            want = 0;
+            if (!mmujit_on)
+                return;                     /* still off: nothing has changed */
+        }
     }
     if (want)
         tables_alloc();
@@ -776,6 +937,8 @@ void mmujit_update(void)
         want = 0;
     tables_flush();
     int toggled = want != mmujit_on;
+    if (dbg && want && m030)
+        map_print30();
     if (want && !mmujit_on) {
         nslow = 0;
         layer_on();
