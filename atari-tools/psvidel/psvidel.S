@@ -629,7 +629,17 @@ sv_getsize:                             | an SV mode: the host's size
 sv_fixmode:
         btst    #6,(a0)
         beq     pass
-        bra     x_fixmode
+        | TOS 4.04's own VDI cannot draw in an SV mode. Its desktop asks here
+        | about the mode in NEWDESK.INF, which the CT60 TOS saves as an SV
+        | one on a disk both use; told "valid", it sets it and draws a
+        | 16-colour planar desktop into a true-colour screen. So a question
+        | from the ROM is answered as for 640x480 in 256 colours.
+        cmp.w   #0x00E0,2(sp)           | the caller's PC, $00E0xxxx ...
+        bcs     x_fixmode
+        cmp.w   #0x00E8,2(sp)           | ... to $00E7xxxx
+        bcc     x_fixmode
+        move.w  #0x001B,(a0)
+        bra     pass
 
 | VsetMode(mode) -> old mode
 sv_setmode:
