@@ -9128,10 +9128,13 @@ extern "C" void pistorm_grd_wslow2_b(void);
  *   [add w2, adr, #size-1 ; eor w2, w2, adr ; tbnz w2, #12, SLOW]
  *   lsr w2, adr, #12 ; mov x3, #tab ; ldr x2, [x3, x2, lsl #3]
  *   tbnz w2, #0, SLOW ; access [adr + x2]
+ * On a 68030 (mmujit_grd) the ordinary jit_grd_tab guard comes first: a
+ * 64 KB block that maps to itself is opened there (block_open in
+ * mmu_jit.cpp) and costs the same as without an MMU.
  * Blocks compiled this way stay correct after translation goes off or the
  * mapping changes: the tables are reset to 1 and every access goes slow.
  *************************************************************************/
-extern int mmujit_on, mmujit_fast;
+extern int mmujit_on, mmujit_fast, mmujit_grd;
 extern uintptr *mmujit_rtab, *mmujit_wtab;
 extern unsigned mmujit_emitted;
 static inline int e68_mmu(void)
@@ -9181,23 +9184,9 @@ static void e68_read(int d, int adr, int size)
 
 	struct pgrd g;
 	struct mgrd m;
-	int mmu = e68_mmu();
-	if (mmu) {
-		mmu_head(&m, REG_WORK3, size, 0);   // x2 = host delta
-		switch (size) {
-		case 1:
-			LDRB_wXx(dr, REG_WORK3, REG_WORK1);
-			break;
-		case 2:
-			LDRH_wXx(REG_WORK1, REG_WORK3, REG_WORK1);
-			REV16_ww(dr, REG_WORK1);
-			break;
-		default:
-			LDR_wXx(REG_WORK1, REG_WORK3, REG_WORK1);
-			REV_ww(dr, REG_WORK1);
-			break;
-		}
-	} else {
+	int mmu = e68_mmu(), both = mmu && mmujit_grd;
+	uae_u32 *b_done0 = NULL;
+	if (!mmu || both) {
 	grd_begin(&g, REG_WORK3, 0);
 
 	switch (size) {
@@ -9213,6 +9202,27 @@ static void e68_read(int d, int adr, int size)
 		REV_ww(dr, REG_WORK1);
 		break;
 	}
+	}
+	if (both) {
+		b_done0 = (uae_u32 *)get_target();
+		B_i(0);
+		grd_slow_label(&g);
+	}
+	if (mmu) {
+		mmu_head(&m, REG_WORK3, size, 0);   // x2 = host delta
+		switch (size) {
+		case 1:
+			LDRB_wXx(dr, REG_WORK3, REG_WORK1);
+			break;
+		case 2:
+			LDRH_wXx(REG_WORK1, REG_WORK3, REG_WORK1);
+			REV16_ww(dr, REG_WORK1);
+			break;
+		default:
+			LDR_wXx(REG_WORK1, REG_WORK3, REG_WORK1);
+			REV_ww(dr, REG_WORK1);
+			break;
+		}
 	}
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
@@ -9232,6 +9242,8 @@ static void e68_read(int d, int adr, int size)
 	MOV_ww(dr, REG_WORK3);                 // x4 = value
 
 	write_jmp_target(b_done, (uintptr)get_target());
+	if (both)
+		write_jmp_target(b_done0, (uintptr)get_target());
 	unlock2(dr);
 }
 
@@ -9252,23 +9264,9 @@ static void e68_write(int adr, int source, int size)
 
 	struct pgrd g;
 	struct mgrd m;
-	int mmu = e68_mmu();
-	if (mmu) {
-		mmu_head(&m, a, size, 1);           // x2 = host delta
-		switch (size) {
-		case 1:
-			STRB_wXx(sr, a, REG_WORK1);
-			break;
-		case 2:
-			REV16_ww(REG_WORK2, sr);
-			STRH_wXx(REG_WORK2, a, REG_WORK1);
-			break;
-		default:
-			REV_ww(REG_WORK2, sr);
-			STR_wXx(REG_WORK2, a, REG_WORK1);
-			break;
-		}
-	} else {
+	int mmu = e68_mmu(), both = mmu && mmujit_grd;
+	uae_u32 *b_done0 = NULL;
+	if (!mmu || both) {
 	grd_begin(&g, a, 1);
 
 	switch (size) {
@@ -9284,6 +9282,27 @@ static void e68_write(int adr, int source, int size)
 		STR_wXx(REG_WORK1, a, R_MEMSTART);
 		break;
 	}
+	}
+	if (both) {
+		b_done0 = (uae_u32 *)get_target();
+		B_i(0);
+		grd_slow_label(&g);
+	}
+	if (mmu) {
+		mmu_head(&m, a, size, 1);           // x2 = host delta
+		switch (size) {
+		case 1:
+			STRB_wXx(sr, a, REG_WORK1);
+			break;
+		case 2:
+			REV16_ww(REG_WORK2, sr);
+			STRH_wXx(REG_WORK2, a, REG_WORK1);
+			break;
+		default:
+			REV_ww(REG_WORK2, sr);
+			STR_wXx(REG_WORK2, a, REG_WORK1);
+			break;
+		}
 	}
 	uae_u32 *b_done = (uae_u32 *)get_target();
 	B_i(0);
@@ -9302,6 +9321,8 @@ static void e68_write(int adr, int source, int size)
 	}
 
 	write_jmp_target(b_done, (uintptr)get_target());
+	if (both)
+		write_jmp_target(b_done0, (uintptr)get_target());
 	unlock2(sr);
 	unlock2(a);
 }

@@ -7010,6 +7010,7 @@ static void m68k_reset2(bool hardreset)
 			fake_tt0_030 = fake_tt1_030 = fake_tc_030 = 0;
 		}
 		fake_mmusr_030 = 0;
+		mmujit_set030(fake_tc_030, fake_tt0_030, fake_tt1_030, fake_srp_030, fake_crp_030);
 	}
 
 	/* 68060 FPU is not compatible with 68040,
@@ -7463,6 +7464,12 @@ static bool mmu_op30fake_pmove(uaecptr pc, uae_u32 opcode, uae_u16 next, uaecptr
 		write_log(_T(" PC=%08X\n"), pc);
 	}
 #endif
+	/* cfg `mmu jit`: the layer translates from these registers */
+	if (mmujit_enabled && !rw && preg != 0x18)
+	{
+		mmujit_set030(fake_tc_030, fake_tt0_030, fake_tt1_030, fake_srp_030, fake_crp_030);
+		mmujit_update();
+	}
 	if ((currprefs.cs_mbdmac & 1) && currprefs.mbresmem_low.size > 0)
 	{
 		if (otc != fake_tc_030)
@@ -7542,6 +7549,8 @@ static bool mmu_op30fake_pflush(uaecptr pc, uae_u32 opcode, uae_u16 next, uaecpt
 #if MMUOP_DEBUG > 0
 	write_log(_T("PFLUSH %s PC=%08X\n"), fname, pc);
 #endif
+	if (mmujit_on)
+		mmujit_update();
 	return false;
 }
 

@@ -85,12 +85,12 @@ static const char *stram_l[] = { "not set - flat 4 MB, Pi-backed (APJ-OS)",
 /* falcon_stram: a Falcon's ST-RAM. Unset = the board's 4MB; 14M = a
  * 14MB Falcon, the 10MB above the board's 4MB backed by Pi memory
  * (Falcon TOS 4.0x sizes it; the real Shifter sees only the first 4MB). */
-/* mmu: off, UAE's full MMU (interpreter only), or the 68040/060
+/* mmu: off, UAE's full MMU (interpreter only), or the 68030/040/060
  * translation layer with the JIT on (mmu_jit.cpp) */
 static const char *mmu[]     = { "disabled", "enabled", "jit" };
 static const char *mmu_l[]   = { "disabled",
                                  "enabled - full MMU, JIT forced off",
-                                 "jit - 68040/060 MMU with the JIT on" };
+                                 "jit - 68030/040/060 MMU with the JIT on" };
 
 static const char *fstram[]  = { "", "14M" };
 static const char *fstram_l[]= { "not set - 4MB (the board's)",
@@ -781,7 +781,7 @@ static const struct { const char *key, *help; } helps[] = {
     { "engine", "Who runs the build. emulator: this emulator, with the JIT or the 68000 core. metal: stboxmetal, a plain 8 MHz ST emulated in the Pi that drives the board's real Shifter, YM and keyboard at the real beam's timing - for games and demos. A metal build takes the machine, its RAM and chips from the board." },
     { "cpu", "The CPU the guest sees. 68000/68010 are 24-bit: no TT-RAM, no JIT. 68030 is the Falcon/TT CPU; 68040 is the fastest with the JIT. No line: a 68000." },
     { "fpu", "A floating-point unit, for CPUs that can have one (68020 and up)." },
-    { "mmu", "Full MMU emulation for the CPU in use (68030/040/060), for guests that program their own page tables: Basilisk II, MagiCMac, MiNT memory protection. enabled forces the JIT off (about half interpreter speed). jit (68040/060) keeps the JIT on, for guests that set their tables once (Rayman on ct60); no access faults yet. Leave it off for APJ-OS." },
+    { "mmu", "Full MMU emulation for the CPU in use (68030/040/060), for guests that program their own page tables: Basilisk II, MagiCMac, MiNT memory protection. enabled forces the JIT off (about half interpreter speed). jit keeps the JIT on, for guests that set their tables once (Rayman on ct60, Bad Mood on falcon); no access faults yet. Leave it off for APJ-OS." },
     { "machine", "What the guest is told it is (the _MCH cookie) and which hardware is modelled around it: st, ste (STE video, DMA sound, blitter), megast (blitter), falcon (Falcon030 on the STE personality; pins the CPU to 68030), ct60 (Falcon with a CT60; pins 68060), tt (TT030; pins 68030)." },
     { "stram_size", "The ST-RAM the guest sees. Set: the board's real RAM is probed and the largest real ST layout that fits is used - the real Shifter's display needs this. Not set: a flat 4 MB backed by the Pi (APJ-OS)." },
     { "falcon_stram", "machine falcon only: a 14 MB Falcon, the extra ST-RAM in Pi memory. The screen must then be PSVIDEL or fVDI on HDMI - the real Shifter and real disk DMA only reach the first 4 MB." },

@@ -228,7 +228,7 @@ extern "C" void jit_cpu_init(int cpu_level, int enable_fpu, int enable_ttram, in
         }
     }
 
-    /* cfg 'mmu jit' / env PISTORM_MMU_JIT=1/0: the 68040/060 translation
+    /* cfg 'mmu jit' / env PISTORM_MMU_JIT=1/0: the 68030/040/060 translation
      * layer in mmu_jit.cpp, with the JIT left on. Not with the full MMU. */
     {
         bool want = cfg_mmu_jit;
@@ -238,11 +238,11 @@ extern "C" void jit_cpu_init(int cpu_level, int enable_fpu, int enable_ttram, in
         if (want && mmu_model) {
             write_log("[JITGLUE] mmu jit IGNORED: the full MMU is on\n");
             want = false;
-        } else if (want && m != 68040 && m != 68060) {
-            write_log("[JITGLUE] mmu jit IGNORED: needs a 68040 or 68060 (cpu %d)\n", m);
+        } else if (want && m != 68030 && m != 68040 && m != 68060) {
+            write_log("[JITGLUE] mmu jit IGNORED: needs a 68030, 68040 or 68060 (cpu %d)\n", m);
             want = false;
         }
-        mmujit_init(want);
+        mmujit_init(want, m);
     }
 
     const char *mode = mmu_model ? "interpreter + 68040 MMU"
